@@ -5,6 +5,7 @@ import {
   createRtcRoom,
   joinRtcRoom,
   leaveRtcRoom,
+  sendRtcRelay,
   sendRtcSignal,
   type RtcPeerInfo,
 } from '../api/rtcApi';
@@ -100,6 +101,8 @@ export function usePvpWebRtc({
   const pcsRef = useRef<Map<string, RTCPeerConnection>>(new Map());
   const dcsRef = useRef<Map<string, RTCDataChannel>>(new Map());
   const pendingIceRef = useRef<Map<string, RTCIceCandidateInit[]>>(new Map());
+  const relayPeersRef = useRef<Set<string>>(new Set());
+  const fallbackTimersRef = useRef<Map<string, number>>(new Map());
   const sseRef = useRef<EventSource | null>(null);
   const roomRef = useRef<{ code: string | null; peerId: string | null; isHost: boolean; hostPeerId: string | null }>({
     code: null,
@@ -127,10 +130,21 @@ export function usePvpWebRtc({
 
   const sendToAllChannels = useCallback((msg: DataChannelMessage) => {
     const raw = JSON.stringify(msg);
-    for (const dc of dcsRef.current.values()) {
-      if (dc.readyState === 'open') {
+    let needsRelay = false;
+    for (const [peerId, player] of Object.entries(playersRef.current)) {
+      if (peerId === roomRef.current.peerId) continue;
+      const dc = dcsRef.current.get(peerId);
+      if (dc && dc.readyState === 'open') {
         dc.send(raw);
+      } else if (relayPeersRef.current.has(peerId) || player.connected) {
+        needsRelay = true;
       }
+    }
+    if (needsRelay && roomRef.current.code && roomRef.current.peerId) {
+      void sendRtcRelay(roomRef.current.code, {
+        fromPeerId: roomRef.current.peerId,
+        message: msg,
+      }).catch(() => undefined);
     }
   }, []);
 
@@ -145,6 +159,11 @@ export function usePvpWebRtc({
   const cleanupConnections = useCallback(() => {
     sseRef.current?.close();
     sseRef.current = null;
+    for (const timer of fallbackTimersRef.current.values()) {
+      window.clearTimeout(timer);
+    }
+    fallbackTimersRef.current.clear();
+    relayPeersRef.current.clear();
     for (const dc of dcsRef.current.values()) {
       dc.close();
     }
@@ -291,6 +310,34 @@ export function usePvpWebRtc({
     [broadcastPlayersSync, handleDataMessage, updatePlayers],
   );
 
+  const activateRelayFallback = useCallback(
+    (remotePeerId: string) => {
+      if (relayPeersRef.current.has(remotePeerId)) return;
+      relayPeersRef.current.add(remotePeerId);
+      updatePlayers((prev) => {
+        const target = prev[remotePeerId];
+        if (!target) return prev;
+        return {
+          ...prev,
+          [remotePeerId]: { ...target, connected: true },
+        };
+      });
+      if (roomRef.current.isHost && roomRef.current.code && roomRef.current.peerId) {
+        void sendRtcRelay(roomRef.current.code, {
+          fromPeerId: roomRef.current.peerId,
+          targetPeerId: remotePeerId,
+          message: {
+            type: 'room_config',
+            songId: configRef.current.songId,
+            playMode: configRef.current.playMode,
+          } satisfies DataChannelMessage,
+        }).catch(() => undefined);
+        broadcastPlayersSync();
+      }
+    },
+    [broadcastPlayersSync, updatePlayers],
+  );
+
   const createPeerConnection = useCallback(
     (remotePeerId: string, createOfferChannel: boolean) => {
       const existing = pcsRef.current.get(remotePeerId);
@@ -298,6 +345,17 @@ export function usePvpWebRtc({
 
       const pc = new RTCPeerConnection(ICE_CONFIG);
       pcsRef.current.set(remotePeerId, pc);
+
+      // Automatic relay fallback if P2P DataChannel doesn't open within 3.5s
+      if (!fallbackTimersRef.current.has(remotePeerId)) {
+        const timer = window.setTimeout(() => {
+          const dc = dcsRef.current.get(remotePeerId);
+          if (!dc || dc.readyState !== 'open') {
+            activateRelayFallback(remotePeerId);
+          }
+        }, 3500);
+        fallbackTimersRef.current.set(remotePeerId, timer);
+      }
 
       pc.onicecandidate = (ev) => {
         if (ev.candidate && roomRef.current.code && roomRef.current.peerId) {
@@ -318,24 +376,8 @@ export function usePvpWebRtc({
           return { ...prev, [remotePeerId]: { ...target, iceState } };
         });
 
-        if (
-          iceState === 'failed' &&
-          roomRef.current.isHost &&
-          roomRef.current.code &&
-          roomRef.current.peerId
-        ) {
-          try {
-            const offer = await pc.createOffer({ iceRestart: true });
-            await pc.setLocalDescription(offer);
-            await sendRtcSignal(roomRef.current.code, {
-              fromPeerId: roomRef.current.peerId,
-              targetPeerId: remotePeerId,
-              type: 'offer',
-              payload: offer,
-            });
-          } catch {
-            // ignore restart error
-          }
+        if (iceState === 'failed' || iceState === 'disconnected') {
+          activateRelayFallback(remotePeerId);
         }
       };
 
@@ -350,7 +392,7 @@ export function usePvpWebRtc({
 
       return pc;
     },
-    [wireDataChannel],
+    [activateRelayFallback, updatePlayers, wireDataChannel],
   );
 
   const flushPendingIce = useCallback(async (remotePeerId: string, pc: RTCPeerConnection) => {
@@ -432,6 +474,22 @@ export function usePvpWebRtc({
         void leaveRoom();
       });
 
+      es.addEventListener('relay', (ev) => {
+        const data = JSON.parse((ev as MessageEvent).data) as {
+          fromPeerId: string;
+          message: unknown;
+        };
+        if (data.fromPeerId) {
+          relayPeersRef.current.add(data.fromPeerId);
+          updatePlayers((prev) => {
+            const target = prev[data.fromPeerId];
+            if (!target || target.connected) return prev;
+            return { ...prev, [data.fromPeerId]: { ...target, connected: true } };
+          });
+        }
+        handleDataMessage(JSON.stringify(data.message), data.fromPeerId);
+      });
+
       es.addEventListener('signal', async (ev) => {
         const data = JSON.parse((ev as MessageEvent).data) as {
           fromPeerId: string;
@@ -469,7 +527,7 @@ export function usePvpWebRtc({
         }
       });
     },
-    [createPeerConnection, flushPendingIce, leaveRoom, updatePlayers],
+    [createPeerConnection, flushPendingIce, handleDataMessage, leaveRoom, updatePlayers],
   );
 
   const createRoom = useCallback(

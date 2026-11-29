@@ -40,6 +40,17 @@ export async function leaveRtcRoom(roomCode: string, peerId: string): Promise<vo
   await apiClient.post(`/api/rtc/rooms/${roomCode}/leave`, { peerId });
 }
 
+export async function sendRtcRelay(
+  roomCode: string,
+  payload: {
+    fromPeerId: string;
+    targetPeerId?: string;
+    message: unknown;
+  },
+): Promise<void> {
+  await apiClient.post(`/api/rtc/rooms/${roomCode}/relay`, payload);
+}
+
 export function buildRtcEventsUrl(roomCode: string, peerId: string): string {
   const base = (apiClient.defaults.baseURL ?? '').replace(/\/+$/, '');
   const token =

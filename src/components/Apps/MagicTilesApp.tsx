@@ -641,6 +641,11 @@ export function MagicTilesApp() {
     }
   }, []);
 
+  const handleLanePressRef = useRef(handleLanePress);
+  handleLanePressRef.current = handleLanePress;
+  const handleLaneReleaseRef = useRef(handleLaneRelease);
+  handleLaneReleaseRef.current = handleLaneRelease;
+
   // Keyboard D F J K
   useEffect(() => {
     if (phase !== 'playing') return;
@@ -648,17 +653,18 @@ export function MagicTilesApp() {
     const downKeys = new Set<string>();
 
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.repeat) return;
       const k = e.key.toLowerCase();
       if (k in keyMap && !downKeys.has(k)) {
         downKeys.add(k);
-        handleLanePress(keyMap[k]);
+        handleLanePressRef.current(keyMap[k]);
       }
     };
     const onKeyUp = (e: KeyboardEvent) => {
       const k = e.key.toLowerCase();
       if (k in keyMap) {
         downKeys.delete(k);
-        handleLaneRelease(keyMap[k]);
+        handleLaneReleaseRef.current(keyMap[k]);
       }
     };
 
@@ -668,7 +674,7 @@ export function MagicTilesApp() {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
     };
-  }, [phase, handleLanePress, handleLaneRelease]);
+  }, [phase]);
 
   // 60fps MIDI-clock loop
   useEffect(() => {
