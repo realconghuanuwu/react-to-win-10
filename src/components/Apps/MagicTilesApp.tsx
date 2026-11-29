@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { usePvpWebRtc } from '../../hooks/usePvpWebRtc';
+import { useAuthStore } from '../../store/useAuthStore';
 import comparedChildData from '../../data/magicTilesBeatmap.json';
 import noiNayCoAnhData from '../../data/noiNayCoAnhBeatmap.json';
 import lanCuoiData from '../../data/lanCuoiBeatmap.json';
@@ -313,6 +315,12 @@ class MidiPianoSynth {
 }
 
 export function MagicTilesApp() {
+  const authUser = useAuthStore((s) => s.user);
+  const playerName = authUser?.username || 'Player';
+
+  const [lobbyTab, setLobbyTab] = useState<'solo' | 'pvp'>('solo');
+  const [joinCodeInput, setJoinCodeInput] = useState('');
+  const [isPvpMatch, setIsPvpMatch] = useState(false);
   const [phase, setPhase] = useState<GamePhase>('menu');
   const [selectedSong, setSelectedSong] = useState<MidiBeatmap>(SONGS[0]);
   const [playMode, setPlayMode] = useState<PlayMode>('short');
@@ -394,19 +402,49 @@ export function MagicTilesApp() {
     }, 140);
   }, []);
 
-  const endGame = useCallback((nextPhase: 'gameover' | 'completed', reason = '') => {
-    const st = gameRef.current;
-    if (st.phase !== 'playing') return;
-    st.phase = nextPhase;
-    if (nextPhase === 'gameover') {
-      synthRef.current?.playFail();
-    }
-    setFailReason(reason);
-    setBestStatsMap(saveBestStats(st.songId, st.mode, st.score));
-    setPhase(nextPhase);
-  }, []);
+  const startGameRef = useRef<((song: MidiBeatmap, mode: PlayMode, pvp: boolean) => Promise<void>) | null>(null);
 
-  const startGame = useCallback(async (song: MidiBeatmap, mode: PlayMode) => {
+  const pvp = usePvpWebRtc({
+    username: playerName,
+    onRemoteConfig: (cfg) => {
+      const found = SONGS.find((s) => s.id === cfg.songId);
+      if (found) setSelectedSong(found);
+      setPlayMode(cfg.playMode);
+    },
+    onMatchStart: (cfg) => {
+      const found = SONGS.find((s) => s.id === cfg.songId) ?? SONGS[0];
+      setSelectedSong(found);
+      setPlayMode(cfg.playMode);
+      void startGameRef.current?.(found, cfg.playMode, true);
+    },
+  });
+
+  const endGame = useCallback(
+    (nextPhase: 'gameover' | 'completed', reason = '') => {
+      const st = gameRef.current;
+      if (st.phase !== 'playing') return;
+      st.phase = nextPhase;
+      if (nextPhase === 'gameover') {
+        synthRef.current?.playFail();
+      }
+      setFailReason(reason);
+      setBestStatsMap(saveBestStats(st.songId, st.mode, st.score));
+      setPhase(nextPhase);
+      pvp.sendScoreUpdate(
+        {
+          score: st.score,
+          combo: st.combo,
+          misses: st.misses,
+          status: nextPhase === 'completed' ? 'finished' : 'eliminated',
+        },
+        true,
+      );
+    },
+    [pvp],
+  );
+
+  const startGame = useCallback(async (song: MidiBeatmap, mode: PlayMode, pvpFlag = false) => {
+    setIsPvpMatch(pvpFlag);
     if (synthRef.current) {
       await synthRef.current.preloadSongSamples(song, (loaded, total) => {
         setSampleProgress(loaded < total ? { loaded, total } : null);
@@ -470,8 +508,11 @@ export function MagicTilesApp() {
     setPhase('playing');
   }, []);
 
+  startGameRef.current = startGame;
+
   const backToMenu = useCallback(() => {
     gameRef.current.phase = 'menu';
+    setIsPvpMatch(false);
     setPhase('menu');
   }, []);
 
@@ -489,9 +530,20 @@ export function MagicTilesApp() {
         endGame('gameover', reason);
       } else {
         synthRef.current?.playFail();
+        if (isPvpMatch) {
+          pvp.sendScoreUpdate(
+            {
+              score: st.score,
+              combo: 0,
+              misses: st.misses,
+              status: 'playing',
+            },
+            true,
+          );
+        }
       }
     },
-    [endGame, flashLane, spawnFeedback],
+    [endGame, flashLane, isPvpMatch, pvp, spawnFeedback],
   );
 
   const handleLanePress = useCallback(
@@ -564,8 +616,16 @@ export function MagicTilesApp() {
       setCombo(st.combo);
       setMaxCombo(st.maxCombo);
       setCounts({ perfect: st.perfect, great: st.great, good: st.good });
+      if (isPvpMatch) {
+        pvp.sendScoreUpdate({
+          score: st.score,
+          combo: st.combo,
+          misses: st.misses,
+          status: 'playing',
+        });
+      }
     },
-    [flashLane, registerMiss, spawnFeedback, spawnRipple],
+    [flashLane, isPvpMatch, pvp, registerMiss, spawnFeedback, spawnRipple],
   );
 
   const handleLaneRelease = useCallback((lane: number) => {
@@ -790,22 +850,151 @@ export function MagicTilesApp() {
       {phase === 'menu' ? (
         <div className="relative z-10 flex-1 min-h-0 overflow-y-auto p-3 sm:p-5 flex justify-center items-start">
           <div className="my-auto w-full max-w-[460px] rounded-2xl bg-white/[0.06] backdrop-blur-xl border border-white/15 p-4 sm:p-5 shadow-2xl space-y-3.5">
+            {/* Solo / PvP Mode Switch */}
+            <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-black/40 border border-white/10">
+              <button
+                type="button"
+                onClick={() => setLobbyTab('solo')}
+                className={`py-2 rounded-lg text-[12px] font-bold transition-colors ${
+                  lobbyTab === 'solo'
+                    ? 'bg-sky-500 text-white shadow'
+                    : 'text-white/65 hover:text-white'
+                }`}
+              >
+                Solo Mode
+              </button>
+              <button
+                type="button"
+                onClick={() => setLobbyTab('pvp')}
+                className={`py-2 rounded-lg text-[12px] font-bold transition-colors ${
+                  lobbyTab === 'pvp'
+                    ? 'bg-gradient-to-r from-purple-500 to-pink-600 text-white shadow'
+                    : 'text-white/65 hover:text-white'
+                }`}
+              >
+                PvP Multiplayer (WebRTC)
+              </button>
+            </div>
+
+            {lobbyTab === 'pvp' && (
+              <div className="p-3 rounded-xl bg-black/35 border border-purple-400/25 space-y-2.5">
+                {!pvp.roomCode ? (
+                  <>
+                    <div className="flex items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        disabled={pvp.isConnecting}
+                        onClick={() => void pvp.createRoom({ songId: selectedSong.id, playMode })}
+                        className="px-3.5 py-2 rounded-lg bg-gradient-to-r from-purple-500 to-pink-600 hover:brightness-110 disabled:opacity-60 text-[12px] font-bold shrink-0"
+                      >
+                        {pvp.isConnecting ? 'Creating...' : 'Create Room'}
+                      </button>
+                      <div className="flex-1 flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          maxLength={6}
+                          placeholder="Room code"
+                          value={joinCodeInput}
+                          onChange={(e) => {
+                            pvp.clearError();
+                            setJoinCodeInput(e.target.value.toUpperCase());
+                          }}
+                          className="w-full h-8 px-2.5 rounded-lg bg-black/50 border border-white/20 text-[12px] uppercase tracking-widest outline-none focus:border-purple-400"
+                        />
+                        <button
+                          type="button"
+                          disabled={pvp.isConnecting || !joinCodeInput.trim()}
+                          onClick={() => void pvp.joinRoom(joinCodeInput)}
+                          className="px-3 h-8 rounded-lg bg-white/15 hover:bg-white/25 disabled:opacity-50 text-[12px] font-semibold shrink-0"
+                        >
+                          Join
+                        </button>
+                      </div>
+                    </div>
+                    {pvp.error && (
+                      <div className="text-[11.5px] text-rose-400">{pvp.error}</div>
+                    )}
+                  </>
+                ) : (
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center gap-2">
+                        <span className="text-[11px] text-white/60">ROOM:</span>
+                        <span className="px-2 py-0.5 rounded bg-purple-500/25 border border-purple-400/40 font-mono font-bold text-[13px] tracking-widest text-purple-200">
+                          {pvp.roomCode}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => void navigator.clipboard?.writeText(pvp.roomCode ?? '')}
+                          className="px-2 py-0.5 rounded bg-white/10 hover:bg-white/20 text-[10.5px]"
+                        >
+                          Copy
+                        </button>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void pvp.leaveRoom()}
+                        className="px-2.5 py-1 rounded bg-rose-500/20 hover:bg-rose-500/35 text-rose-300 text-[11px] font-medium"
+                      >
+                        Leave
+                      </button>
+                    </div>
+
+                    <div className="space-y-1">
+                      {pvp.players.map((p) => (
+                        <div
+                          key={p.peerId}
+                          className="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-white/5 text-[11.5px]"
+                        >
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="font-semibold truncate">{p.username}</span>
+                            {p.peerId === pvp.myPeerId && (
+                              <span className="text-[10px] text-sky-300">(You)</span>
+                            )}
+                            {p.isHost && (
+                              <span className="px-1 py-0.2 rounded bg-amber-400/20 text-amber-300 text-[9.5px] font-bold">
+                                HOST
+                              </span>
+                            )}
+                          </div>
+                          <span
+                            className={`text-[10.5px] font-medium ${
+                              p.connected ? 'text-emerald-400' : 'text-amber-300'
+                            }`}
+                          >
+                            {p.connected ? 'Connected' : 'Connecting...'}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
             {/* Song Selector */}
             <div className="space-y-1.5">
               <div className="text-[11px] uppercase tracking-wider text-white/55 font-semibold">
                 Select Song ({SONGS.length})
               </div>
-              <div className="max-h-[200px] sm:max-h-[240px] overflow-y-auto pr-1 grid grid-cols-1 gap-1.5">
+              <div className="max-h-[180px] sm:max-h-[210px] overflow-y-auto pr-1 grid grid-cols-1 gap-1.5">
                 {SONGS.map((song) => {
                   const isSel = song.id === selectedSong.id;
                   const b = bestStatsMap[song.id];
                   const bestVal = playMode === 'short' ? b?.shortBest ?? 0 : b?.fullBest ?? 0;
+                  const lockedByGuest = lobbyTab === 'pvp' && Boolean(pvp.roomCode) && !pvp.isHost;
                   return (
                     <button
                       key={song.id}
                       type="button"
-                      onClick={() => setSelectedSong(song)}
-                      className={`w-full text-left p-3 rounded-xl border transition-all flex items-center justify-between gap-3 ${
+                      disabled={lockedByGuest}
+                      onClick={() => {
+                        setSelectedSong(song);
+                        if (lobbyTab === 'pvp' && pvp.isHost) {
+                          pvp.broadcastConfig({ songId: song.id, playMode });
+                        }
+                      }}
+                      className={`w-full text-left p-2.5 rounded-xl border transition-all flex items-center justify-between gap-3 disabled:opacity-75 ${
                         isSel
                           ? 'bg-sky-500/20 border-sky-400/70 shadow-[0_0_16px_rgba(56,189,248,0.2)]'
                           : 'bg-black/25 border-white/10 hover:bg-white/10'
@@ -831,8 +1020,14 @@ export function MagicTilesApp() {
             <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-black/35 border border-white/10">
               <button
                 type="button"
-                onClick={() => setPlayMode('short')}
-                className={`py-2 rounded-lg text-[12px] font-semibold transition-colors ${
+                disabled={lobbyTab === 'pvp' && Boolean(pvp.roomCode) && !pvp.isHost}
+                onClick={() => {
+                  setPlayMode('short');
+                  if (lobbyTab === 'pvp' && pvp.isHost) {
+                    pvp.broadcastConfig({ songId: selectedSong.id, playMode: 'short' });
+                  }
+                }}
+                className={`py-2 rounded-lg text-[12px] font-semibold transition-colors disabled:opacity-75 ${
                   playMode === 'short'
                     ? 'bg-gradient-to-r from-sky-500 to-indigo-600 text-white shadow'
                     : 'text-white/65 hover:text-white'
@@ -842,8 +1037,14 @@ export function MagicTilesApp() {
               </button>
               <button
                 type="button"
-                onClick={() => setPlayMode('full')}
-                className={`py-2 rounded-lg text-[12px] font-semibold transition-colors ${
+                disabled={lobbyTab === 'pvp' && Boolean(pvp.roomCode) && !pvp.isHost}
+                onClick={() => {
+                  setPlayMode('full');
+                  if (lobbyTab === 'pvp' && pvp.isHost) {
+                    pvp.broadcastConfig({ songId: selectedSong.id, playMode: 'full' });
+                  }
+                }}
+                className={`py-2 rounded-lg text-[12px] font-semibold transition-colors disabled:opacity-75 ${
                   playMode === 'full'
                     ? 'bg-gradient-to-r from-purple-500 to-pink-600 text-white shadow'
                     : 'text-white/65 hover:text-white'
@@ -888,23 +1089,120 @@ export function MagicTilesApp() {
               </div>
             </div>
 
-            <button
-              type="button"
-              disabled={sampleProgress !== null}
-              onClick={() => void startGame(selectedSong, playMode)}
-              className="w-full py-3 rounded-xl font-bold text-[14px] tracking-wide bg-gradient-to-r from-sky-500 via-indigo-500 to-purple-600 hover:brightness-110 disabled:opacity-70 active:scale-[0.99] transition-all shadow-[0_0_24px_rgba(56,189,248,0.35)]"
-            >
-              {sampleProgress
-                ? `LOADING PIANO SAMPLES (${sampleProgress.loaded}/${sampleProgress.total})...`
-                : 'PLAY NOW'}
-            </button>
+            {lobbyTab === 'pvp' && pvp.roomCode ? (
+              pvp.isHost ? (
+                <button
+                  type="button"
+                  disabled={sampleProgress !== null || pvp.players.filter((p) => p.connected).length < 2}
+                  onClick={() => pvp.startMatch({ songId: selectedSong.id, playMode })}
+                  className="w-full py-3 rounded-xl font-bold text-[14px] tracking-wide bg-gradient-to-r from-purple-500 via-pink-500 to-rose-500 hover:brightness-110 disabled:opacity-60 active:scale-[0.99] transition-all shadow-[0_0_24px_rgba(236,72,153,0.35)]"
+                >
+                  {sampleProgress
+                    ? `LOADING PIANO SAMPLES (${sampleProgress.loaded}/${sampleProgress.total})...`
+                    : pvp.players.filter((p) => p.connected).length < 2
+                      ? 'WAITING FOR OPPONENT TO CONNECT...'
+                      : 'START PVP MATCH'}
+                </button>
+              ) : (
+                <div className="w-full py-3 rounded-xl text-center font-semibold text-[13px] bg-white/10 border border-white/15 text-purple-200">
+                  {sampleProgress
+                    ? `LOADING PIANO SAMPLES (${sampleProgress.loaded}/${sampleProgress.total})...`
+                    : 'Waiting for Host to start the match...'}
+                </div>
+              )
+            ) : (
+              <button
+                type="button"
+                disabled={sampleProgress !== null || lobbyTab === 'pvp'}
+                onClick={() => void startGame(selectedSong, playMode, false)}
+                className="w-full py-3 rounded-xl font-bold text-[14px] tracking-wide bg-gradient-to-r from-sky-500 via-indigo-500 to-purple-600 hover:brightness-110 disabled:opacity-60 active:scale-[0.99] transition-all shadow-[0_0_24px_rgba(56,189,248,0.35)]"
+              >
+                {sampleProgress
+                  ? `LOADING PIANO SAMPLES (${sampleProgress.loaded}/${sampleProgress.total})...`
+                  : lobbyTab === 'pvp'
+                    ? 'CREATE OR JOIN A ROOM ABOVE'
+                    : 'PLAY NOW'}
+              </button>
+            )}
           </div>
         </div>
       ) : (
-        <div className="relative z-10 flex-1 flex justify-center overflow-hidden">
+        <div className="relative z-10 flex-1 min-h-0 flex justify-center overflow-hidden">
+          {/* Left PvP Player Score Sidebar */}
+          {isPvpMatch && (
+            <aside className="w-[134px] sm:w-[164px] shrink-0 bg-black/50 backdrop-blur-md border-r border-white/15 p-2 flex flex-col gap-1.5 overflow-y-auto">
+              <div className="flex items-center justify-between px-1 pb-1 border-b border-white/10">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-purple-300">
+                  PvP Live
+                </span>
+                {pvp.roomCode && (
+                  <span className="text-[9.5px] font-mono text-white/55">{pvp.roomCode}</span>
+                )}
+              </div>
+              {pvp.players.map((p, idx) => {
+                const isMe = p.peerId === pvp.myPeerId;
+                const rankColors = [
+                  'bg-amber-400 text-black',
+                  'bg-slate-300 text-black',
+                  'bg-amber-700 text-white',
+                  'bg-white/20 text-white',
+                ];
+                return (
+                  <div
+                    key={p.peerId}
+                    className={`p-2 rounded-lg border text-[11px] transition-all ${
+                      isMe
+                        ? 'bg-sky-500/20 border-sky-400/60'
+                        : 'bg-white/[0.04] border-white/10'
+                    } ${p.status === 'eliminated' ? 'opacity-65' : ''}`}
+                  >
+                    <div className="flex items-center justify-between gap-1">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span
+                          className={`w-4 h-4 rounded text-[9.5px] font-extrabold flex items-center justify-center shrink-0 ${
+                            rankColors[idx] ?? rankColors[3]
+                          }`}
+                        >
+                          {idx + 1}
+                        </span>
+                        <span className="font-semibold truncate">{p.username}</span>
+                      </div>
+                      {p.status === 'eliminated' && (
+                        <span className="text-[9px] font-bold text-rose-400 shrink-0">OUT</span>
+                      )}
+                      {p.status === 'finished' && (
+                        <span className="text-[9px] font-bold text-emerald-400 shrink-0">DONE</span>
+                      )}
+                    </div>
+                    <div className="flex items-baseline justify-between mt-1">
+                      <span className="text-[14px] font-extrabold text-sky-300 leading-none">
+                        {p.score}
+                      </span>
+                      <span className="text-[10px] text-purple-300 font-semibold">
+                        {p.combo}x
+                      </span>
+                    </div>
+                    <div className="mt-1 flex items-center gap-0.5 text-[10px]">
+                      {Array.from({ length: MAX_MISSES }).map((_, hIdx) => (
+                        <span
+                          key={hIdx}
+                          className={
+                            hIdx < MAX_MISSES - p.misses ? 'text-rose-400' : 'text-white/20'
+                          }
+                        >
+                          ♥
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })}
+            </aside>
+          )}
+
           <div
             ref={boardRef}
-            className="relative w-full max-w-[460px] h-full grid grid-cols-4 bg-gradient-to-b from-[#0b1024]/90 via-[#0e132b]/95 to-[#060812] border-x border-white/15 shadow-[0_0_50px_rgba(0,0,0,0.7)] overflow-hidden"
+            className="relative flex-1 max-w-[460px] h-full grid grid-cols-4 bg-gradient-to-b from-[#0b1024]/90 via-[#0e132b]/95 to-[#060812] border-x border-white/15 shadow-[0_0_50px_rgba(0,0,0,0.7)] overflow-hidden"
           >
             {/* Glowing Hit Line */}
             <div
@@ -1065,6 +1363,26 @@ export function MagicTilesApp() {
                   </span>
                 </div>
 
+                {isPvpMatch && (
+                  <div className="bg-black/35 border border-purple-400/25 rounded-xl p-2.5 text-left space-y-1.5">
+                    <div className="text-[10.5px] uppercase tracking-wider font-bold text-purple-300">
+                      PvP Standings
+                    </div>
+                    {pvp.players.map((p, idx) => (
+                      <div
+                        key={p.peerId}
+                        className="flex items-center justify-between text-[12px] px-2 py-1 rounded bg-white/5"
+                      >
+                        <span className="truncate font-medium">
+                          #{idx + 1} {p.username}
+                          {p.peerId === pvp.myPeerId ? ' (You)' : ''}
+                        </span>
+                        <span className="font-bold text-sky-300">{p.score}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
                 <div className="flex gap-2.5">
                   <button
                     type="button"
@@ -1073,13 +1391,15 @@ export function MagicTilesApp() {
                   >
                     Lobby
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => void startGame(selectedSong, playMode)}
-                    className="flex-1 py-2.5 rounded-xl bg-gradient-to-r from-sky-500 to-purple-600 hover:brightness-110 text-[13px] font-bold"
-                  >
-                    Play Again
-                  </button>
+                  {!isPvpMatch && (
+                    <button
+                      type="button"
+                      onClick={() => void startGame(selectedSong, playMode, false)}
+                      className="flex-1 py-2.5 rounded-xl bg-gradient-to-r from-sky-500 to-purple-600 hover:brightness-110 text-[13px] font-bold"
+                    >
+                      Play Again
+                    </button>
+                  )}
                 </div>
               </div>
             </div>
