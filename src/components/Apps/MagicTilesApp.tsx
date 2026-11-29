@@ -45,11 +45,13 @@ interface ActiveTile extends MidiTileNote {
   holding: boolean;
   missed: boolean;
   holdTicks: number;
+  holdProgress: number;
+  holdCompleted: boolean;
 }
 
 interface HitFeedback {
   id: number;
-  text: 'PERFECT' | 'GREAT' | 'GOOD' | 'MISS';
+  text: string;
   lane: number;
   color: string;
 }
@@ -465,6 +467,8 @@ export function MagicTilesApp() {
         holding: false,
         missed: false,
         holdTicks: 0,
+        holdProgress: 0,
+        holdCompleted: false,
       }));
 
     const backing: BackingNote[] = song.backingNotes
@@ -713,12 +717,38 @@ export function MagicTilesApp() {
 
         if (tile.holding && st.heldLane === tile.lane) {
           tile.holdTicks += 1;
-          if (tile.holdTicks % 8 === 0) {
+          const rawProgress = (tNow - tile.time) / Math.max(0.18, tile.duration);
+          const visualProgress = Math.min(1, Math.max(0.24, rawProgress + 0.22));
+          tile.holdProgress = Math.max(tile.holdProgress, visualProgress);
+
+          if (tile.holdTicks % 5 === 0) {
             st.score += 1;
             setScore(st.score);
+            if (isPvpMatch) {
+              pvp.sendScoreUpdate({
+                score: st.score,
+                combo: st.combo,
+                misses: st.misses,
+                status: 'playing',
+              });
+            }
           }
-          if (tNow >= tile.time + tile.duration) {
+          if (tNow >= tile.time + tile.duration && !tile.holdCompleted) {
+            tile.holdCompleted = true;
             tile.holding = false;
+            tile.holdProgress = 1;
+            st.score += 8;
+            setScore(st.score);
+            spawnRipple(tile.lane, '#22d3ee');
+            spawnFeedback('FULL HOLD +8', tile.lane, '#22d3ee');
+            if (isPvpMatch) {
+              pvp.sendScoreUpdate({
+                score: st.score,
+                combo: st.combo,
+                misses: st.misses,
+                status: 'playing',
+              });
+            }
           }
         }
 
@@ -747,7 +777,7 @@ export function MagicTilesApp() {
 
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
-  }, [phase, endGame, registerMiss]);
+  }, [phase, endGame, isPvpMatch, pvp, registerMiss, spawnFeedback, spawnRipple]);
 
   const activeDuration =
     playMode === 'short' ? selectedSong.shortDurationSec : selectedSong.durationSec;
@@ -1242,35 +1272,65 @@ export function MagicTilesApp() {
                 >
                   {laneTiles.map((tile) => {
                     const top = tile.y - tile.height;
+                    const isActivelyHolding = tile.isHold && tile.holding;
+                    const isDoneTile = tile.hit && !isActivelyHolding;
+
+                    if (tile.isHold) {
+                      return (
+                        <div
+                          key={tile.id}
+                          className="pointer-events-none absolute left-1.5 right-1.5 flex flex-col items-center"
+                          style={{
+                            top: `${top}px`,
+                            height: `${tile.height}px`,
+                          }}
+                        >
+                          {/* Rounded-top Hold Pillar */}
+                          <div
+                            className={`relative w-full flex-1 rounded-t-[26px] rounded-b-lg overflow-hidden border transition-opacity ${
+                              tile.missed
+                                ? 'bg-red-700/85 border-red-300'
+                                : isDoneTile && !tile.holdCompleted
+                                  ? 'bg-[#082f49]/85 border-cyan-400/40 opacity-75'
+                                  : tile.holdCompleted
+                                    ? 'bg-[#083344] border-cyan-300 shadow-[0_0_22px_rgba(34,211,238,0.65)] opacity-75'
+                                    : isActivelyHolding
+                                      ? 'bg-[#082f49] border-cyan-300 shadow-[0_0_24px_rgba(34,211,238,0.7)]'
+                                      : 'bg-gradient-to-b from-[#0c3554] to-[#06182c] border-cyan-400/50 shadow-[0_6px_18px_rgba(0,0,0,0.6)]'
+                            }`}
+                          >
+                            {/* Rising Cyan Rounded-Top Fill */}
+                            {tile.holdProgress > 0 && (
+                              <div
+                                className="absolute bottom-0 left-0 right-0 rounded-t-[24px] bg-gradient-to-t from-[#06b6d4] via-[#22d3ee] to-[#67e8f9] shadow-[0_0_18px_rgba(34,211,238,0.85)]"
+                                style={{ height: `${Math.round(tile.holdProgress * 100)}%` }}
+                              />
+                            )}
+                            {/* Center Circle Dot */}
+                            {!tile.hit && (
+                              <div className="absolute bottom-3 left-1/2 -translate-x-1/2 w-5 h-5 rounded-full border-2 border-cyan-300/80 bg-cyan-400/20" />
+                            )}
+                          </div>
+                        </div>
+                      );
+                    }
+
                     return (
                       <div
                         key={tile.id}
-                        className={`pointer-events-none absolute left-1.5 right-1.5 rounded-lg flex flex-col items-center justify-end pb-2.5 ${
+                        className={`pointer-events-none absolute left-1.5 right-1.5 rounded-lg flex flex-col items-center justify-end pb-2.5 overflow-hidden ${
                           tile.missed
                             ? 'bg-red-600/90 border border-red-300 shadow-[0_0_18px_rgba(239,68,68,0.65)]'
-                            : tile.hit
+                            : isDoneTile
                               ? 'bg-sky-400/20 border border-sky-300/40 opacity-35 scale-[0.97]'
-                              : tile.isHold
-                                ? 'bg-gradient-to-b from-indigo-500 via-[#1b1f44] to-[#050816] border border-sky-400/80 shadow-[0_0_20px_rgba(56,189,248,0.4)]'
-                                : 'bg-gradient-to-b from-[#232b4d] via-[#10152d] to-[#040611] border border-white/30 shadow-[0_6px_18px_rgba(0,0,0,0.6)]'
+                              : 'bg-gradient-to-b from-[#232b4d] via-[#10152d] to-[#040611] border border-white/30 shadow-[0_6px_18px_rgba(0,0,0,0.6)]'
                         }`}
                         style={{
                           top: `${top}px`,
                           height: `${tile.height}px`,
                         }}
                       >
-                        {!tile.hit && (
-                          <div className="absolute top-1 left-1.5 right-1.5 h-2 rounded-full bg-white/15" />
-                        )}
-                        {tile.isHold && !tile.hit && (
-                          <>
-                            <div className="w-1.5 flex-1 my-3 rounded-full bg-gradient-to-b from-sky-300 via-purple-400 to-pink-400 opacity-90" />
-                            <span className="text-[9px] font-bold tracking-widest text-sky-300/90 mb-0.5">
-                              HOLD
-                            </span>
-                          </>
-                        )}
-                        {!tile.hit && !tile.isHold && (
+                        {!isDoneTile && (
                           <div className="w-7 h-1 rounded-full bg-sky-300/50" />
                         )}
                       </div>
