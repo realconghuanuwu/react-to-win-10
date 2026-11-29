@@ -694,7 +694,7 @@ export function MagicTilesApp() {
   ).length;
 
   return (
-    <div className="flex-1 flex flex-col bg-[#070913] text-white overflow-hidden select-none relative">
+    <div className="flex-1 min-h-0 flex flex-col bg-[#070913] text-white overflow-hidden select-none relative">
       {/* Ambient Stage Glow */}
       <div
         className="pointer-events-none absolute inset-0 opacity-65"
@@ -788,14 +788,14 @@ export function MagicTilesApp() {
 
       {/* Main View */}
       {phase === 'menu' ? (
-        <div className="relative z-10 flex-1 flex items-center justify-center p-5 overflow-auto">
-          <div className="w-full max-w-[460px] rounded-2xl bg-white/[0.06] backdrop-blur-xl border border-white/15 p-5 shadow-2xl space-y-4">
+        <div className="relative z-10 flex-1 min-h-0 overflow-y-auto p-3 sm:p-5 flex justify-center items-start">
+          <div className="my-auto w-full max-w-[460px] rounded-2xl bg-white/[0.06] backdrop-blur-xl border border-white/15 p-4 sm:p-5 shadow-2xl space-y-3.5">
             {/* Song Selector */}
-            <div className="space-y-2">
+            <div className="space-y-1.5">
               <div className="text-[11px] uppercase tracking-wider text-white/55 font-semibold">
                 Select Song ({SONGS.length})
               </div>
-              <div className="grid grid-cols-1 gap-2">
+              <div className="max-h-[200px] sm:max-h-[240px] overflow-y-auto pr-1 grid grid-cols-1 gap-1.5">
                 {SONGS.map((song) => {
                   const isSel = song.id === selectedSong.id;
                   const b = bestStatsMap[song.id];
