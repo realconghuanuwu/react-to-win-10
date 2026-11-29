@@ -284,6 +284,11 @@ interface DesktopState {
   setDisplayScale: (scale: 100 | 125 | 150) => void;
   setLockPin: (pin: string | null) => void;
   setUserName: (name: string) => void;
+  syncSessionApps: (
+    allowedApps: string[],
+    userType: 'sadmin' | 'rbac' | 'guest' | null,
+    username?: string,
+  ) => void;
   updateStartMenuSettings: (updater: Partial<StartMenuSettings>) => void;
   settingsActiveTab: PersonalizationTab;
   hydrate: () => Promise<void>;
@@ -732,6 +737,32 @@ export const useDesktopStore = create<DesktopState>((set, get) => ({
       // ignore
     }
     set({ userName: trimmed });
+  },
+
+  syncSessionApps: (allowedApps, userType, username) => {
+    const allowedSet = new Set(allowedApps);
+    const filteredApps =
+      userType === 'sadmin'
+        ? DESKTOP_APPS
+        : userType
+          ? DESKTOP_APPS.filter((app) => !app.sadminOnly && allowedSet.has(app.id))
+          : [];
+    const allowedIds = new Set(filteredApps.map((a) => a.id));
+
+    set((state) => {
+      const remainingWindows = state.windows.filter((w) => allowedIds.has(w.appId ?? w.id));
+      const activeStillValid =
+        state.activeAppId && remainingWindows.some((w) => w.id === state.activeAppId)
+          ? state.activeAppId
+          : remainingWindows[remainingWindows.length - 1]?.id ?? null;
+
+      return {
+        apps: filteredApps,
+        windows: remainingWindows,
+        activeAppId: activeStillValid,
+        ...(username ? { userName: username } : {}),
+      };
+    });
   },
 
   updateStartMenuSettings: (updater) =>

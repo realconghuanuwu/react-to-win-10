@@ -1,14 +1,53 @@
-import axios from 'axios';
+import axios, { type AxiosInstance } from 'axios';
+
+export const AUTH_TOKEN_STORAGE_KEY = 'win10_auth_token';
+
+const apiBase = (import.meta.env.VITE_API_BASE ?? import.meta.env.VITE_YT_API_BASE ?? '')
+  .trim()
+  .replace(/\/+$/, '');
 
 export const apiClient = axios.create({
-  baseURL: '',
+  baseURL: apiBase,
 });
-
-const ytApiBase = (import.meta.env.VITE_YT_API_BASE ?? '').trim().replace(/\/+$/, '');
 
 export const ytApiClient = axios.create({
-  baseURL: ytApiBase,
+  baseURL: apiBase,
 });
+
+let unauthorizedHandler: (() => void) | null = null;
+
+export function setUnauthorizedHandler(handler: (() => void) | null): void {
+  unauthorizedHandler = handler;
+}
+
+function attachAuthInterceptors(client: AxiosInstance): void {
+  client.interceptors.request.use((config) => {
+    const token =
+      typeof window !== 'undefined' ? window.localStorage.getItem(AUTH_TOKEN_STORAGE_KEY) : null;
+    if (token) {
+      config.headers.Authorization = `Bearer ${token}`;
+    }
+    return config;
+  });
+
+  client.interceptors.response.use(
+    (response) => response,
+    (error) => {
+      if (axios.isAxiosError(error) && error.response?.status === 401) {
+        const url = error.config?.url ?? '';
+        const isLoginAttempt =
+          url.includes('/api/auth/login') || url.includes('/api/auth/guest');
+        if (!isLoginAttempt) {
+          unauthorizedHandler?.();
+        }
+      }
+      return Promise.reject(error);
+    },
+  );
+}
+
+attachAuthInterceptors(apiClient);
+attachAuthInterceptors(ytApiClient);
 
 export async function extractAxiosErrorMessage(
   err: unknown,

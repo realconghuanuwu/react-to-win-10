@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { resolveDesktopAppIcon, type DesktopAppItem } from '../../data/desktopApps';
+import { useAuthStore } from '../../store/useAuthStore';
 import { getTaskbarThickness, useDesktopStore, type TileSize } from '../../store/useDesktopStore';
 import { useRecycleBinHasItems } from '../../store/useFileSystemStore';
 
@@ -250,7 +251,10 @@ export function StartMenu() {
               </button>
               <button
                 type="button"
-                onClick={() => setLockScreenOpen(true)}
+                onClick={() => {
+                  closeStartMenu();
+                  useAuthStore.getState().logout();
+                }}
                 className="w-full text-left px-3 py-1.5 hover:bg-[#414141] cursor-default"
               >
                 Sign out

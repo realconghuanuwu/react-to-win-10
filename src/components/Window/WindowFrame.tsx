@@ -19,6 +19,7 @@ import { SnipApp } from '../Apps/SnipApp';
 import { TaskManagerApp } from '../Apps/TaskManagerApp';
 import { TerminalApp } from '../Apps/TerminalApp';
 import { YouTubeDownloaderApp } from '../Apps/YouTubeDownloaderApp';
+import { AdminPanelApp } from '../Apps/AdminPanelApp';
 
 const OfficeApp = lazy(() =>
   import('../Apps/OfficeApp').then((mod) => ({ default: mod.OfficeApp })),
@@ -75,7 +76,8 @@ export function WindowFrame({ win, onSnapPreview, onSnapDrop }: WindowFrameProps
     appId === 'media-player' ||
     appId === 'photos' ||
     appId === 'snip' ||
-    appId === 'terminal';
+    appId === 'terminal' ||
+    appId === 'admin-panel';
   const handleTitleBarPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
     if ((e.target as Element).closest('[data-window-control="true"]')) return;
@@ -449,6 +451,8 @@ export function WindowFrame({ win, onSnapPreview, onSnapDrop }: WindowFrameProps
         <SnipApp windowId={win.id} />
       ) : appId === 'terminal' ? (
         <TerminalApp windowId={win.id} />
+      ) : appId === 'admin-panel' ? (
+        <AdminPanelApp />
       ) : appId === 'pdf-tool' ? (
         <Suspense fallback={<div className="grid flex-1 place-items-center text-sm text-white">Opening PDF Tool…</div>}>
           <PdfToolApp />

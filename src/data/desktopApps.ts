@@ -15,6 +15,7 @@ export interface DesktopAppItem {
   icon: string;
   pinnedToTaskbar?: boolean;
   showOnDesktop?: boolean;
+  sadminOnly?: boolean;
 }
 
 /**
@@ -139,6 +140,13 @@ export const DESKTOP_APPS: DesktopAppItem[] = [
     name: 'Windows Terminal',
     icon: '/assets/icons/terminal.svg',
     showOnDesktop: true,
+  },
+  {
+    id: 'admin-panel',
+    name: 'Security & RBAC',
+    icon: '/assets/icons/settings.png',
+    showOnDesktop: true,
+    sadminOnly: true,
   },
 ];
 

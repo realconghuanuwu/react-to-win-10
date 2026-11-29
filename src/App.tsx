@@ -1,10 +1,13 @@
 import { useEffect } from 'react';
 import { FluentProvider } from '@fluentui/react-components';
 import { BootScreen } from './components/Boot/BootScreen';
+import { LoginScreen } from './components/Boot/LoginScreen';
 import { Desktop } from './components/Desktop/Desktop';
 import { Taskbar } from './components/Taskbar/Taskbar';
 import { WindowManager } from './components/Window/WindowManager';
 import { SystemOverlays } from './components/System/SystemOverlays';
+import { useAuthStore } from './store/useAuthStore';
+import { useDesktopStore } from './store/useDesktopStore';
 import { notify } from './store/useNotificationStore';
 import { win10Theme } from './theme/win10Theme';
 import { playSound } from './utils/soundManager';
@@ -22,6 +25,24 @@ interface NavigatorWithUsb extends Navigator {
 }
 
 export function App() {
+  const authStatus = useAuthStore((s) => s.status);
+  const authUser = useAuthStore((s) => s.user);
+  const allowedApps = useAuthStore((s) => s.allowedApps);
+  const initializeAuth = useAuthStore((s) => s.initialize);
+  const syncSessionApps = useDesktopStore((s) => s.syncSessionApps);
+
+  useEffect(() => {
+    void initializeAuth();
+  }, [initializeAuth]);
+
+  useEffect(() => {
+    if (authStatus === 'authenticated' && authUser) {
+      syncSessionApps(allowedApps, authUser.userType, authUser.username);
+    } else if (authStatus === 'unauthenticated') {
+      syncSessionApps([], null);
+    }
+  }, [authStatus, authUser, allowedApps, syncSessionApps]);
+
   useEffect(() => {
     const preventBrowserSideButtons = (e: MouseEvent) => {
       if (e.button === 3 || e.button === 4) {
@@ -127,6 +148,7 @@ export function App() {
         <WindowManager />
         <Taskbar />
         <SystemOverlays />
+        <LoginScreen />
         <BootScreen />
       </main>
     </FluentProvider>
