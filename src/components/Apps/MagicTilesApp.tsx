@@ -959,10 +959,18 @@ export function MagicTilesApp() {
                           </div>
                           <span
                             className={`text-[10.5px] font-medium ${
-                              p.connected ? 'text-emerald-400' : 'text-amber-300'
+                              p.connected
+                                ? 'text-emerald-400'
+                                : p.iceState === 'failed'
+                                  ? 'text-rose-400'
+                                  : 'text-amber-300'
                             }`}
                           >
-                            {p.connected ? 'Connected' : 'Connecting...'}
+                            {p.connected
+                              ? 'Connected'
+                              : p.iceState
+                                ? `Connecting (${p.iceState})...`
+                                : 'Connecting...'}
                           </span>
                         </div>
                       ))}

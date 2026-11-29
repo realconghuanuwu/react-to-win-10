@@ -16,6 +16,7 @@ export interface PvpPlayerState {
   username: string;
   isHost: boolean;
   connected: boolean;
+  iceState?: RTCIceConnectionState;
   score: number;
   combo: number;
   misses: number;
@@ -60,6 +61,21 @@ const ICE_CONFIG: RTCConfiguration = {
     { urls: 'stun:stun.l.google.com:19302' },
     { urls: 'stun:stun1.l.google.com:19302' },
     { urls: 'stun:stun.cloudflare.com:3478' },
+    {
+      urls: 'turn:openrelay.metered.ca:80',
+      username: 'openrelayproject',
+      credential: 'openrelayproject',
+    },
+    {
+      urls: 'turn:openrelay.metered.ca:443',
+      username: 'openrelayproject',
+      credential: 'openrelayproject',
+    },
+    {
+      urls: 'turn:openrelay.metered.ca:443?transport=tcp',
+      username: 'openrelayproject',
+      credential: 'openrelayproject',
+    },
   ],
 };
 
@@ -291,6 +307,35 @@ export function usePvpWebRtc({
             type: 'ice',
             payload: ev.candidate.toJSON(),
           }).catch(() => undefined);
+        }
+      };
+
+      pc.oniceconnectionstatechange = async () => {
+        const iceState = pc.iceConnectionState;
+        updatePlayers((prev) => {
+          const target = prev[remotePeerId];
+          if (!target) return prev;
+          return { ...prev, [remotePeerId]: { ...target, iceState } };
+        });
+
+        if (
+          iceState === 'failed' &&
+          roomRef.current.isHost &&
+          roomRef.current.code &&
+          roomRef.current.peerId
+        ) {
+          try {
+            const offer = await pc.createOffer({ iceRestart: true });
+            await pc.setLocalDescription(offer);
+            await sendRtcSignal(roomRef.current.code, {
+              fromPeerId: roomRef.current.peerId,
+              targetPeerId: remotePeerId,
+              type: 'offer',
+              payload: offer,
+            });
+          } catch {
+            // ignore restart error
+          }
         }
       };
 
