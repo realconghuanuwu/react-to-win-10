@@ -29,6 +29,10 @@ export interface PvpMatchConfig {
 
 type DataChannelMessage =
   | {
+      type: 'peer_ready';
+      peerId: string;
+    }
+  | {
       type: 'room_config';
       songId: string;
       playMode: 'short' | 'full';
@@ -52,7 +56,11 @@ type DataChannelMessage =
     };
 
 const ICE_CONFIG: RTCConfiguration = {
-  iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
+  iceServers: [
+    { urls: 'stun:stun.l.google.com:19302' },
+    { urls: 'stun:stun1.l.google.com:19302' },
+    { urls: 'stun:stun.cloudflare.com:3478' },
+  ],
 };
 
 interface UsePvpWebRtcOptions {
@@ -75,6 +83,7 @@ export function usePvpWebRtc({
 
   const pcsRef = useRef<Map<string, RTCPeerConnection>>(new Map());
   const dcsRef = useRef<Map<string, RTCDataChannel>>(new Map());
+  const pendingIceRef = useRef<Map<string, RTCIceCandidateInit[]>>(new Map());
   const sseRef = useRef<EventSource | null>(null);
   const roomRef = useRef<{ code: string | null; peerId: string | null; isHost: boolean; hostPeerId: string | null }>({
     code: null,
@@ -93,11 +102,9 @@ export function usePvpWebRtc({
 
   const updatePlayers = useCallback(
     (updater: (prev: Record<string, PvpPlayerState>) => Record<string, PvpPlayerState>) => {
-      setPlayersMap((prev) => {
-        const next = updater(prev);
-        playersRef.current = next;
-        return next;
-      });
+      const next = updater(playersRef.current);
+      playersRef.current = next;
+      setPlayersMap(next);
     },
     [],
   );
@@ -130,6 +137,7 @@ export function usePvpWebRtc({
       pc.close();
     }
     pcsRef.current.clear();
+    pendingIceRef.current.clear();
   }, []);
 
   const leaveRoom = useCallback(async () => {
@@ -152,10 +160,22 @@ export function usePvpWebRtc({
   }, [cleanupConnections]);
 
   const handleDataMessage = useCallback(
-    (raw: string) => {
+    (raw: string, fromPeerId?: string) => {
       try {
         const msg = JSON.parse(raw) as DataChannelMessage;
-        if (msg.type === 'room_config') {
+        if (msg.type === 'peer_ready') {
+          const id = msg.peerId || fromPeerId;
+          if (id) {
+            updatePlayers((prev) => {
+              const target = prev[id];
+              if (!target) return prev;
+              return { ...prev, [id]: { ...target, connected: true } };
+            });
+            if (roomRef.current.isHost) {
+              broadcastPlayersSync();
+            }
+          }
+        } else if (msg.type === 'room_config') {
           configRef.current = { songId: msg.songId, playMode: msg.playMode };
           onRemoteConfigRef.current?.({ songId: msg.songId, playMode: msg.playMode });
         } else if (msg.type === 'start_match') {
@@ -197,7 +217,8 @@ export function usePvpWebRtc({
   const wireDataChannel = useCallback(
     (remotePeerId: string, dc: RTCDataChannel) => {
       dcsRef.current.set(remotePeerId, dc);
-      dc.onopen = () => {
+
+      const handleOpen = () => {
         updatePlayers((prev) => {
           const target = prev[remotePeerId];
           if (!target) return prev;
@@ -206,6 +227,14 @@ export function usePvpWebRtc({
             [remotePeerId]: { ...target, connected: true },
           };
         });
+        if (roomRef.current.peerId) {
+          dc.send(
+            JSON.stringify({
+              type: 'peer_ready',
+              peerId: roomRef.current.peerId,
+            } satisfies DataChannelMessage),
+          );
+        }
         if (roomRef.current.isHost) {
           dc.send(
             JSON.stringify({
@@ -217,9 +246,11 @@ export function usePvpWebRtc({
           broadcastPlayersSync();
         }
       };
+
+      dc.onopen = handleOpen;
       dc.onmessage = (e) => {
         if (typeof e.data === 'string') {
-          handleDataMessage(e.data);
+          handleDataMessage(e.data, remotePeerId);
         }
       };
       dc.onclose = () => {
@@ -232,7 +263,14 @@ export function usePvpWebRtc({
             [remotePeerId]: { ...target, connected: false, status: 'disconnected' },
           };
         });
+        if (roomRef.current.isHost) {
+          broadcastPlayersSync();
+        }
       };
+
+      if (dc.readyState === 'open') {
+        handleOpen();
+      }
     },
     [broadcastPlayersSync, handleDataMessage, updatePlayers],
   );
@@ -270,6 +308,15 @@ export function usePvpWebRtc({
     [wireDataChannel],
   );
 
+  const flushPendingIce = useCallback(async (remotePeerId: string, pc: RTCPeerConnection) => {
+    const queued = pendingIceRef.current.get(remotePeerId);
+    if (!queued || queued.length === 0) return;
+    pendingIceRef.current.delete(remotePeerId);
+    for (const candidate of queued) {
+      await pc.addIceCandidate(new RTCIceCandidate(candidate)).catch(() => undefined);
+    }
+  }, []);
+
   const openSse = useCallback(
     (code: string, peerId: string) => {
       sseRef.current?.close();
@@ -281,16 +328,19 @@ export function usePvpWebRtc({
           const next: Record<string, PvpPlayerState> = {};
           for (const p of peers) {
             const old = prev[p.peerId];
-            next[p.peerId] = old ?? {
-              peerId: p.peerId,
-              username: p.username,
-              isHost: p.isHost,
-              connected: p.peerId === peerId,
-              score: 0,
-              combo: 0,
-              misses: 0,
-              status: 'lobby',
-            };
+            const dcOpen = dcsRef.current.get(p.peerId)?.readyState === 'open';
+            next[p.peerId] = old
+              ? { ...old, connected: old.connected || dcOpen || p.peerId === peerId }
+              : {
+                  peerId: p.peerId,
+                  username: p.username,
+                  isHost: p.isHost,
+                  connected: p.peerId === peerId || dcOpen,
+                  score: 0,
+                  combo: 0,
+                  misses: 0,
+                  status: 'lobby',
+                };
           }
           return next;
         });
@@ -328,6 +378,7 @@ export function usePvpWebRtc({
         pcsRef.current.get(data.peerId)?.close();
         pcsRef.current.delete(data.peerId);
         dcsRef.current.delete(data.peerId);
+        pendingIceRef.current.delete(data.peerId);
         syncPeerList(data.peers);
       });
 
@@ -344,7 +395,10 @@ export function usePvpWebRtc({
         };
         const pc = createPeerConnection(data.fromPeerId, false);
         if (data.type === 'offer') {
-          await pc.setRemoteDescription(new RTCSessionDescription(data.payload as RTCSessionDescriptionInit));
+          await pc.setRemoteDescription(
+            new RTCSessionDescription(data.payload as RTCSessionDescriptionInit),
+          );
+          await flushPendingIce(data.fromPeerId, pc);
           const answer = await pc.createAnswer();
           await pc.setLocalDescription(answer);
           await sendRtcSignal(code, {
@@ -354,13 +408,23 @@ export function usePvpWebRtc({
             payload: answer,
           });
         } else if (data.type === 'answer') {
-          await pc.setRemoteDescription(new RTCSessionDescription(data.payload as RTCSessionDescriptionInit));
+          await pc.setRemoteDescription(
+            new RTCSessionDescription(data.payload as RTCSessionDescriptionInit),
+          );
+          await flushPendingIce(data.fromPeerId, pc);
         } else if (data.type === 'ice') {
-          await pc.addIceCandidate(new RTCIceCandidate(data.payload as RTCIceCandidateInit)).catch(() => undefined);
+          const cand = data.payload as RTCIceCandidateInit;
+          if (!pc.remoteDescription) {
+            const list = pendingIceRef.current.get(data.fromPeerId) ?? [];
+            list.push(cand);
+            pendingIceRef.current.set(data.fromPeerId, list);
+          } else {
+            await pc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => undefined);
+          }
         }
       });
     },
-    [createPeerConnection, leaveRoom, updatePlayers],
+    [createPeerConnection, flushPendingIce, leaveRoom, updatePlayers],
   );
 
   const createRoom = useCallback(
@@ -492,7 +556,10 @@ export function usePvpWebRtc({
   );
 
   const sendScoreUpdate = useCallback(
-    (payload: { score: number; combo: number; misses: number; status: PvpPlayerStatus }, force = false) => {
+    (
+      payload: { score: number; combo: number; misses: number; status: PvpPlayerStatus },
+      force = false,
+    ) => {
       const peerId = roomRef.current.peerId;
       if (!peerId) return;
 
