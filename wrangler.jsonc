@@ -4,6 +4,7 @@
   "main": "worker/index.ts",
   "compatibility_date": "2026-01-01",
   "vars": {
+    "VITE_API_BASE": "https://react-win-api.dftactics.win",
     "YT_API_ORIGIN": "https://react-win-api.dftactics.win"
   },
   "assets": {
