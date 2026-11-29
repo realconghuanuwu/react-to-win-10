@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1e1b4b" />
+      <stop offset="50%" stop-color="#312e81" />
+      <stop offset="100%" stop-color="#0f172a" />
+    </linearGradient>
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#38bdf8" />
+      <stop offset="100%" stop-color="#6366f1" />
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="56" height="56" rx="12" fill="url(#bg)" stroke="#6366f1" stroke-width="2" />
+  <line x1="20" y1="6" x2="20" y2="58" stroke="rgba(255,255,255,0.18)" stroke-width="1" />
+  <line x1="32" y1="6" x2="32" y2="58" stroke="rgba(255,255,255,0.18)" stroke-width="1" />
+  <line x1="44" y1="6" x2="44" y2="58" stroke="rgba(255,255,255,0.18)" stroke-width="1" />
+  <rect x="9" y="10" width="9" height="16" rx="2" fill="#090d16" stroke="#38bdf8" stroke-width="1.2" />
+  <rect x="21.5" y="24" width="9" height="16" rx="2" fill="url(#tile)" />
+  <rect x="33.5" y="12" width="9" height="14" rx="2" fill="#090d16" stroke="#a855f7" stroke-width="1.2" />
+  <rect x="46" y="34" width="9" height="18" rx="2" fill="#090d16" stroke="#38bdf8" stroke-width="1.2" />
+  <circle cx="26" cy="32" r="2.2" fill="#ffffff" />
+</svg>

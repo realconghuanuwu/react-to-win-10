@@ -20,6 +20,7 @@ import { TaskManagerApp } from '../Apps/TaskManagerApp';
 import { TerminalApp } from '../Apps/TerminalApp';
 import { YouTubeDownloaderApp } from '../Apps/YouTubeDownloaderApp';
 import { AdminPanelApp } from '../Apps/AdminPanelApp';
+import { MagicTilesApp } from '../Apps/MagicTilesApp';
 
 const OfficeApp = lazy(() =>
   import('../Apps/OfficeApp').then((mod) => ({ default: mod.OfficeApp })),
@@ -77,6 +78,7 @@ export function WindowFrame({ win, onSnapPreview, onSnapDrop }: WindowFrameProps
     appId === 'photos' ||
     appId === 'snip' ||
     appId === 'terminal' ||
+    appId === 'magic-tiles' ||
     appId === 'admin-panel';
   const handleTitleBarPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
@@ -451,6 +453,8 @@ export function WindowFrame({ win, onSnapPreview, onSnapDrop }: WindowFrameProps
         <SnipApp windowId={win.id} />
       ) : appId === 'terminal' ? (
         <TerminalApp windowId={win.id} />
+      ) : appId === 'magic-tiles' ? (
+        <MagicTilesApp />
       ) : appId === 'admin-panel' ? (
         <AdminPanelApp />
       ) : appId === 'pdf-tool' ? (

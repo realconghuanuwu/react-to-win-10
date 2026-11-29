@@ -142,6 +142,12 @@ export const DESKTOP_APPS: DesktopAppItem[] = [
     showOnDesktop: true,
   },
   {
+    id: 'magic-tiles',
+    name: 'Magic Tiles 3',
+    icon: '/assets/icons/magic-tiles.svg',
+    showOnDesktop: true,
+  },
+  {
     id: 'admin-panel',
     name: 'Security & RBAC',
     icon: '/assets/icons/settings.png',
