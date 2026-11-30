@@ -4,7 +4,7 @@ import {
   DEFAULT_MAGIC_TILES_SONGS,
   MagicTilesGame,
   type MagicTilesPvpAdapter,
-  type PvpMatchConfig,
+  type PvpMatchStart,
 } from '../../modules/magic-tiles';
 import { useAuthStore } from '../../store/useAuthStore';
 
@@ -33,7 +33,7 @@ export function MagicTilesApp() {
   };
 
   const [incomingMatchStart, setIncomingMatchStart] = useState<{
-    config: PvpMatchConfig;
+    config: PvpMatchStart;
     nonce: number;
   } | null>(null);
 

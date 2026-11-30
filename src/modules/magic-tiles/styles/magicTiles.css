@@ -207,3 +207,109 @@
 .mt-water-streak {
   animation: mt-water-streak 4s ease-in-out infinite;
 }
+
+.mt-pvp-reel {
+  --mt-reel-step: 112px;
+  position: relative;
+  overflow: hidden;
+  border-block: 1px solid #aa88e35c;
+  background: #130b28;
+  box-shadow: 0 14px 30px #08021585;
+}
+
+.mt-pvp-reel::after {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, #130b28 0%, transparent 22% 78%, #130b28 100%);
+  content: '';
+}
+
+.mt-pvp-reel-track {
+  position: relative;
+  left: calc(50% - var(--mt-reel-step) / 2);
+  display: flex;
+  width: max-content;
+  padding-block: 11px;
+  transform: translateX(calc(-1 * var(--mt-reel-step) * var(--mt-reel-winner)));
+}
+
+.mt-pvp-reel[data-spinning='true'] .mt-pvp-reel-track {
+  animation: mt-pvp-roll var(--mt-reel-duration) cubic-bezier(0.12, 0.72, 0.16, 1) both;
+  will-change: transform;
+}
+
+@keyframes mt-pvp-roll {
+  from { transform: translateX(calc(-1 * var(--mt-reel-step))); }
+  to { transform: translateX(calc(-1 * var(--mt-reel-step) * var(--mt-reel-winner))); }
+}
+
+.mt-pvp-reel-card {
+  box-sizing: border-box;
+  width: calc(var(--mt-reel-step) - 8px);
+  margin-inline: 4px;
+  overflow: hidden;
+  border: 1px solid #9f85d366;
+  border-radius: 8px;
+  background: #261743;
+}
+
+.mt-pvp-reel-card[data-winner='true'] {
+  border-color: #fde68a;
+  background: #46305c;
+}
+
+.mt-pvp-reel-cover {
+  height: 72px;
+}
+
+.mt-pvp-reel-cover img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.mt-pvp-reel-title {
+  display: block;
+  overflow: hidden;
+  padding: 5px 6px;
+  color: #f4eaff;
+  font-size: 11px;
+  font-weight: 700;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mt-pvp-reel-marker {
+  position: absolute;
+  z-index: 1;
+  inset-block: 0;
+  left: 50%;
+  width: 2px;
+  transform: translateX(-50%);
+  background: #fde68a;
+  clip-path: polygon(0 0, 100% 0, 100% 12%, 0 12%, 0 88%, 100% 88%, 100% 100%, 0 100%);
+}
+
+.mt-pvp-reel[data-spinning='true'] .mt-pvp-reel-marker {
+  clip-path: none;
+}
+
+.mt-pvp-count {
+  animation: mt-pvp-count-in 220ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@keyframes mt-pvp-count-in {
+  from { opacity: 0.55; transform: scale(0.86); }
+  to { opacity: 1; transform: scale(1); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mt-pvp-reel[data-spinning='true'] .mt-pvp-reel-track {
+    animation: none;
+    visibility: hidden;
+  }
+
+  .mt-pvp-count {
+    animation: none;
+  }
+}

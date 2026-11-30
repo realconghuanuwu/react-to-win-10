@@ -6,6 +6,7 @@ import { HomeNavIcon, LeaderboardNavIcon, ProfileNavIcon } from './components/Ic
 import { LeaderboardView } from './components/LeaderboardView';
 import { LobbyView } from './components/LobbyView';
 import { ProfileView } from './components/ProfileView';
+import { PvpMatchIntro } from './components/PvpMatchIntro';
 import { PvpOverlay } from './components/PvpOverlay';
 import { DEFAULT_MAGIC_TILES_SELECTED_SONG, DEFAULT_MAGIC_TILES_SONGS } from './songs/defaultSongs';
 import { createLocalStorageAdapter } from './storage/localStorageAdapter';
@@ -75,6 +76,8 @@ export function MagicTilesGame({
   );
   const [isPvpOpen, setIsPvpOpen] = useState(false);
   const [isPvpMatch, setIsPvpMatch] = useState(false);
+  const [pvpIntro, setPvpIntro] = useState<{ peerId: string; drawSongs: MagicTilesSong[] } | null>(null);
+  const loadRequest = useRef(0);
   const [debugAutoPlay, setDebugAutoPlay] = useState(false);
 
   const isDevLocalhost =
@@ -118,45 +121,75 @@ export function MagicTilesGame({
     if (autoPreviewOnOpen) startPreview(initialSong.current);
   }, [autoPreviewOnOpen, startPreview]);
 
-  const resumePreviewAudio = () => {
-    if (previewingSongId) synthRef.current?.ensureReady();
+  const resumeAudio = () => {
+    if (previewingSongId || isPvpOpen || pvpIntro) synthRef.current?.ensureReady();
   };
 
   const prepareAndEnterStage = useCallback(
-    async (song: MagicTilesSong, mode: PlayMode, pvpFlag: boolean) => {
+    async (song: MagicTilesSong, mode: PlayMode, intro: typeof pvpIntro = null) => {
+      const request = ++loadRequest.current;
       stopPreview();
       setSelectedSong(song);
       setPlayMode(mode);
-      setIsPvpMatch(pvpFlag);
+      setIsPvpMatch(intro !== null);
       setLoadingSongId(song.id);
+      if (intro) {
+        setPhase('menu');
+        setIsPvpOpen(false);
+        setPvpIntro(intro);
+      }
 
       try {
         if (synthRef.current) {
           await synthRef.current.preloadSongSamples(song, (loaded, total) => {
-            setSampleProgress(loaded < total ? { loaded, total } : null);
+            if (request === loadRequest.current) {
+              setSampleProgress(loaded < total ? { loaded, total } : null);
+            }
           });
         }
       } finally {
-        setSampleProgress(null);
-        setLoadingSongId(null);
+        if (request === loadRequest.current) {
+          setSampleProgress(null);
+          setLoadingSongId(null);
+        }
       }
 
-      setIsPvpOpen(false);
-      // Solo starts at Image 2 READY ("START") tile screen; PvP starts synchronized immediately
-      setPhase(pvpFlag ? 'playing' : 'ready');
+      if (!intro && request === loadRequest.current) {
+        setIsPvpOpen(false);
+        setPhase('ready');
+      }
     },
     [stopPreview],
   );
 
-  // React to incoming PvP match start
+  const peerId = pvpAdapter?.myPeerId;
+  useEffect(() => {
+    if (!pvpIntro || pvpIntro.peerId === peerId) return;
+    loadRequest.current += 1;
+    setPvpIntro(null);
+    setIsPvpMatch(false);
+    setLoadingSongId(null);
+    setSampleProgress(null);
+    setIsPvpOpen(true);
+  }, [peerId, pvpIntro]);
+
   const lastMatchStart = useRef<number | null>(null);
   useEffect(() => {
     const incoming = pvpAdapter?.incomingMatchStart;
-    if (!incoming || incoming.nonce === lastMatchStart.current) return;
+    if (!peerId || !incoming || incoming.nonce === lastMatchStart.current) return;
     lastMatchStart.current = incoming.nonce;
     const found = songs.find((s) => s.id === incoming.config.songId);
-    if (found) void prepareAndEnterStage(found, incoming.config.playMode, true);
-  }, [pvpAdapter?.incomingMatchStart, prepareAndEnterStage, songs]);
+    if (!found) return;
+    const drawSongs = (incoming.config.drawSongIds ?? [])
+      .map((songId) => songs.find((song) => song.id === songId))
+      .filter((song) => song !== undefined);
+    void prepareAndEnterStage(found, incoming.config.playMode, { peerId, drawSongs });
+  }, [peerId, pvpAdapter?.incomingMatchStart, prepareAndEnterStage, songs]);
+
+  const finishPvpIntro = useCallback(() => {
+    setPvpIntro(null);
+    setPhase('playing');
+  }, []);
 
   const handleSelectSong = useCallback(
     (song: MagicTilesSong) => {
@@ -213,8 +246,8 @@ export function MagicTilesGame({
     <LazyMotion features={domAnimation}>
       <div
         className={`mt-root flex-1 min-h-0 h-full w-full flex items-center justify-center bg-[#060214] sm:p-2.5 overflow-hidden relative ${className}`}
-        onClickCapture={resumePreviewAudio}
-        onKeyDownCapture={resumePreviewAudio}
+        onClickCapture={resumeAudio}
+        onKeyDownCapture={resumeAudio}
       >
       {/* Ambient Outer Backdrop Glow */}
       <div
@@ -244,13 +277,21 @@ export function MagicTilesGame({
           ))}
 
         {/* Sample Preload Progress Banner */}
-        {sampleProgress && (
+        {sampleProgress && !pvpIntro && (
           <div className="relative z-30 bg-purple-950/90 border-b border-fuchsia-400/35 px-3 py-1.5 text-center text-[11px] font-bold text-cyan-300">
             Loading piano samples ({sampleProgress.loaded}/{sampleProgress.total})...
           </div>
         )}
 
-        {phase === 'menu' ? (
+        {pvpIntro && pvpIntro.peerId === peerId ? (
+          <PvpMatchIntro
+            song={selectedSong}
+            drawSongs={pvpIntro.drawSongs}
+            samplesReady={!loadingSongId}
+            synth={synthRef.current}
+            onComplete={finishPvpIntro}
+          />
+        ) : phase === 'menu' ? (
           <>
             <AnimatePresence mode="wait">
               {lobbyTab === 'home' && (
@@ -275,9 +316,10 @@ export function MagicTilesGame({
                     onToggleDebugAutoPlay={canUseDebugMode ? handleToggleDebugAutoPlay : undefined}
                     onSelectSong={handleSelectSong}
                     onChangePlayMode={setPlayMode}
-                    onPlaySong={(song) => void prepareAndEnterStage(song, playMode, false)}
+                    onPlaySong={(song) => void prepareAndEnterStage(song, playMode)}
                     onOpenPvp={() => {
                       stopPreview();
+                      synthRef.current?.ensureReady();
                       setIsPvpOpen(true);
                     }}
                   />
@@ -317,7 +359,7 @@ export function MagicTilesGame({
                     onPlaySongId={(songId) => {
                       const found = songs.find((s) => s.id === songId);
                       if (found) {
-                        void prepareAndEnterStage(found, playMode, false);
+                        void prepareAndEnterStage(found, playMode);
                       }
                     }}
                   />
@@ -392,7 +434,7 @@ export function MagicTilesGame({
             onChangeVolume={setVolume}
             onStartFromReady={() => setPhase('playing')}
             onFinishRun={handleFinishRun}
-            onPlayAgain={() => void prepareAndEnterStage(selectedSong, playMode, false)}
+            onPlayAgain={() => void prepareAndEnterStage(selectedSong, playMode)}
             onBackToLobby={() => {
               setIsPvpMatch(false);
               setPhase('menu');

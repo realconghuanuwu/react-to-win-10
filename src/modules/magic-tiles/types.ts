@@ -158,6 +158,10 @@ export interface PvpMatchConfig {
   playMode: PlayMode;
 }
 
+export interface PvpMatchStart extends PvpMatchConfig {
+  drawSongIds?: string[];
+}
+
 export type PvpRoomMode = 'static' | 'dynamic';
 
 export type PvpRoomConfig =
@@ -186,7 +190,7 @@ export interface MagicTilesPvpAdapter {
   isGuest?: boolean;
   onUpdateUsername?: (name: string) => void;
   roomConfig: PvpRoomConfig | null;
-  incomingMatchStart?: { config: PvpMatchConfig; nonce: number } | null;
+  incomingMatchStart?: { config: PvpMatchStart; nonce: number } | null;
   clearError: () => void;
   createRoom: (initialConfig: PvpRoomConfig, visibility?: PvpRoomVisibility) => Promise<void>;
   joinRoom: (codeInput: string) => Promise<void>;

@@ -31,6 +31,7 @@ export type {
   PlayMode,
   PlayerProfileStats,
   PvpMatchConfig,
+  PvpMatchStart,
   PvpPlayerState,
   PvpPlayerStatus,
   PvpRoomConfig,

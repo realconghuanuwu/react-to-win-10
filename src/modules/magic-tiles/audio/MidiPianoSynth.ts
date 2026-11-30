@@ -198,6 +198,23 @@ export class MidiPianoSynth {
     }
   }
 
+  playCountdown(step: number) {
+    const audio = this.ensureContext();
+    if (!audio || audio.ctx.state !== 'running') return;
+    const { ctx, out } = audio;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.frequency.setValueAtTime(step === 1 ? 880 : 587, now);
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(0.16, now + 0.008);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.17);
+    osc.connect(gain);
+    gain.connect(out);
+    osc.start(now);
+    osc.stop(now + 0.18);
+  }
+
   playFail() {
     const audio = this.ensureContext();
     if (!audio) return;

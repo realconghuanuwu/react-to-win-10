@@ -13,7 +13,7 @@ import {
   type RtcRoomVisibility,
 } from '../api/rtcApi';
 import type {
-  PvpMatchConfig,
+  PvpMatchStart,
   PvpPlayerState,
   PvpPlayerStatus,
   PvpRoomConfig,
@@ -25,7 +25,7 @@ type DataChannelMessage =
       peerId: string;
     }
   | ({ type: 'room_config'; version?: number } & PvpRoomConfig)
-  | ({ type: 'start_match'; round?: number; participantIds?: string[] } & PvpMatchConfig)
+  | ({ type: 'start_match'; round?: number; participantIds?: string[] } & PvpMatchStart)
   | {
       type: 'song_pick';
       songId: string;
@@ -73,7 +73,7 @@ const ICE_CONFIG: RTCConfiguration = {
 interface UsePvpWebRtcOptions {
   username: string;
   songIds: ReadonlySet<string>;
-  onMatchStart?: (config: PvpMatchConfig) => void;
+  onMatchStart?: (config: PvpMatchStart) => void;
 }
 
 export function usePvpWebRtc({
@@ -255,7 +255,10 @@ export function usePvpWebRtc({
             receivedStartRef.current = msg.round;
             roundRef.current = msg.round;
           }
-          onMatchStartRef.current?.({ songId: msg.songId, playMode: msg.playMode });
+          const drawSongIds = Array.isArray(msg.drawSongIds)
+            ? msg.drawSongIds.filter((songId) => songIds.has(songId))
+            : undefined;
+          onMatchStartRef.current?.({ songId: msg.songId, playMode: msg.playMode, drawSongIds });
         } else if (msg.type === 'players_sync' && fromHost) {
           if (msg.round !== undefined && msg.round < roundRef.current) return;
           if (msg.version !== undefined) {
@@ -709,16 +712,17 @@ export function usePvpWebRtc({
         || connected.some((player) => player.status === 'playing')) return;
 
       let songId: string;
+      let drawSongIds: string[] | undefined;
       if (room.mode === 'dynamic') {
-        const picks = connected.map((player) => player.pickedSongId);
-        if (connected.length !== players.length || picks.some((pick) => !pick)) return;
-        songId = picks[Math.floor(Math.random() * picks.length)]!;
+        drawSongIds = connected.flatMap((player) => player.pickedSongId ? [player.pickedSongId] : []);
+        if (connected.length !== players.length || drawSongIds.length !== connected.length) return;
+        songId = drawSongIds[Math.floor(Math.random() * drawSongIds.length)]!;
       } else {
         songId = room.songId;
       }
       if (!songIds.has(songId)) return;
 
-      const config = { songId, playMode: room.playMode };
+      const config = { songId, playMode: room.playMode, drawSongIds };
       const round = ++roundRef.current;
       updatePlayers((prev) => {
         const next: Record<string, PvpPlayerState> = {};

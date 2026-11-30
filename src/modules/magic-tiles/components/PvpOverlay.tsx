@@ -135,7 +135,6 @@ export function PvpOverlay({
   const isPlaying = pvpAdapter?.players.some((p) => p.status === 'playing');
   const hostConnected = pvpAdapter?.players.some((p) => p.isHost && p.connected);
   const myPick = pvpAdapter?.players.find((p) => p.peerId === pvpAdapter.myPeerId)?.pickedSongId;
-  const startingMatch = isLoadingSamples ? pvpAdapter?.incomingMatchStart?.config : undefined;
   const songTitle = (songId: string) => songs.find((song) => song.id === songId)?.title ?? songId;
   const canStart = !!room && connectedCount >= 2 && !isLoadingSamples && !isPlaying
     && (room.mode === 'static' || pickCount === playerCount);
@@ -446,12 +445,7 @@ export function PvpOverlay({
                   <span className="text-purple-200" aria-live="polite">{pickCount}/{playerCount} picked</span>
                 )}
               </div>
-              {startingMatch ? (
-                <div role="status" className="text-purple-200">
-                  {room?.mode === 'dynamic' ? 'Drawn song' : 'Match song'}
-                  {' · '}<strong className="text-white">{songTitle(startingMatch.songId)}</strong>
-                </div>
-              ) : room?.mode === 'static' ? (
+              {room?.mode === 'static' ? (
                 pvpAdapter.isHost ? (
                   <div className="flex gap-2">
                     <SongPicker songs={songs} value={room.songId} disabled={isPlaying}
