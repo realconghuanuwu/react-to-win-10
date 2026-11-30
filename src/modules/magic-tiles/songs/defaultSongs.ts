@@ -1,6 +1,16 @@
 import type { MagicTilesSong, MidiBeatmap } from '../types';
 import noiNayCoAnhData from '../data/noiNayCoAnhBeatmap.json';
 import noiNayCoAnhCover from '../assets/noi-nay-co-anh-cover.jpg';
+import senbonzakuraData from '../data/senbonzakuraBeatmap.json';
+import senbonzakuraCover from '../assets/senbonzakura-cover.png';
+import lanCuoiData from '../data/lanCuoiBeatmap.json';
+import lanCuoiCover from '../assets/lan-cuoi-cover.jpg';
+import chacAiDoSeVeData from '../data/chacAiDoSeVeBeatmap.json';
+import chacAiDoSeVeCover from '../assets/chac-ai-do-se-ve-cover.jpg';
+import badAppleData from '../data/badAppleBeatmap.json';
+import badAppleCover from '../assets/bad-apple-cover.jpg';
+import furEliseData from '../data/furEliseBeatmap.json';
+import furEliseCover from '../assets/fur-elise-cover.jpg';
 
 export const DEFAULT_MAGIC_TILES_SONGS: MagicTilesSong[] = [
   {
@@ -17,6 +27,86 @@ export const DEFAULT_MAGIC_TILES_SONGS: MagicTilesSong[] = [
       gradientTo: '#1e1b4b',
       accent: '#f9a8d4',
       motif: 'sunset-cherry',
+    },
+  },
+  {
+    ...(senbonzakuraData as MidiBeatmap),
+    artist: 'Kurousa-P (feat. Hatsune Miku)',
+    category: 'J-Pop',
+    difficulty: 'Medium',
+    badge: 'NEW',
+    isFeatured: false,
+    coverImage: senbonzakuraCover,
+    coverTheme: {
+      gradientFrom: '#f43f5e',
+      gradientVia: '#db2777',
+      gradientTo: '#3b0764',
+      accent: '#fbcfe8',
+      motif: 'sunset-cherry',
+    },
+  },
+  {
+    ...(lanCuoiData as MidiBeatmap),
+    artist: 'Ngọt',
+    category: 'V-Pop',
+    difficulty: 'Easy',
+    badge: 'NEW',
+    isFeatured: false,
+    coverImage: lanCuoiCover,
+    coverTheme: {
+      gradientFrom: '#f59e0b',
+      gradientVia: '#b45309',
+      gradientTo: '#1e1b4b',
+      accent: '#fde68a',
+      motif: 'night-city',
+    },
+  },
+  {
+    ...(chacAiDoSeVeData as MidiBeatmap),
+    artist: 'Sơn Tùng M-TP',
+    category: 'V-Pop',
+    difficulty: 'Easy',
+    badge: 'NEW',
+    isFeatured: false,
+    coverImage: chacAiDoSeVeCover,
+    coverTheme: {
+      gradientFrom: '#38bdf8',
+      gradientVia: '#2563eb',
+      gradientTo: '#0f172a',
+      accent: '#bae6fd',
+      motif: 'starry-bridge',
+    },
+  },
+  {
+    ...(badAppleData as MidiBeatmap),
+    artist: 'Alstroemeria Records (feat. nomico)',
+    category: 'OST',
+    difficulty: 'Medium',
+    badge: 'CLASSIC',
+    isFeatured: false,
+    coverImage: badAppleCover,
+    coverTheme: {
+      gradientFrom: '#334155',
+      gradientVia: '#1e293b',
+      gradientTo: '#020617',
+      accent: '#f8fafc',
+      motif: 'night-city',
+    },
+  },
+  {
+    ...(furEliseData as MidiBeatmap),
+    artist: 'Ludwig van Beethoven',
+    category: 'OST',
+    difficulty: 'Easy',
+    badge: 'CLASSIC',
+    isFeatured: false,
+    coverImage: furEliseCover,
+    coverTheme: {
+      gradientFrom: '#d97706',
+      gradientVia: '#78350f',
+      gradientTo: '#1e1b4b',
+      accent: '#fde68a',
+      motif: 'grand-piano',
     },
   },
 ];

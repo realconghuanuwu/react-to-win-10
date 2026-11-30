@@ -22,6 +22,8 @@ interface LobbyViewProps {
   previewingSongId: string | null;
   loadingSongId: string | null;
   pvpAdapter?: MagicTilesPvpAdapter;
+  debugAutoPlay?: boolean;
+  onToggleDebugAutoPlay?: () => void;
   onSelectSong: (song: MagicTilesSong) => void;
   onChangePlayMode: (mode: PlayMode) => void;
   onPlaySong: (song: MagicTilesSong) => void;
@@ -39,6 +41,8 @@ export function LobbyView({
   previewingSongId,
   loadingSongId,
   pvpAdapter,
+  debugAutoPlay = false,
+  onToggleDebugAutoPlay,
   onSelectSong,
   onChangePlayMode,
   onPlaySong,
@@ -126,11 +130,7 @@ export function LobbyView({
 
         {/* Center Song Info + Star/Crown Progress */}
         <div className="flex-1 min-w-0 px-2.5 py-2 flex flex-col justify-center">
-          <div className="text-[13.5px] font-extrabold text-white leading-tight truncate pr-10">
-            {song.title}
-          </div>
-          <div className="flex items-center gap-1.5 mt-0.5 min-w-0">
-            <span className="text-[11px] text-purple-200/85 truncate">{song.artist}</span>
+          <div className="flex items-center gap-1.5 min-w-0 pr-1">
             {song.difficulty && (
               <span
                 className={`px-1.5 py-[1px] rounded text-[9px] font-extrabold uppercase tracking-wide shrink-0 border ${
@@ -144,7 +144,11 @@ export function LobbyView({
                 {song.difficulty}
               </span>
             )}
+            <span className="text-[13.5px] font-extrabold text-white leading-tight truncate">
+              {song.title}
+            </span>
           </div>
+          <div className="text-[11px] text-purple-200/85 truncate mt-0.5">{song.artist}</div>
 
           <div className="flex items-center justify-between gap-2 mt-1.5">
             {/* 3 Crowns if any crown earned, else 3 Stars */}
@@ -284,8 +288,23 @@ export function LobbyView({
           })}
         </div>
 
-        {/* Compact Short/Full pill */}
-        <div className="mb-1 flex items-center rounded-md bg-black/45 border border-purple-400/25 p-0.5 shrink-0">
+        {/* Dev-only Auto-Play Debug Toggle + Compact Short/Full pill */}
+        <div className="mb-1 flex items-center gap-1.5 shrink-0">
+          {onToggleDebugAutoPlay && (
+            <button
+              type="button"
+              title="Dev Debug: Auto-tick all notes"
+              onClick={onToggleDebugAutoPlay}
+              className={`px-1.5 py-0.5 rounded text-[9.5px] font-extrabold uppercase border transition-colors cursor-pointer ${
+                debugAutoPlay
+                  ? 'bg-emerald-500 text-white border-emerald-300 shadow-[0_0_8px_rgba(16,185,129,0.6)]'
+                  : 'bg-black/45 text-amber-300/85 border-amber-400/35 hover:text-amber-200'
+              }`}
+            >
+              {debugAutoPlay ? 'AUTO ON' : 'DEBUG AUTO'}
+            </button>
+          )}
+          <div className="flex items-center rounded-md bg-black/45 border border-purple-400/25 p-0.5">
           {(['short', 'full'] as const).map((mode) => {
             const isModeActive = playMode === mode;
             return (
@@ -308,8 +327,9 @@ export function LobbyView({
                 )}
                 <span className="relative z-10">{mode}</span>
               </button>
-            );
-          })}
+              );
+            })}
+          </div>
         </div>
       </div>
 

@@ -30,6 +30,8 @@ interface GameplayStageProps {
   synth: MidiPianoSynth;
   bestScore: number;
   volume: number;
+  debugAutoPlay?: boolean;
+  onToggleDebugAutoPlay?: () => void;
   onChangeVolume: (vol: number) => void;
   onStartFromReady: () => void;
   onFinishRun: (result: {
@@ -62,6 +64,8 @@ export function GameplayStage({
   synth,
   bestScore,
   volume,
+  debugAutoPlay = false,
+  onToggleDebugAutoPlay,
   onChangeVolume,
   onStartFromReady,
   onFinishRun,
@@ -414,6 +418,34 @@ export function GameplayStage({
   handleLaneReleaseRef.current = handleLaneRelease;
   const triggerReadyStartRef = useRef(triggerReadyStart);
   triggerReadyStartRef.current = triggerReadyStart;
+  const debugAutoPlayRef = useRef(debugAutoPlay);
+  debugAutoPlayRef.current = debugAutoPlay;
+  const autoTimersRef = useRef<number[]>([]);
+  const autoHeldLaneRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (!debugAutoPlay && autoHeldLaneRef.current !== null) {
+      const laneToRelease = autoHeldLaneRef.current;
+      autoHeldLaneRef.current = null;
+      handleLaneReleaseRef.current(laneToRelease);
+    }
+  }, [debugAutoPlay]);
+
+  useEffect(() => {
+    if (phase !== 'playing') {
+      for (const id of autoTimersRef.current) {
+        window.clearTimeout(id);
+      }
+      autoTimersRef.current = [];
+      autoHeldLaneRef.current = null;
+    }
+    return () => {
+      for (const id of autoTimersRef.current) {
+        window.clearTimeout(id);
+      }
+      autoTimersRef.current = [];
+    };
+  }, [phase]);
 
   // Keyboard bindings (D, F, J, K + Space/Enter on Ready)
   useEffect(() => {
@@ -479,6 +511,27 @@ export function GameplayStage({
       const nextVisible: Array<ActiveTile & { y: number; height: number }> = [];
 
       for (const tile of st.tiles) {
+        if (
+          debugAutoPlayRef.current &&
+          !tile.hit &&
+          !tile.missed &&
+          tNow >= tile.time &&
+          tNow <= tile.time + 0.34
+        ) {
+          handleLanePressRef.current(tile.lane);
+          if (tile.isHold) {
+            autoHeldLaneRef.current = tile.lane;
+          } else {
+            const releaseLane = tile.lane;
+            const tid = window.setTimeout(() => {
+              if (gameRef.current.phase === 'playing') {
+                handleLaneReleaseRef.current(releaseLane);
+              }
+            }, 75);
+            autoTimersRef.current.push(tid);
+          }
+        }
+
         const height = tile.computedHeight;
         const y = curHitLineY + HIT_CENTER_OFFSET + (tNow - tile.time) * SCROLL_SPEED;
         const top = y - height;
@@ -506,6 +559,10 @@ export function GameplayStage({
             tile.holdCompleted = true;
             tile.holding = false;
             tile.holdProgress = 1;
+            if (debugAutoPlayRef.current && autoHeldLaneRef.current === tile.lane) {
+              autoHeldLaneRef.current = null;
+              handleLaneReleaseRef.current(tile.lane);
+            }
             st.score += 8;
             setScore(st.score);
             spawnRipple(tile.lane, '#22d3ee');
@@ -592,6 +649,20 @@ export function GameplayStage({
           </m.div>
 
           <div className="flex items-center gap-1.5">
+            {onToggleDebugAutoPlay && (
+              <button
+                type="button"
+                title="Dev Debug: Auto-tick all notes"
+                onClick={onToggleDebugAutoPlay}
+                className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase border backdrop-blur-sm transition-colors cursor-pointer ${
+                  debugAutoPlay
+                    ? 'bg-emerald-500/90 text-white border-emerald-200 shadow-[0_0_8px_rgba(16,185,129,0.7)]'
+                    : 'bg-black/30 hover:bg-black/45 text-amber-300 border-amber-400/40'
+                }`}
+              >
+                {debugAutoPlay ? 'AUTO ON' : 'DEBUG AUTO'}
+              </button>
+            )}
             <button
               type="button"
               title={volume > 0 ? 'Mute' : 'Unmute'}

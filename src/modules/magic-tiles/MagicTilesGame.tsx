@@ -70,6 +70,17 @@ export function MagicTilesGame({
   );
   const [isPvpOpen, setIsPvpOpen] = useState(false);
   const [isPvpMatch, setIsPvpMatch] = useState(false);
+  const [debugAutoPlay, setDebugAutoPlay] = useState(false);
+
+  const isDevLocalhost =
+    import.meta.env.DEV &&
+    typeof window !== 'undefined' &&
+    ['localhost', '127.0.0.1', '::1'].includes(window.location.hostname);
+
+  const handleToggleDebugAutoPlay = useCallback(() => {
+    if (!isDevLocalhost) return;
+    setDebugAutoPlay((prev) => !prev);
+  }, [isDevLocalhost]);
 
   const username = player?.username || 'Player';
 
@@ -268,6 +279,8 @@ export function MagicTilesGame({
                     previewingSongId={previewingSongId}
                     loadingSongId={loadingSongId}
                     pvpAdapter={pvpAdapter}
+                    debugAutoPlay={isDevLocalhost ? debugAutoPlay : false}
+                    onToggleDebugAutoPlay={isDevLocalhost ? handleToggleDebugAutoPlay : undefined}
                     onSelectSong={handleSelectSong}
                     onChangePlayMode={handleChangePlayMode}
                     onPlaySong={(song) => void prepareAndEnterStage(song, playMode, false)}
@@ -379,6 +392,8 @@ export function MagicTilesGame({
             synth={synthRef.current}
             bestScore={activeSongBest}
             volume={volume}
+            debugAutoPlay={isDevLocalhost ? debugAutoPlay : false}
+            onToggleDebugAutoPlay={isDevLocalhost ? handleToggleDebugAutoPlay : undefined}
             onChangeVolume={setVolume}
             onStartFromReady={() => setPhase('playing')}
             onFinishRun={handleFinishRun}
