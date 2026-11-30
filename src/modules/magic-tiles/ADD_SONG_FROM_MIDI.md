@@ -1,0 +1,156 @@
+# Guide: Converting a MIDI File into a Magic Tiles Song
+
+This document defines the exact, self-contained workflow for an AI agent or developer to convert a `.mid` / `.midi` file into a playable beatmap JSON and register it in this module.
+
+---
+
+## 1. Target Beatmap Schema (`MidiBeatmap`)
+
+Save the converted beatmap as a JSON file under `data/<songSlug>Beatmap.json` matching `MidiBeatmap` in `types.ts`:
+
+```json
+{
+  "id": "song-slug",
+  "title": "Song Title",
+  "artist": "Artist Name",
+  "bpm": 120,
+  "durationSec": 210.5,
+  "shortDurationSec": 75.0,
+  "tiles": [
+    {
+      "time": 1.25,
+      "lane": 2,
+      "isHold": false,
+      "duration": 0.25,
+      "midis": [76],
+      "vel": 0.72
+    }
+  ],
+  "backingNotes": []
+}
+```
+
+### Field Constraints
+| Field | Constraint |
+|---|---|
+| `id` | Unique kebab-case identifier (used as storage/leaderboard/PvP key). |
+| `title`, `artist` | Display metadata shown in Lobby, Result modal, and Leaderboard. |
+| `bpm` | Rounded integer tempo of the main section. |
+| `durationSec` | Full chart end time in seconds (last note end + ~1.0s tail). |
+| `shortDurationSec` | End time for `Short` mode (typically `60.0`–`75.0` at a natural phrase boundary, or `durationSec` if shorter). |
+| `tiles` | Chronologically sorted array of playable notes (`MidiTileNote`). |
+| `backingNotes` | Optional left-hand accompaniment notes (`BackingNote[]`) played automatically on clock; can be `[]`. |
+
+---
+
+## 2. Engine Timing & Rendering Rules (Must Follow)
+
+The gameplay engine (`components/GameplayStage.tsx`) uses fixed visual geometry:
+- `SCROLL_SPEED = 670` px/sec
+- `FIXED_TAP_HEIGHT = 104` px (all tap tiles have uniform fixed height)
+- `MIN_HOLD_HEIGHT = 104` px
+- `MIN_TILE_GAP_PX = 5` px
+- `LEAD_IN_SEC = 1.45` sec (first tile is automatically shifted to arrive at `1.45s` after pressing `START`)
+
+Because single tap notes have a fixed height of `104px` plus a `5px` minimum gap:
+$$\text{minIntervalSec} = \frac{104 + 5}{670} \approx 0.163\text{ s}$$
+
+**Every consecutive pair in `tiles[]` MUST satisfy:**
+1. **Strictly sorted**: `tiles[i].time < tiles[i + 1].time`
+2. **Minimum inter-note gap**: `tiles[i + 1].time - tiles[i].time >= 0.163` seconds (prevents overlapping or squashed tap tiles).
+3. **Valid lanes**: `lane` is an integer in `{0, 1, 2, 3}` (mapped to `D`, `F`, `J`, `K`).
+4. **Valid piano MIDI range**: each value in `midis` is an integer in `21..108` (`A0..C8`, matching `<samplesBaseUrl>/<NoteName>.mp3`). Note that the engine plays `midis[midis.length - 1]` as the lead melody pitch on tap.
+5. **Valid velocity**: `vel` in `0.55..1.0` (clamped by `MidiPianoSynth`).
+
+---
+
+## 3. Step-by-Step MIDI Conversion Algorithm
+
+Run a Python script (using `mido` or `pretty_midi`) to convert `<input>.mid` into `<songSlug>Beatmap.json`:
+
+### Step 1: Parse Notes & Tempo Map
+- Extract all `note_on` (`velocity > 0`) and matching `note_off` events converted accurately to seconds across any tempo changes.
+- Ignore MIDI Channel `9` (standard GM percussion/drums).
+- Pick the dominant track(s) carrying the lead melody (typically highest average pitch or primary right-hand piano track). Optionally export lower accompaniment notes into `backingNotes[]`.
+
+### Step 2: Merge Simultaneous Notes & Filter Rapid Ornaments
+- Sort raw notes by `(startSec, -midi)`.
+- Group notes starting within `<= 0.03s` of each other into one chord event; keep the highest pitch as the lead note (`midis: [leadMidi]`) and normalize velocity to `0.55..0.95`.
+- Enforce the minimum spacing rule (`>= 0.163s`): iterate in time order and keep a note only if `note.time - lastKept.time >= 0.163` (unless it is substantially louder/higher and replaces an ornament).
+
+### Step 3: Classify Tap vs Hold (`isHold`)
+For each kept tile `i` with `gapToNext = tiles[i + 1].time - tiles[i].time` (or `duration + 0.5` for the final note):
+- Mark `isHold = true` **only when**:
+  - `duration >= 0.52` seconds, **AND**
+  - `gapToNext >= duration + 0.12` (ensures the hold bar finishes cleanly before the next tile starts without clipping).
+- Otherwise set `isHold = false`.
+- Round `time` and `duration` to 3 decimal places; `vel` to 2 decimal places.
+
+### Step 4: Assign 4 Playable Lanes (`0..3`)
+Map MIDI pitches to lanes `0..3` smoothly so the chart feels natural to play:
+- Avoid repeating the same lane back-to-back on fast notes (`if dt < 0.45 && lane === prevLane`, shift to an adjacent lane).
+- Follow pitch contour: when pitch rises relative to the previous note, prefer stepping right (`+1` or `+2` mod/clamped in `0..3`); when pitch drops, prefer stepping left (`-1` or `-2`).
+- Avoid awkward same-finger jumps across large distances faster than `0.18s`.
+
+### Step 5: Compute Durations & Short Cut
+- `durationSec = round(tiles[-1].time + max(tiles[-1].duration, 0.8) + 0.5, 2)`
+- `shortDurationSec`: pick a phrase gap (`gapToNext >= 0.6s`) near `60s–75s`, or `min(durationSec, 75.0)`.
+
+---
+
+## 4. Registering the Song & Cover Art
+
+### Option A: Add to Built-in Default Catalog (`songs/defaultSongs.ts`)
+1. Place the beatmap JSON at `src/modules/magic-tiles/data/<songSlug>Beatmap.json`.
+2. *(Optional)* Place a square/landscape cover image at `src/modules/magic-tiles/assets/<songSlug>-cover.jpg`.
+3. Import both in `src/modules/magic-tiles/songs/defaultSongs.ts` and add an entry to `DEFAULT_MAGIC_TILES_SONGS`:
+
+```ts
+import newSongData from '../data/<songSlug>Beatmap.json';
+import newSongCover from '../assets/<songSlug>-cover.jpg';
+
+// Inside DEFAULT_MAGIC_TILES_SONGS:
+{
+  ...(newSongData as MidiBeatmap),
+  artist: 'Display Artist',
+  category: 'Pop', // 'Pop' | 'J-Pop' | 'V-Pop' | 'OST'
+  difficulty: 'Easy', // 'Easy' | 'Medium' | 'Hard' (optional)
+  badge: 'NEW', // 'HOT' | 'NEW' | 'CLASSIC' (optional)
+  isFeatured: false,
+  coverImage: newSongCover, // optional; falls back to coverTheme SVG
+  coverTheme: {
+    gradientFrom: '#38bdf8',
+    gradientVia: '#6366f1',
+    gradientTo: '#1e1b4b',
+    accent: '#f9a8d4',
+    motif: 'sunset-cherry',
+  },
+}
+```
+
+### Option B: Inject Externally from Any Host App
+If reusing the module in another app without modifying `defaultSongs.ts`, pass `songs={[...customSongs]}` directly to `<MagicTilesGame songs={...} />`.
+
+### Difficulty Tag Guidelines
+- **`Easy`**: BPM ≤ ~110, `minDt >= 0.163s`, predominantly 8th/quarter-note patterns with moderate hold notes.
+- **`Medium`**: BPM ~110–155, frequent 16th-note runs or rapid lane crossovers.
+- **`Hard`**: BPM ≥ ~155, sustained dense 16th-note streams, frequent hold-to-tap transitions.
+
+---
+
+## 5. Validation Checklist Before Finishing
+
+Before marking the new song ready, run a quick validation check on the generated JSON and project build:
+
+1. **JSON Invariants**:
+   - `tiles.length > 0` and strictly ascending (`tiles[i+1].time - tiles[i].time >= 0.163`).
+   - Every `lane` ∈ `{0, 1, 2, 3}`.
+   - Every MIDI value ∈ `[21, 108]`.
+   - Every `isHold === true` tile satisfies `duration >= 0.52` and `nextTile.time - tile.time >= duration + 0.10`.
+2. **Audio Samples**:
+   - Confirm every `midiToNoteName(m)` used in `tiles` / `backingNotes` exists in `<samplesBaseUrl>/` (e.g. `C4.mp3`, `Eb5.mp3`).
+3. **Build Check**:
+   - Run `pnpm build` (`tsc -b && vite build`) and ensure `0` TypeScript or bundler errors.
+4. **Runtime Smoke Test**:
+   - Open the app, verify the card renders cover art, artist, difficulty pill, and speaker preview (`🔊`).
+   - Click `PLAY` → `START`, confirm tiles fall smoothly with uniform single-note height and zero overlap.

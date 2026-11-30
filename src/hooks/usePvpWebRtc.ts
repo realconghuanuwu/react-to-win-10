@@ -111,7 +111,7 @@ export function usePvpWebRtc({
     hostPeerId: null,
   });
   const playersRef = useRef<Record<string, PvpPlayerState>>({});
-  const configRef = useRef<PvpMatchConfig>({ songId: 'compared-child-tuyu', playMode: 'short' });
+  const configRef = useRef<PvpMatchConfig>({ songId: 'noi-nay-co-anh', playMode: 'short' });
   const lastBroadcastAtRef = useRef(0);
 
   const onRemoteConfigRef = useRef(onRemoteConfig);
