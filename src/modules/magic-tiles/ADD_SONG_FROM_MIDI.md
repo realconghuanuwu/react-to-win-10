@@ -38,8 +38,9 @@ Save the converted beatmap as a JSON file under `data/<songSlug>Beatmap.json` ma
 | `bpm` | Rounded integer tempo of the main section. |
 | `durationSec` | Full chart end time in seconds (last note end + ~1.0s tail). |
 | `shortDurationSec` | End time for `Short` mode (typically `60.0`–`75.0` at a natural phrase boundary, or `durationSec` if shorter). |
+| `tapTileHeight` | Optional fixed tap height in pixels for dense charts. Defaults to `104`. |
 | `tiles` | Chronologically sorted array of playable notes (`MidiTileNote`). |
-| `backingNotes` | Optional left-hand accompaniment notes (`BackingNote[]`) played automatically on clock; can be `[]`. |
+| `backingNotes` | Notes played automatically, including accompaniment, other chord pitches, and rapid notes between tiles. Can be `[]`. |
 
 ---
 
@@ -47,7 +48,7 @@ Save the converted beatmap as a JSON file under `data/<songSlug>Beatmap.json` ma
 
 The gameplay engine (`components/GameplayStage.tsx`) uses fixed visual geometry:
 - `SCROLL_SPEED = 670` px/sec
-- `FIXED_TAP_HEIGHT = 104` px (all tap tiles have uniform fixed height)
+- `FIXED_TAP_HEIGHT = 104` px (default uniform height, configurable per beatmap with `tapTileHeight`)
 - `MIN_HOLD_HEIGHT = 104` px
 - `MIN_TILE_GAP_PX = 5` px
 - `LEAD_IN_SEC = 1.45` sec (first tile is automatically shifted to arrive at `1.45s` after pressing `START`)
@@ -57,7 +58,7 @@ $$\text{minIntervalSec} = \frac{104 + 5}{670} \approx 0.163\text{ s}$$
 
 **Every consecutive pair in `tiles[]` MUST satisfy:**
 1. **Strictly sorted**: `tiles[i].time < tiles[i + 1].time`
-2. **Minimum inter-note gap**: `tiles[i + 1].time - tiles[i].time >= 0.163` seconds (prevents overlapping or squashed tap tiles).
+2. **Minimum inter-note gap**: at least `(tapTileHeight + 5) / 670` seconds. Use `104` for the default height and round the result up when storing times to the millisecond.
 3. **Valid lanes**: `lane` is an integer in `{0, 1, 2, 3}` (mapped to `D`, `F`, `J`, `K`).
 4. **Valid piano MIDI range**: each value in `midis` is an integer in `21..108` (`A0..C8`, matching `<samplesBaseUrl>/<NoteName>.mp3`). Note that the engine plays `midis[midis.length - 1]` as the lead melody pitch on tap.
 5. **Valid velocity**: `vel` in `0.55..1.0` (clamped by `MidiPianoSynth`).
@@ -76,7 +77,8 @@ Run a Python script (using `mido` or `pretty_midi`) to convert `<input>.mid` int
 ### Step 2: Merge Simultaneous Notes & Filter Rapid Ornaments
 - Sort raw notes by `(startSec, -midi)`.
 - Group notes starting within `<= 0.03s` of each other into one chord event; keep the highest pitch as the lead note (`midis: [leadMidi]`) and normalize velocity to `0.55..0.95`.
-- Enforce the minimum spacing rule (`>= 0.163s`): iterate in time order and keep a note only if `note.time - lastKept.time >= 0.163` (unless it is substantially louder/higher and replaces an ornament).
+- Enforce the spacing calculated for the tap height. Iterate in time order and keep a tile only if its start is far enough from the previous tile.
+- Preserve the remaining notes in `backingNotes[]` with their original timing, including other chord pitches and notes too close for a separate tile. Merge duplicate pitches at the same onset across tracks.
 
 ### Step 3: Classify Tap vs Hold (`isHold`)
 For each kept tile `i` with `gapToNext = tiles[i + 1].time - tiles[i].time` (or `duration + 0.5` for the final note):
@@ -143,7 +145,7 @@ If reusing the module in another app without modifying `defaultSongs.ts`, pass `
 Before marking the new song ready, run a quick validation check on the generated JSON and project build:
 
 1. **JSON Invariants**:
-   - `tiles.length > 0` and strictly ascending (`tiles[i+1].time - tiles[i].time >= 0.163`).
+   - `tiles.length > 0` and timestamps are strictly ascending with the gap required by the chart's tap height.
    - Every `lane` ∈ `{0, 1, 2, 3}`.
    - Every MIDI value ∈ `[21, 108]`.
    - Every `isHold === true` tile satisfies `duration >= 0.52` and `nextTile.time - tile.time >= duration + 0.10`.
@@ -152,5 +154,5 @@ Before marking the new song ready, run a quick validation check on the generated
 3. **Build Check**:
    - Run `pnpm build` (`tsc -b && vite build`) and ensure `0` TypeScript or bundler errors.
 4. **Runtime Smoke Test**:
-   - Open the app, verify the card renders cover art, artist, difficulty pill, and speaker preview (`🔊`).
+   - Open the app, verify the card renders cover art, artist, and difficulty. Select the song to check its preview.
    - Click `PLAY` → `START`, confirm tiles fall smoothly with uniform single-note height and zero overlap.

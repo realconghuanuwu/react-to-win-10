@@ -15,6 +15,14 @@ import nightlowData from '../data/nightlowBeatmap.json';
 import nightlowCover from '../assets/nightlow-cover.jpg';
 import janeDoeData from '../data/janeDoeBeatmap.json';
 import janeDoeCover from '../assets/jane-doe-cover.jpg';
+import billieJeanData from '../data/billieJeanBeatmap.json';
+import billieJeanCover from '../assets/billie-jean-cover.png';
+import beingLowAsDirtData from '../data/beingLowAsDirtBeatmap.json';
+import beingLowAsDirtCover from '../assets/being-low-as-dirt-cover.jpg';
+import gettingOnTheBusData from '../data/gettingOnTheBusBeatmap.json';
+import gettingOnTheBusCover from '../assets/getting-on-the-bus-cover.jpg';
+import shinySmilyStoryData from '../data/shinySmilyStoryBeatmap.json';
+import shinySmilyStoryCover from '../assets/shiny-smily-story-cover.jpg';
 
 export const DEFAULT_MAGIC_TILES_SONGS: MagicTilesSong[] = [
   {
@@ -145,7 +153,71 @@ export const DEFAULT_MAGIC_TILES_SONGS: MagicTilesSong[] = [
       motif: 'cyber-stage',
     },
   },
+  {
+    ...(billieJeanData as MidiBeatmap),
+    category: 'Pop',
+    difficulty: 'Medium',
+    badge: 'NEW',
+    isFeatured: false,
+    coverImage: billieJeanCover,
+    coverTheme: {
+      gradientFrom: '#8b2734',
+      gradientVia: '#312235',
+      gradientTo: '#101016',
+      accent: '#f9d7ad',
+      motif: 'night-city',
+    },
+  },
+  {
+    ...(beingLowAsDirtData as MidiBeatmap),
+    category: 'J-Pop',
+    difficulty: 'Hard',
+    badge: 'NEW',
+    isFeatured: false,
+    coverImage: beingLowAsDirtCover,
+    coverTheme: {
+      gradientFrom: '#831843',
+      gradientVia: '#4c1d95',
+      gradientTo: '#18102f',
+      accent: '#fbcfe8',
+      motif: 'neon-idol',
+    },
+  },
+  {
+    ...(gettingOnTheBusData as MidiBeatmap),
+    category: 'J-Pop',
+    difficulty: 'Hard',
+    badge: 'NEW',
+    isFeatured: false,
+    coverImage: gettingOnTheBusCover,
+    coverTheme: {
+      gradientFrom: '#4c6887',
+      gradientVia: '#334155',
+      gradientTo: '#111827',
+      accent: '#dbeafe',
+      motif: 'night-city',
+    },
+  },
+  {
+    ...(shinySmilyStoryData as MidiBeatmap),
+    category: 'J-Pop',
+    difficulty: 'Hard',
+    badge: 'NEW',
+    isFeatured: false,
+    coverImage: shinySmilyStoryCover,
+    coverTheme: {
+      gradientFrom: '#67e8f9',
+      gradientVia: '#6366f1',
+      gradientTo: '#312e81',
+      accent: '#fbcfe8',
+      motif: 'neon-idol',
+    },
+  },
 ];
+
+export const DEFAULT_MAGIC_TILES_SELECTED_SONG =
+  DEFAULT_MAGIC_TILES_SONGS.find((song) => song.id === noiNayCoAnhData.id) ??
+  DEFAULT_MAGIC_TILES_SONGS[0];
 
 export function getSongOfTheDay(songs: MagicTilesSong[], now = new Date()): MagicTilesSong {
   if (songs.length === 0) {

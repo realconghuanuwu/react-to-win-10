@@ -93,7 +93,7 @@ export class MidiPianoSynth {
       this.wetGain = wet;
     }
     if (this.ctx.state === 'suspended') {
-      void this.ctx.resume();
+      void this.ctx.resume().catch(() => undefined);
     }
     return this.dryGain ? { ctx: this.ctx, out: this.dryGain } : null;
   }
@@ -233,7 +233,21 @@ export class MidiPianoSynth {
       return;
     }
 
-    await this.preloadSongSamples(song);
+    const context = this.ensureContext()?.ctx;
+    if (!context) {
+      onEnded?.();
+      return;
+    }
+
+    try {
+      await Promise.all([
+        this.preloadSongSamples(song),
+        context.state === 'running' ? undefined : context.resume(),
+      ]);
+    } catch {
+      if (gen === this.previewGen) onEnded?.();
+      return;
+    }
     if (gen !== this.previewGen) {
       return;
     }

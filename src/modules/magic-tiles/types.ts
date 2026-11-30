@@ -42,6 +42,8 @@ export interface MidiBeatmap {
   bpm: number;
   durationSec: number;
   shortDurationSec: number;
+  /** Fixed tap tile height in pixels for dense charts. Defaults to 104. */
+  tapTileHeight?: number;
   tiles: MidiTileNote[];
   backingNotes: BackingNote[];
 }
@@ -212,6 +214,8 @@ export interface MagicTilesGameProps {
   samplesBaseUrl?: string;
   /** Optional extra class name for the outer wrapper. */
   className?: string;
+  /** Start a preview of the initial song when the game opens. */
+  autoPreviewOnOpen?: boolean;
   /** Allow enabling debug auto-play mode (e.g. for system admins in any environment). */
   allowDebugMode?: boolean;
   /** Callback invoked after finishing or failing a run. */

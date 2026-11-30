@@ -30,10 +30,17 @@
 }
 
 .mt-song-card-selected {
-  background: linear-gradient(90deg, #35146c 0%, #52209f 55%, #381575 100%);
-  box-shadow:
-    inset 0 1px 0 rgba(232, 121, 249, 0.4),
-    0 0 18px rgba(168, 85, 247, 0.38);
+  background: linear-gradient(90deg, #16264b 0%, #27345f 55%, #25134d 100%);
+}
+
+.mt-song-card-selected::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 15;
+  pointer-events: none;
+  border: 2px solid #67e8f9;
+  border-radius: inherit;
 }
 
 /* Active category tab & bottom tab glow */

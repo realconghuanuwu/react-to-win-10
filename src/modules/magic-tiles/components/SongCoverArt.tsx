@@ -1,20 +1,15 @@
 import type { SongCoverTheme } from '../types';
-import { SpeakerIcon } from './Icons';
 
 interface SongCoverArtProps {
   title: string;
   coverImage?: string;
   theme: SongCoverTheme;
-  isPreviewing: boolean;
-  onTogglePreview: () => void;
 }
 
 export function SongCoverArt({
   title,
   coverImage,
   theme,
-  isPreviewing,
-  onTogglePreview,
 }: SongCoverArtProps) {
   return (
     <div className="relative w-[94px] h-[82px] shrink-0 overflow-hidden mt-cover-slant">
@@ -104,25 +99,6 @@ export function SongCoverArt({
         </>
       )}
 
-      {/* Subtle dark gradient bottom-left so speaker button stays legible over bright covers */}
-      <div className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t from-black/55 to-transparent" />
-
-      {/* Bottom-left speaker preview toggle */}
-      <button
-        type="button"
-        title={isPreviewing ? 'Stop preview' : 'Preview melody'}
-        onClick={(e) => {
-          e.stopPropagation();
-          onTogglePreview();
-        }}
-        className={`absolute left-1.5 bottom-1.5 w-6 h-6 rounded-full flex items-center justify-center transition-all cursor-pointer ${
-          isPreviewing
-            ? 'bg-cyan-400 text-slate-950 shadow-[0_0_10px_rgba(34,211,238,0.85)] scale-105'
-            : 'bg-black/55 text-white/95 hover:bg-black/80'
-        }`}
-      >
-        <SpeakerIcon active={isPreviewing} className="w-3.5 h-3.5" />
-      </button>
     </div>
   );
 }

@@ -7,7 +7,7 @@ import { LeaderboardView } from './components/LeaderboardView';
 import { LobbyView } from './components/LobbyView';
 import { ProfileView } from './components/ProfileView';
 import { PvpOverlay } from './components/PvpOverlay';
-import { DEFAULT_MAGIC_TILES_SONGS } from './songs/defaultSongs';
+import { DEFAULT_MAGIC_TILES_SELECTED_SONG, DEFAULT_MAGIC_TILES_SONGS } from './songs/defaultSongs';
 import { createLocalStorageAdapter } from './storage/localStorageAdapter';
 import type {
   GamePhase,
@@ -36,6 +36,7 @@ export function MagicTilesGame({
   storageKeyPrefix = 'magic_tiles_v1',
   samplesBaseUrl = '/assets/piano-mp3',
   className = '',
+  autoPreviewOnOpen = false,
   allowDebugMode = false,
   onMatchFinish,
 }: MagicTilesGameProps) {
@@ -60,7 +61,10 @@ export function MagicTilesGame({
 
   const [lobbyTab, setLobbyTab] = useState<LobbyTab>('home');
   const [phase, setPhase] = useState<GamePhase>('menu');
-  const [selectedSong, setSelectedSong] = useState<MagicTilesSong>(songs[0]);
+  const [selectedSong, setSelectedSong] = useState<MagicTilesSong>(() =>
+    songs === DEFAULT_MAGIC_TILES_SONGS ? DEFAULT_MAGIC_TILES_SELECTED_SONG : songs[0],
+  );
+  const initialSong = useRef(selectedSong);
   const [playMode, setPlayMode] = useState<PlayMode>('short');
   const [stats, setStats] = useState<PlayerProfileStats>(() => storage.loadStats());
   const [volume, setVolume] = useState<number>(() => storage.loadVolume());
@@ -103,19 +107,20 @@ export function MagicTilesGame({
     setPreviewingSongId(null);
   }, []);
 
-  const handleTogglePreview = useCallback(
-    (song: MagicTilesSong) => {
-      if (previewingSongId === song.id) {
-        stopPreview();
-        return;
-      }
-      setPreviewingSongId(song.id);
-      void synthRef.current?.previewSong(song, () => {
-        setPreviewingSongId((curr) => (curr === song.id ? null : curr));
-      });
-    },
-    [previewingSongId, stopPreview],
-  );
+  const startPreview = useCallback((song: MagicTilesSong) => {
+    setPreviewingSongId(song.id);
+    void synthRef.current?.previewSong(song, () => {
+      setPreviewingSongId((current) => (current === song.id ? null : current));
+    });
+  }, []);
+
+  useEffect(() => {
+    if (autoPreviewOnOpen) startPreview(initialSong.current);
+  }, [autoPreviewOnOpen, startPreview]);
+
+  const resumePreviewAudio = () => {
+    if (previewingSongId) synthRef.current?.ensureReady();
+  };
 
   const prepareAndEnterStage = useCallback(
     async (song: MagicTilesSong, mode: PlayMode, pvpFlag: boolean) => {
@@ -164,16 +169,13 @@ export function MagicTilesGame({
     (song: MagicTilesSong) => {
       setSelectedSong(song);
       if (previewingSongId !== song.id) {
-        setPreviewingSongId(song.id);
-        void synthRef.current?.previewSong(song, () => {
-          setPreviewingSongId((curr) => (curr === song.id ? null : curr));
-        });
+        startPreview(song);
       }
       if (pvpAdapter?.roomCode && pvpAdapter.isHost) {
         pvpAdapter.broadcastConfig({ songId: song.id, playMode });
       }
     },
-    [playMode, previewingSongId, pvpAdapter],
+    [playMode, previewingSongId, pvpAdapter, startPreview],
   );
 
   const handleChangePlayMode = useCallback(
@@ -231,6 +233,8 @@ export function MagicTilesGame({
     <LazyMotion features={domAnimation}>
       <div
         className={`mt-root flex-1 min-h-0 h-full w-full flex items-center justify-center bg-[#060214] sm:p-2.5 overflow-hidden relative ${className}`}
+        onClickCapture={resumePreviewAudio}
+        onKeyDownCapture={resumePreviewAudio}
       >
       {/* Ambient Outer Backdrop Glow */}
       <div
@@ -285,7 +289,6 @@ export function MagicTilesGame({
                     stats={stats}
                     username={username}
                     avatarUrl={player?.avatarUrl}
-                    previewingSongId={previewingSongId}
                     loadingSongId={loadingSongId}
                     pvpAdapter={pvpAdapter}
                     debugAutoPlay={canUseDebugMode ? debugAutoPlay : false}
@@ -293,7 +296,6 @@ export function MagicTilesGame({
                     onSelectSong={handleSelectSong}
                     onChangePlayMode={handleChangePlayMode}
                     onPlaySong={(song) => void prepareAndEnterStage(song, playMode, false)}
-                    onTogglePreview={handleTogglePreview}
                     onOpenPvp={() => {
                       stopPreview();
                       setIsPvpOpen(true);

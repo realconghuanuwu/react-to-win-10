@@ -134,6 +134,7 @@ export function GameplayStage({
   // Reset engine state whenever entering 'ready' or starting a fresh 'playing' session
   const prepareRunState = useCallback(() => {
     const maxTime = playMode === 'short' ? song.shortDurationSec : song.durationSec;
+    const tapTileHeight = song.tapTileHeight ?? FIXED_TAP_HEIGHT;
     const rawTiles = song.tiles.filter((t) => t.time <= maxTime - 0.8);
     const firstTileTime = rawTiles[0]?.time ?? 0;
     const timeShift = LEAD_IN_SEC - firstTileTime;
@@ -148,7 +149,7 @@ export function GameplayStage({
             Math.max(MIN_HOLD_HEIGHT, Math.round(n.duration * SCROLL_SPEED)),
             Math.max(MIN_HOLD_HEIGHT, Math.floor(gapPx - MIN_TILE_GAP_PX)),
           )
-        : FIXED_TAP_HEIGHT;
+        : tapTileHeight;
 
       return {
         ...n,

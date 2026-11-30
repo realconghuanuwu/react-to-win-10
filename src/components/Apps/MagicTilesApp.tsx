@@ -81,6 +81,7 @@ export function MagicTilesApp() {
       pvpAdapter={pvpAdapter}
       samplesBaseUrl="/assets/piano-mp3"
       storageKeyPrefix="win10_magic_tiles_v3"
+      autoPreviewOnOpen
       allowDebugMode={authUser?.userType === 'sadmin'}
     />
   );
