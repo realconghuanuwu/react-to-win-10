@@ -17,6 +17,7 @@ export class MidiPianoSynth {
   private buffers = new Map<number, AudioBuffer>();
   private loadingPromises = new Map<number, Promise<AudioBuffer | null>>();
   private previewTimers: number[] = [];
+  private previewGen = 0;
   private volume = 0.9;
   private samplesBaseUrl: string;
 
@@ -216,6 +217,7 @@ export class MidiPianoSynth {
   }
 
   stopPreview() {
+    this.previewGen += 1;
     for (const id of this.previewTimers) {
       window.clearTimeout(id);
     }
@@ -224,21 +226,25 @@ export class MidiPianoSynth {
 
   async previewSong(song: MidiBeatmap, onEnded?: () => void): Promise<void> {
     this.stopPreview();
-    const previewWindowSec = 6.5;
-    const snippetTiles = song.tiles.filter((t) => t.time <= previewWindowSec);
-    if (snippetTiles.length === 0) {
+    const gen = this.previewGen;
+
+    if (song.tiles.length === 0 && song.backingNotes.length === 0) {
       onEnded?.();
       return;
     }
 
-    const neededMidis = Array.from(
-      new Set(snippetTiles.flatMap((t) => t.midis)),
-    );
-    await Promise.all(neededMidis.map((m) => this.loadSample(m)));
+    await this.preloadSongSamples(song);
+    if (gen !== this.previewGen) {
+      return;
+    }
 
-    for (const tile of snippetTiles) {
+    let maxTimeSec = 0;
+
+    for (const tile of song.tiles) {
+      if (tile.time > maxTimeSec) maxTimeSec = tile.time;
       const delayMs = Math.max(0, Math.round(tile.time * 1000));
       const timerId = window.setTimeout(() => {
+        if (gen !== this.previewGen) return;
         const leadMidi = tile.midis[tile.midis.length - 1] ?? tile.midis[0];
         if (leadMidi !== undefined) {
           this.playNote(leadMidi, Math.max(0.28, tile.duration), tile.vel, false);
@@ -247,8 +253,19 @@ export class MidiPianoSynth {
       this.previewTimers.push(timerId);
     }
 
-    const endMs = Math.round((snippetTiles[snippetTiles.length - 1].time + 0.9) * 1000);
+    for (const bn of song.backingNotes) {
+      if (bn.time > maxTimeSec) maxTimeSec = bn.time;
+      const delayMs = Math.max(0, Math.round(bn.time * 1000));
+      const timerId = window.setTimeout(() => {
+        if (gen !== this.previewGen) return;
+        this.playNote(bn.midi, Math.max(0.15, bn.duration), bn.vel, true);
+      }, delayMs);
+      this.previewTimers.push(timerId);
+    }
+
+    const endMs = Math.round((maxTimeSec + 1.0) * 1000);
     const endTimer = window.setTimeout(() => {
+      if (gen !== this.previewGen) return;
       this.previewTimers = [];
       onEnded?.();
     }, endMs);

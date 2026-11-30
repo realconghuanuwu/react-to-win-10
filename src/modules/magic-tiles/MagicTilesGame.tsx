@@ -36,6 +36,7 @@ export function MagicTilesGame({
   storageKeyPrefix = 'magic_tiles_v1',
   samplesBaseUrl = '/assets/piano-mp3',
   className = '',
+  allowDebugMode = false,
   onMatchFinish,
 }: MagicTilesGameProps) {
   const songs = useMemo(
@@ -77,10 +78,12 @@ export function MagicTilesGame({
     typeof window !== 'undefined' &&
     ['localhost', '127.0.0.1', '::1'].includes(window.location.hostname);
 
+  const canUseDebugMode = isDevLocalhost || allowDebugMode;
+
   const handleToggleDebugAutoPlay = useCallback(() => {
-    if (!isDevLocalhost) return;
+    if (!canUseDebugMode) return;
     setDebugAutoPlay((prev) => !prev);
-  }, [isDevLocalhost]);
+  }, [canUseDebugMode]);
 
   const username = player?.username || 'Player';
 
@@ -160,11 +163,17 @@ export function MagicTilesGame({
   const handleSelectSong = useCallback(
     (song: MagicTilesSong) => {
       setSelectedSong(song);
+      if (previewingSongId !== song.id) {
+        setPreviewingSongId(song.id);
+        void synthRef.current?.previewSong(song, () => {
+          setPreviewingSongId((curr) => (curr === song.id ? null : curr));
+        });
+      }
       if (pvpAdapter?.roomCode && pvpAdapter.isHost) {
         pvpAdapter.broadcastConfig({ songId: song.id, playMode });
       }
     },
-    [playMode, pvpAdapter],
+    [playMode, previewingSongId, pvpAdapter],
   );
 
   const handleChangePlayMode = useCallback(
@@ -279,8 +288,8 @@ export function MagicTilesGame({
                     previewingSongId={previewingSongId}
                     loadingSongId={loadingSongId}
                     pvpAdapter={pvpAdapter}
-                    debugAutoPlay={isDevLocalhost ? debugAutoPlay : false}
-                    onToggleDebugAutoPlay={isDevLocalhost ? handleToggleDebugAutoPlay : undefined}
+                    debugAutoPlay={canUseDebugMode ? debugAutoPlay : false}
+                    onToggleDebugAutoPlay={canUseDebugMode ? handleToggleDebugAutoPlay : undefined}
                     onSelectSong={handleSelectSong}
                     onChangePlayMode={handleChangePlayMode}
                     onPlaySong={(song) => void prepareAndEnterStage(song, playMode, false)}
@@ -351,7 +360,12 @@ export function MagicTilesGame({
                   <button
                     key={id}
                     type="button"
-                    onClick={() => setLobbyTab(id)}
+                    onClick={() => {
+                      if (id !== 'home') {
+                        stopPreview();
+                      }
+                      setLobbyTab(id);
+                    }}
                     className={`relative flex flex-col items-center justify-center gap-0.5 transition-colors cursor-pointer ${
                       active ? 'text-white' : 'text-purple-300/65 hover:text-purple-100'
                     }`}
@@ -392,8 +406,8 @@ export function MagicTilesGame({
             synth={synthRef.current}
             bestScore={activeSongBest}
             volume={volume}
-            debugAutoPlay={isDevLocalhost ? debugAutoPlay : false}
-            onToggleDebugAutoPlay={isDevLocalhost ? handleToggleDebugAutoPlay : undefined}
+            debugAutoPlay={canUseDebugMode ? debugAutoPlay : false}
+            onToggleDebugAutoPlay={canUseDebugMode ? handleToggleDebugAutoPlay : undefined}
             onChangeVolume={setVolume}
             onStartFromReady={() => setPhase('playing')}
             onFinishRun={handleFinishRun}

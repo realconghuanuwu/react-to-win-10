@@ -196,6 +196,8 @@ export interface MagicTilesGameProps {
   samplesBaseUrl?: string;
   /** Optional extra class name for the outer wrapper. */
   className?: string;
+  /** Allow enabling debug auto-play mode (e.g. for system admins in any environment). */
+  allowDebugMode?: boolean;
   /** Callback invoked after finishing or failing a run. */
   onMatchFinish?: (result: {
     songId: string;
