@@ -4,10 +4,13 @@ import {
   buildRtcEventsUrl,
   createRtcRoom,
   joinRtcRoom,
+  kickRtcPeer,
   leaveRtcRoom,
+  listRtcRooms,
   sendRtcRelay,
   sendRtcSignal,
   type RtcPeerInfo,
+  type RtcRoomVisibility,
 } from '../api/rtcApi';
 
 export type PvpPlayerStatus = 'lobby' | 'playing' | 'eliminated' | 'finished' | 'disconnected';
@@ -474,6 +477,13 @@ export function usePvpWebRtc({
         void leaveRoom();
       });
 
+      es.addEventListener('kicked', (ev) => {
+        const data = JSON.parse((ev as MessageEvent).data) as { reason?: string };
+        void leaveRoom().then(() => {
+          setError(data.reason || 'You were kicked by the host.');
+        });
+      });
+
       es.addEventListener('relay', (ev) => {
         const data = JSON.parse((ev as MessageEvent).data) as {
           fromPeerId: string;
@@ -531,13 +541,13 @@ export function usePvpWebRtc({
   );
 
   const createRoom = useCallback(
-    async (initialConfig: PvpMatchConfig) => {
+    async (initialConfig: PvpMatchConfig, visibility: RtcRoomVisibility = 'public') => {
       setIsConnecting(true);
       setError(null);
       try {
         await leaveRoom();
         configRef.current = initialConfig;
-        const res = await createRtcRoom();
+        const res = await createRtcRoom({ visibility, username });
         roomRef.current = {
           code: res.roomCode,
           peerId: res.peerId,
@@ -580,7 +590,7 @@ export function usePvpWebRtc({
       setError(null);
       try {
         await leaveRoom();
-        const res = await joinRtcRoom(code);
+        const res = await joinRtcRoom(code, { username });
         roomRef.current = {
           code: res.roomCode,
           peerId: res.peerId,
@@ -697,6 +707,16 @@ export function usePvpWebRtc({
     [broadcastPlayersSync, sendToAllChannels, updatePlayers],
   );
 
+  const kickPlayer = useCallback(async (targetPeerId: string) => {
+    const { code, peerId, isHost: host } = roomRef.current;
+    if (!code || !peerId || !host) return;
+    try {
+      await kickRtcPeer(code, peerId, targetPeerId);
+    } catch (err) {
+      setError(await extractAxiosErrorMessage(err, 'Failed to kick player'));
+    }
+  }, []);
+
   const players = useMemo(() => {
     return Object.values(playersMap).sort((a, b) => b.score - a.score);
   }, [playersMap]);
@@ -712,6 +732,8 @@ export function usePvpWebRtc({
     createRoom,
     joinRoom,
     leaveRoom,
+    kickPlayer,
+    listRooms: listRtcRooms,
     broadcastConfig,
     startMatch,
     sendScoreUpdate,

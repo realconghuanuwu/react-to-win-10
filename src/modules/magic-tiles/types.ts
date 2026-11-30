@@ -155,6 +155,17 @@ export interface PvpMatchConfig {
   playMode: PlayMode;
 }
 
+export type PvpRoomVisibility = 'public' | 'private';
+
+export interface PvpRoomListItem {
+  roomCode: string | null;
+  visibility: PvpRoomVisibility;
+  hostUsername: string;
+  playerCount: number;
+  maxPlayers: number;
+  createdAt: number;
+}
+
 export interface MagicTilesPvpAdapter {
   roomCode: string | null;
   myPeerId: string | null;
@@ -162,12 +173,17 @@ export interface MagicTilesPvpAdapter {
   players: PvpPlayerState[];
   error: string | null;
   isConnecting: boolean;
+  username?: string;
+  isGuest?: boolean;
+  onUpdateUsername?: (name: string) => void;
   incomingConfig?: { config: PvpMatchConfig; nonce: number } | null;
   incomingMatchStart?: { config: PvpMatchConfig; nonce: number } | null;
   clearError: () => void;
-  createRoom: (initialConfig: PvpMatchConfig) => Promise<void>;
+  createRoom: (initialConfig: PvpMatchConfig, visibility?: PvpRoomVisibility) => Promise<void>;
   joinRoom: (codeInput: string) => Promise<void>;
   leaveRoom: () => Promise<void>;
+  kickPlayer?: (targetPeerId: string) => Promise<void>;
+  listRooms?: () => Promise<PvpRoomListItem[]>;
   broadcastConfig: (config: PvpMatchConfig) => void;
   startMatch: (config: PvpMatchConfig) => void;
   sendScoreUpdate: (

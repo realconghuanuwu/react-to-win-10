@@ -7,9 +7,28 @@ import {
 } from '../../modules/magic-tiles';
 import { useAuthStore } from '../../store/useAuthStore';
 
+const GUEST_NAME_STORAGE_KEY = 'win10_pvp_guest_name';
+
 export function MagicTilesApp() {
   const authUser = useAuthStore((s) => s.user);
-  const playerName = authUser?.username || 'Player';
+  const isGuest = authUser?.userType === 'guest';
+  const [guestName, setGuestName] = useState<string>(() => {
+    if (typeof window === 'undefined') return 'Guest';
+    return window.localStorage.getItem(GUEST_NAME_STORAGE_KEY) || '';
+  });
+  const playerName = (isGuest && guestName.trim()) ? guestName.trim() : authUser?.username || 'Player';
+
+  const handleUpdateGuestName = (nextName: string) => {
+    const trimmed = nextName.trim().slice(0, 24);
+    setGuestName(trimmed);
+    if (typeof window !== 'undefined') {
+      if (trimmed) {
+        window.localStorage.setItem(GUEST_NAME_STORAGE_KEY, trimmed);
+      } else {
+        window.localStorage.removeItem(GUEST_NAME_STORAGE_KEY);
+      }
+    }
+  };
 
   const [incomingConfig, setIncomingConfig] = useState<{
     config: PvpMatchConfig;
@@ -38,17 +57,22 @@ export function MagicTilesApp() {
       players: pvp.players,
       error: pvp.error,
       isConnecting: pvp.isConnecting,
+      username: playerName,
+      isGuest,
+      onUpdateUsername: handleUpdateGuestName,
       incomingConfig,
       incomingMatchStart,
       clearError: pvp.clearError,
       createRoom: pvp.createRoom,
       joinRoom: pvp.joinRoom,
       leaveRoom: pvp.leaveRoom,
+      kickPlayer: pvp.kickPlayer,
+      listRooms: pvp.listRooms,
       broadcastConfig: pvp.broadcastConfig,
       startMatch: pvp.startMatch,
       sendScoreUpdate: pvp.sendScoreUpdate,
     }),
-    [incomingConfig, incomingMatchStart, pvp],
+    [incomingConfig, incomingMatchStart, isGuest, playerName, pvp],
   );
 
   return (

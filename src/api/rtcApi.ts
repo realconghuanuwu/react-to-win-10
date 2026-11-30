@@ -6,22 +6,53 @@ export interface RtcPeerInfo {
   isHost: boolean;
 }
 
+export type RtcRoomVisibility = 'public' | 'private';
+
+export interface RtcRoomListItem {
+  roomCode: string | null;
+  visibility: RtcRoomVisibility;
+  hostUsername: string;
+  playerCount: number;
+  maxPlayers: number;
+  createdAt: number;
+}
+
 export interface RtcRoomResponse {
   roomCode: string;
+  visibility?: RtcRoomVisibility;
   peerId: string;
   hostPeerId: string;
   peers: RtcPeerInfo[];
 }
 
-export async function createRtcRoom(): Promise<RtcRoomResponse> {
-  const { data } = await apiClient.post<RtcRoomResponse>('/api/rtc/rooms');
+export async function listRtcRooms(): Promise<RtcRoomListItem[]> {
+  const { data } = await apiClient.get<{ rooms: RtcRoomListItem[] }>('/api/rtc/rooms');
+  return data.rooms ?? [];
+}
+
+export async function createRtcRoom(options?: {
+  visibility?: RtcRoomVisibility;
+  username?: string;
+}): Promise<RtcRoomResponse> {
+  const { data } = await apiClient.post<RtcRoomResponse>('/api/rtc/rooms', options ?? {});
   return data;
 }
 
-export async function joinRtcRoom(roomCode: string): Promise<RtcRoomResponse> {
+export async function joinRtcRoom(
+  roomCode: string,
+  options?: { username?: string },
+): Promise<RtcRoomResponse> {
   const code = roomCode.trim().toUpperCase();
-  const { data } = await apiClient.post<RtcRoomResponse>(`/api/rtc/rooms/${code}/join`);
+  const { data } = await apiClient.post<RtcRoomResponse>(`/api/rtc/rooms/${code}/join`, options ?? {});
   return data;
+}
+
+export async function kickRtcPeer(
+  roomCode: string,
+  peerId: string,
+  targetPeerId: string,
+): Promise<void> {
+  await apiClient.post(`/api/rtc/rooms/${roomCode}/kick`, { peerId, targetPeerId });
 }
 
 export async function sendRtcSignal(
