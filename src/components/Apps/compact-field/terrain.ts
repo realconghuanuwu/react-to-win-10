@@ -156,40 +156,6 @@ function buildAsphaltRoad(): THREE.Group {
   return group;
 }
 
-function buildBuildings(colliders: ObstacleCollider[]): THREE.Group {
-  const group = new THREE.Group();
-  const wallMat = new THREE.MeshStandardMaterial({ color: '#b8b3a6', roughness: 0.92 });
-  const roofMat = new THREE.MeshStandardMaterial({ color: '#6b473a', roughness: 0.88 });
-
-  for (const b of COMPOUND_BUILDINGS) {
-    const building = new THREE.Group();
-    const y = getTerrainHeight(b.x, b.z);
-    building.position.set(b.x, y, b.z);
-    building.rotation.y = b.rotY;
-
-    const wall = new THREE.Mesh(new THREE.BoxGeometry(b.w, b.h, b.d), wallMat);
-    wall.position.y = b.h * 0.5;
-    wall.castShadow = true;
-    wall.receiveShadow = true;
-
-    const roof = new THREE.Mesh(new THREE.BoxGeometry(b.w + 0.3, 0.35, b.d + 0.3), roofMat);
-    roof.position.y = b.h + 0.175;
-    roof.castShadow = true;
-    roof.receiveShadow = true;
-
-    building.add(wall, roof);
-    group.add(building);
-
-    colliders.push({
-      x: b.x,
-      z: b.z,
-      radius: Math.max(b.w, b.d) * 0.55,
-      height: b.h + 0.35,
-    });
-  }
-  return group;
-}
-
 function isClearZone(x: number, z: number): boolean {
   if (Math.abs(x - getRoadCenterX(z)) < ROAD_HALF_WIDTH + 3.0) return true;
   if (getDirtTrailDistance(x, z) < 3.5) return true;

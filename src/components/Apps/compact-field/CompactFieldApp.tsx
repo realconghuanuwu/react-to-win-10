@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type MouseEvent } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useDesktopStore } from '../../../store/useDesktopStore';
 import { createCompactField, type Faction, type MatchHudSnapshot } from './compactFieldEngine';
 import { MtcDriverPanel } from './MtcDriverPanel';
@@ -61,14 +61,11 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
   const viewport = useRef<HTMLDivElement>(null);
   const game = useRef<ReturnType<typeof createCompactField>>(undefined);
   const keyboard = useRef(new Set<string>());
-  const pointers = useRef(new Map<number, string>());
   const lastMouse = useRef<{ x: number; y: number } | null>(null);
   const edgeTurn = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const pausedRef = useRef(false);
   const wasLockedRef = useRef(false);
 
-  const [pressed, setPressed] = useState<string[]>([]);
-  const [speed, setSpeed] = useState('00');
   const [faction, setFaction] = useState<Faction>('soviet');
   const [started, setStarted] = useState(false);
   const [paused, setPaused] = useState(false);
@@ -81,8 +78,6 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
 
   const ready = status === 'ready';
   const error = status.endsWith('-error');
-
-  const refreshKeys = () => setPressed([...keyboard.current, ...pointers.current.values()]);
 
   function lockPointer(el: HTMLElement | null) {
     if (!el || document.pointerLockElement === el) return;
@@ -98,15 +93,6 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
     lastMouse.current = null;
     setPointerPx(null);
     if (viewport.current) viewport.current.dataset.aiming = 'false';
-  }
-
-  function aimAtPointer(event: MouseEvent<HTMLDivElement>) {
-    const { left, top, width, height } = event.currentTarget.getBoundingClientRect();
-    const x = event.clientX - left;
-    const y = event.clientY - top;
-    if (!width || !height || !game.current?.aim(2 * x / width - 1, 1 - 2 * y / height)) return;
-    event.currentTarget.dataset.aiming = 'true';
-    setPointerPx({ x, y });
   }
 
   useEffect(() => {
@@ -130,10 +116,7 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
     };
     const clearInput = () => {
       clearAim();
-      if (!keyboard.current.size && !pointers.current.size) return;
       keyboard.current.clear();
-      pointers.current.clear();
-      refreshKeys();
     };
     const listeners = new AbortController();
     const options = { signal: listeners.signal };
@@ -144,9 +127,8 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
       viewport: viewport.current,
       faction,
       isActive,
-      isPressed: (key) => keyboard.current.has(key) || [...pointers.current.values()].includes(key),
+      isPressed: (key) => keyboard.current.has(key),
       clearInput,
-      onSpeed: setSpeed,
       onSniperChange: setSniper,
       onMatchUpdate: setHud,
       onStatus: (nextStatus) => {
@@ -186,11 +168,10 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
       if (!keyboard.current.has(event.code)) {
         if (event.code.startsWith('Arrow')) clearAim();
         keyboard.current.add(event.code);
-        refreshKeys();
       }
     }, options);
     window.addEventListener('keyup', (event) => {
-      if (keyboard.current.delete(event.code)) refreshKeys();
+      keyboard.current.delete(event.code);
     }, options);
     window.addEventListener('blur', clearInput, options);
     document.addEventListener('visibilitychange', () => {

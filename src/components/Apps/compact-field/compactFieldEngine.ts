@@ -70,7 +70,6 @@ interface FieldOptions {
   isActive: () => boolean;
   isPressed: (key: string) => boolean;
   clearInput: () => void;
-  onSpeed: (speed: string) => void;
   onStatus: (status: 'ready' | 'model-error' | 'webgl-error') => void;
   onSniperChange?: (sniper: boolean) => void;
   onMatchUpdate?: (snapshot: MatchHudSnapshot) => void;
@@ -105,7 +104,6 @@ export function createCompactField({
   isActive,
   isPressed,
   clearInput,
-  onSpeed,
   onStatus,
   onSniperChange,
   onMatchUpdate,
@@ -174,7 +172,6 @@ export function createCompactField({
   let aimTargetName: string | null = null;
   let gunScreenX = 0;
   let gunScreenY = 0;
-  let displayedSpeed = '00';
   let currentSpeedKmh = 0;
   let fuelLevel = 0.88;
   let engineOn = true;
@@ -228,15 +225,6 @@ export function createCompactField({
     sun.position.set(player.pose.x - 16, py + 28, player.pose.z + 12);
   }
 
-  function showSpeed(speed: number) {
-    currentSpeedKmh = speed * 3.6 * 3;
-    const reading = String(Math.round(Math.abs(currentSpeedKmh))).padStart(2, '0');
-    if (reading !== displayedSpeed) {
-      displayedSpeed = reading;
-      onSpeed(reading);
-    }
-  }
-
   function stop() {
     clearInput();
     mouseAiming = false;
@@ -244,7 +232,7 @@ export function createCompactField({
       player.leftSpeed = player.rightSpeed = 0;
     }
     sound.updateEngine(0);
-    showSpeed(0);
+    currentSpeedKmh = 0;
   }
 
   function emitHud() {
@@ -502,7 +490,7 @@ export function createCompactField({
         }
 
         const speed = player.step(dt, throttle, steer, yawChange, desiredPitch, battlefield.colliders, tanks);
-        showSpeed(speed);
+        currentSpeedKmh = speed * 3.6 * 3;
         const moveRatio = engineOn ? Math.max(Math.abs(player.leftSpeed), Math.abs(player.rightSpeed)) / player.spec.drive.topSpeed : 0;
         sound.updateEngine(engineOn ? Math.max(0.05, moveRatio) : 0);
 
@@ -524,7 +512,7 @@ export function createCompactField({
           onSniperChange?.(false);
         }
         sound.updateEngine(0);
-        showSpeed(0);
+        currentSpeedKmh = 0;
         player.step(dt, 0, 0, 0, 0, battlefield.colliders, tanks);
       }
 
