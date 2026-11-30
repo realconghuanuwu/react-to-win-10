@@ -25,6 +25,10 @@ import gettingOnTheBusData from '../data/gettingOnTheBusBeatmap.json';
 import gettingOnTheBusCover from '../assets/getting-on-the-bus-cover.jpg';
 import shinySmilyStoryData from '../data/shinySmilyStoryBeatmap.json';
 import shinySmilyStoryCover from '../assets/shiny-smily-story-cover.jpg';
+import irisOutData from '../data/irisOutBeatmap.json';
+import irisOutCover from '../assets/iris-out-cover.webp';
+import oneLastTimeData from '../data/oneLastTimeBeatmap.json';
+import oneLastTimeCover from '../assets/one-last-time-cover.jpg';
 
 export const DEFAULT_MAGIC_TILES_SONGS: MagicTilesSong[] = [
   {
@@ -228,6 +232,36 @@ export const DEFAULT_MAGIC_TILES_SONGS: MagicTilesSong[] = [
       gradientTo: '#312e81',
       accent: '#fbcfe8',
       motif: 'neon-idol',
+    },
+  },
+  {
+    ...(irisOutData as MidiBeatmap),
+    category: 'J-Pop',
+    difficulty: 'Hard',
+    badge: 'NEW',
+    isFeatured: false,
+    coverImage: irisOutCover,
+    coverTheme: {
+      gradientFrom: '#b91c1c',
+      gradientVia: '#312044',
+      gradientTo: '#101016',
+      accent: '#67e8f9',
+      motif: 'cyber-stage',
+    },
+  },
+  {
+    ...(oneLastTimeData as MidiBeatmap),
+    category: 'Pop',
+    difficulty: 'Medium',
+    badge: 'NEW',
+    isFeatured: false,
+    coverImage: oneLastTimeCover,
+    coverTheme: {
+      gradientFrom: '#ec7899',
+      gradientVia: '#9d465d',
+      gradientTo: '#39242b',
+      accent: '#fff0d9',
+      motif: 'grand-piano',
     },
   },
 ];
