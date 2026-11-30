@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { usePvpWebRtc } from '../../hooks/usePvpWebRtc';
 import {
+  DEFAULT_MAGIC_TILES_SONGS,
   MagicTilesGame,
   type MagicTilesPvpAdapter,
   type PvpMatchConfig,
@@ -8,6 +9,7 @@ import {
 import { useAuthStore } from '../../store/useAuthStore';
 
 const GUEST_NAME_STORAGE_KEY = 'win10_pvp_guest_name';
+const pvpSongIds = new Set(DEFAULT_MAGIC_TILES_SONGS.map((song) => song.id));
 
 export function MagicTilesApp() {
   const authUser = useAuthStore((s) => s.user);
@@ -30,10 +32,6 @@ export function MagicTilesApp() {
     }
   };
 
-  const [incomingConfig, setIncomingConfig] = useState<{
-    config: PvpMatchConfig;
-    nonce: number;
-  } | null>(null);
   const [incomingMatchStart, setIncomingMatchStart] = useState<{
     config: PvpMatchConfig;
     nonce: number;
@@ -41,9 +39,7 @@ export function MagicTilesApp() {
 
   const pvp = usePvpWebRtc({
     username: playerName,
-    onRemoteConfig: (config) => {
-      setIncomingConfig((prev) => ({ config, nonce: (prev?.nonce ?? 0) + 1 }));
-    },
+    songIds: pvpSongIds,
     onMatchStart: (config) => {
       setIncomingMatchStart((prev) => ({ config, nonce: (prev?.nonce ?? 0) + 1 }));
     },
@@ -60,7 +56,7 @@ export function MagicTilesApp() {
       username: playerName,
       isGuest,
       onUpdateUsername: handleUpdateGuestName,
-      incomingConfig,
+      roomConfig: pvp.roomConfig,
       incomingMatchStart,
       clearError: pvp.clearError,
       createRoom: pvp.createRoom,
@@ -69,10 +65,11 @@ export function MagicTilesApp() {
       kickPlayer: pvp.kickPlayer,
       listRooms: pvp.listRooms,
       broadcastConfig: pvp.broadcastConfig,
+      pickSong: pvp.pickSong,
       startMatch: pvp.startMatch,
       sendScoreUpdate: pvp.sendScoreUpdate,
     }),
-    [incomingConfig, incomingMatchStart, isGuest, playerName, pvp],
+    [incomingMatchStart, isGuest, playerName, pvp],
   );
 
   return (

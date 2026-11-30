@@ -150,12 +150,19 @@ export interface PvpPlayerState {
   combo: number;
   misses: number;
   status: PvpPlayerStatus;
+  pickedSongId?: string;
 }
 
 export interface PvpMatchConfig {
   songId: string;
   playMode: PlayMode;
 }
+
+export type PvpRoomMode = 'static' | 'dynamic';
+
+export type PvpRoomConfig =
+  | (PvpMatchConfig & { mode: 'static' })
+  | { mode: 'dynamic'; playMode: PlayMode };
 
 export type PvpRoomVisibility = 'public' | 'private';
 
@@ -178,16 +185,17 @@ export interface MagicTilesPvpAdapter {
   username?: string;
   isGuest?: boolean;
   onUpdateUsername?: (name: string) => void;
-  incomingConfig?: { config: PvpMatchConfig; nonce: number } | null;
+  roomConfig: PvpRoomConfig | null;
   incomingMatchStart?: { config: PvpMatchConfig; nonce: number } | null;
   clearError: () => void;
-  createRoom: (initialConfig: PvpMatchConfig, visibility?: PvpRoomVisibility) => Promise<void>;
+  createRoom: (initialConfig: PvpRoomConfig, visibility?: PvpRoomVisibility) => Promise<void>;
   joinRoom: (codeInput: string) => Promise<void>;
   leaveRoom: () => Promise<void>;
   kickPlayer?: (targetPeerId: string) => Promise<void>;
   listRooms?: () => Promise<PvpRoomListItem[]>;
-  broadcastConfig: (config: PvpMatchConfig) => void;
-  startMatch: (config: PvpMatchConfig) => void;
+  broadcastConfig: (config: PvpRoomConfig) => void;
+  pickSong: (songId: string) => void;
+  startMatch: () => void;
   sendScoreUpdate: (
     payload: { score: number; combo: number; misses: number; status: PvpPlayerStatus },
     force?: boolean,

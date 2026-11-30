@@ -676,7 +676,13 @@ export function GameplayStage({
             </button>
             <button
               type="button"
-              onClick={onBackToLobby}
+              onClick={() => {
+                if (isPvpMatch && gameRef.current.phase === 'playing') {
+                  const { score, combo, misses } = gameRef.current;
+                  pvpRef.current?.sendScoreUpdate({ score, combo, misses, status: 'eliminated' }, true);
+                }
+                onBackToLobby();
+              }}
               className="px-2 py-0.5 rounded-full bg-black/25 hover:bg-black/45 text-white text-[10px] font-bold backdrop-blur-sm cursor-pointer"
             >
               Lobby
@@ -724,15 +730,20 @@ export function GameplayStage({
 
         {/* PvP Live Opponent Strip */}
         {isPvpMatch && pvpAdapter && (
-          <div className="mt-1 px-2.5 py-1 rounded-full bg-black/35 backdrop-blur-sm border border-white/20 flex items-center gap-2.5 text-[10px] text-white">
-            {pvpAdapter.players.slice(0, 3).map((p, idx) => (
-              <span key={p.peerId} className="flex items-center gap-1 font-bold">
-                <span className="text-amber-300">#{idx + 1}</span>
-                <span className="truncate max-w-[65px]">{p.username}</span>
-                <span className="text-cyan-300">{p.score}</span>
-              </span>
-            ))}
-          </div>
+          <>
+            <div className="max-w-[90%] truncate text-[11px] font-semibold text-purple-100">
+              {song.title}
+            </div>
+            <div className="mt-1 flex max-w-[95%] flex-wrap items-center justify-center gap-x-2.5 gap-y-0.5 rounded-xl border border-white/20 bg-black/35 px-2.5 py-1 text-[10px] text-white backdrop-blur-sm">
+              {pvpAdapter.players.map((p, idx) => (
+                <span key={p.peerId} className="flex items-center gap-1 font-bold">
+                  <span className="text-amber-300">#{idx + 1}</span>
+                  <span className="max-w-[65px] truncate">{p.username}</span>
+                  <span className="text-cyan-300">{p.score}</span>
+                </span>
+              ))}
+            </div>
+          </>
         )}
       </div>
 

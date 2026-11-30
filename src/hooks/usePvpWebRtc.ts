@@ -12,40 +12,24 @@ import {
   type RtcPeerInfo,
   type RtcRoomVisibility,
 } from '../api/rtcApi';
-
-export type PvpPlayerStatus = 'lobby' | 'playing' | 'eliminated' | 'finished' | 'disconnected';
-
-export interface PvpPlayerState {
-  peerId: string;
-  username: string;
-  isHost: boolean;
-  connected: boolean;
-  iceState?: RTCIceConnectionState;
-  score: number;
-  combo: number;
-  misses: number;
-  status: PvpPlayerStatus;
-}
-
-export interface PvpMatchConfig {
-  songId: string;
-  playMode: 'short' | 'full';
-}
+import type {
+  PvpMatchConfig,
+  PvpPlayerState,
+  PvpPlayerStatus,
+  PvpRoomConfig,
+} from '../modules/magic-tiles/types';
 
 type DataChannelMessage =
   | {
       type: 'peer_ready';
       peerId: string;
     }
+  | ({ type: 'room_config'; version?: number } & PvpRoomConfig)
+  | ({ type: 'start_match'; round?: number; participantIds?: string[] } & PvpMatchConfig)
   | {
-      type: 'room_config';
+      type: 'song_pick';
       songId: string;
-      playMode: 'short' | 'full';
-    }
-  | {
-      type: 'start_match';
-      songId: string;
-      playMode: 'short' | 'full';
+      round: number;
     }
   | {
       type: 'score_update';
@@ -54,10 +38,13 @@ type DataChannelMessage =
       combo: number;
       misses: number;
       status: PvpPlayerStatus;
+      round?: number;
     }
   | {
       type: 'players_sync';
       players: PvpPlayerState[];
+      version?: number;
+      round?: number;
     };
 
 const ICE_CONFIG: RTCConfiguration = {
@@ -85,13 +72,13 @@ const ICE_CONFIG: RTCConfiguration = {
 
 interface UsePvpWebRtcOptions {
   username: string;
-  onRemoteConfig?: (config: PvpMatchConfig) => void;
+  songIds: ReadonlySet<string>;
   onMatchStart?: (config: PvpMatchConfig) => void;
 }
 
 export function usePvpWebRtc({
   username,
-  onRemoteConfig,
+  songIds,
   onMatchStart,
 }: UsePvpWebRtcOptions) {
   const [roomCode, setRoomCode] = useState<string | null>(null);
@@ -100,6 +87,7 @@ export function usePvpWebRtc({
   const [playersMap, setPlayersMap] = useState<Record<string, PvpPlayerState>>({});
   const [error, setError] = useState<string | null>(null);
   const [isConnecting, setIsConnecting] = useState(false);
+  const [roomConfig, setRoomConfig] = useState<PvpRoomConfig | null>(null);
 
   const pcsRef = useRef<Map<string, RTCPeerConnection>>(new Map());
   const dcsRef = useRef<Map<string, RTCDataChannel>>(new Map());
@@ -114,11 +102,13 @@ export function usePvpWebRtc({
     hostPeerId: null,
   });
   const playersRef = useRef<Record<string, PvpPlayerState>>({});
-  const configRef = useRef<PvpMatchConfig>({ songId: 'noi-nay-co-anh', playMode: 'short' });
+  const configRef = useRef<PvpRoomConfig | null>(null);
+  const configVersionRef = useRef(0);
+  const roundRef = useRef(0);
+  const syncVersionRef = useRef(0);
+  const receivedStartRef = useRef(0);
   const lastBroadcastAtRef = useRef(0);
 
-  const onRemoteConfigRef = useRef(onRemoteConfig);
-  onRemoteConfigRef.current = onRemoteConfig;
   const onMatchStartRef = useRef(onMatchStart);
   onMatchStartRef.current = onMatchStart;
 
@@ -131,23 +121,33 @@ export function usePvpWebRtc({
     [],
   );
 
+  const sendToPeer = useCallback(async (targetPeerId: string, message: DataChannelMessage) => {
+    const dc = dcsRef.current.get(targetPeerId);
+    if (dc?.readyState === 'open') {
+      dc.send(JSON.stringify(message));
+      return;
+    }
+    const { code, peerId } = roomRef.current;
+    if (code && peerId) {
+      await sendRtcRelay(code, { fromPeerId: peerId, targetPeerId, message });
+    }
+  }, []);
+
   const sendToAllChannels = useCallback((msg: DataChannelMessage) => {
     const raw = JSON.stringify(msg);
     let needsRelay = false;
-    for (const [peerId, player] of Object.entries(playersRef.current)) {
-      if (peerId === roomRef.current.peerId) continue;
-      const dc = dcsRef.current.get(peerId);
-      if (dc && dc.readyState === 'open') {
+    for (const player of Object.values(playersRef.current)) {
+      if (player.peerId === roomRef.current.peerId || !player.connected) continue;
+      const dc = dcsRef.current.get(player.peerId);
+      if (dc?.readyState === 'open') {
         dc.send(raw);
-      } else if (relayPeersRef.current.has(peerId) || player.connected) {
+      } else {
         needsRelay = true;
       }
     }
-    if (needsRelay && roomRef.current.code && roomRef.current.peerId) {
-      void sendRtcRelay(roomRef.current.code, {
-        fromPeerId: roomRef.current.peerId,
-        message: msg,
-      }).catch(() => undefined);
+    const { code, peerId } = roomRef.current;
+    if (needsRelay && code && peerId) {
+      void sendRtcRelay(code, { fromPeerId: peerId, message: msg }).catch(() => undefined);
     }
   }, []);
 
@@ -156,6 +156,8 @@ export function usePvpWebRtc({
     sendToAllChannels({
       type: 'players_sync',
       players: Object.values(playersRef.current),
+      version: ++syncVersionRef.current,
+      round: roundRef.current,
     });
   }, [sendToAllChannels]);
 
@@ -185,6 +187,12 @@ export function usePvpWebRtc({
     setRoomCode(null);
     setMyPeerId(null);
     setIsHost(false);
+    configRef.current = null;
+    configVersionRef.current = 0;
+    roundRef.current = 0;
+    syncVersionRef.current = 0;
+    receivedStartRef.current = 0;
+    setRoomConfig(null);
     updatePlayers(() => ({}));
     if (code && peerId) {
       await leaveRtcRoom(code, peerId).catch(() => undefined);
@@ -197,12 +205,24 @@ export function usePvpWebRtc({
     };
   }, [cleanupConnections]);
 
+  const acceptSongPick = useCallback((peerId: string, songId: string, round: number) => {
+    const player = playersRef.current[peerId];
+    if (!roomRef.current.isHost || configRef.current?.mode !== 'dynamic'
+      || round !== roundRef.current || !songIds.has(songId)
+      || !player?.connected || player.pickedSongId
+      || Object.values(playersRef.current).some((entry) => entry.status === 'playing')) return;
+
+    updatePlayers((prev) => ({ ...prev, [peerId]: { ...player, pickedSongId: songId } }));
+    broadcastPlayersSync();
+  }, [broadcastPlayersSync, songIds, updatePlayers]);
+
   const handleDataMessage = useCallback(
-    (raw: string, fromPeerId?: string) => {
+    (raw: string, fromPeerId: string) => {
       try {
         const msg = JSON.parse(raw) as DataChannelMessage;
+        const fromHost = !roomRef.current.isHost && fromPeerId === roomRef.current.hostPeerId;
         if (msg.type === 'peer_ready') {
-          const id = msg.peerId || fromPeerId;
+          const id = fromPeerId;
           if (id) {
             updatePlayers((prev) => {
               const target = prev[id];
@@ -213,12 +233,36 @@ export function usePvpWebRtc({
               broadcastPlayersSync();
             }
           }
-        } else if (msg.type === 'room_config') {
-          configRef.current = { songId: msg.songId, playMode: msg.playMode };
-          onRemoteConfigRef.current?.({ songId: msg.songId, playMode: msg.playMode });
-        } else if (msg.type === 'start_match') {
+        } else if (msg.type === 'room_config' && fromHost) {
+          if (msg.playMode !== 'short' && msg.playMode !== 'full') return;
+          if (msg.version !== undefined) {
+            if (msg.version <= configVersionRef.current) return;
+            configVersionRef.current = msg.version;
+          }
+          const config: PvpRoomConfig = msg.mode === 'dynamic'
+            ? { mode: 'dynamic', playMode: msg.playMode }
+            : { mode: 'static', songId: msg.songId, playMode: msg.playMode };
+          configRef.current = config;
+          setRoomConfig(config);
+        } else if (msg.type === 'song_pick') {
+          acceptSongPick(fromPeerId, msg.songId, msg.round);
+        } else if (msg.type === 'start_match' && fromHost) {
+          if (!songIds.has(msg.songId) || (msg.playMode !== 'short' && msg.playMode !== 'full')) return;
+          const peerId = roomRef.current.peerId;
+          if (msg.participantIds && (!peerId || !msg.participantIds.includes(peerId))) return;
+          if (msg.round !== undefined) {
+            if (msg.round <= receivedStartRef.current || msg.round < roundRef.current) return;
+            receivedStartRef.current = msg.round;
+            roundRef.current = msg.round;
+          }
           onMatchStartRef.current?.({ songId: msg.songId, playMode: msg.playMode });
-        } else if (msg.type === 'players_sync') {
+        } else if (msg.type === 'players_sync' && fromHost) {
+          if (msg.round !== undefined && msg.round < roundRef.current) return;
+          if (msg.version !== undefined) {
+            if (msg.version <= syncVersionRef.current) return;
+            syncVersionRef.current = msg.version;
+          }
+          if (msg.round !== undefined) roundRef.current = msg.round;
           updatePlayers(() => {
             const next: Record<string, PvpPlayerState> = {};
             for (const p of msg.players) {
@@ -226,10 +270,11 @@ export function usePvpWebRtc({
             }
             return next;
           });
-        } else if (msg.type === 'score_update') {
+        } else if (msg.type === 'score_update' && roomRef.current.isHost && msg.peerId === fromPeerId) {
+          if (msg.round !== undefined && msg.round !== roundRef.current) return;
           updatePlayers((prev) => {
             const existing = prev[msg.peerId];
-            if (!existing) return prev;
+            if (!existing || existing.status !== 'playing') return prev;
             return {
               ...prev,
               [msg.peerId]: {
@@ -249,7 +294,7 @@ export function usePvpWebRtc({
         // Ignore malformed packets
       }
     },
-    [broadcastPlayersSync, updatePlayers],
+    [acceptSongPick, broadcastPlayersSync, songIds, updatePlayers],
   );
 
   const wireDataChannel = useCallback(
@@ -273,12 +318,12 @@ export function usePvpWebRtc({
             } satisfies DataChannelMessage),
           );
         }
-        if (roomRef.current.isHost) {
+        if (roomRef.current.isHost && configRef.current) {
           dc.send(
             JSON.stringify({
               type: 'room_config',
-              songId: configRef.current.songId,
-              playMode: configRef.current.playMode,
+              version: configVersionRef.current,
+              ...configRef.current,
             } satisfies DataChannelMessage),
           );
           broadcastPlayersSync();
@@ -325,20 +370,16 @@ export function usePvpWebRtc({
           [remotePeerId]: { ...target, connected: true },
         };
       });
-      if (roomRef.current.isHost && roomRef.current.code && roomRef.current.peerId) {
-        void sendRtcRelay(roomRef.current.code, {
-          fromPeerId: roomRef.current.peerId,
-          targetPeerId: remotePeerId,
-          message: {
-            type: 'room_config',
-            songId: configRef.current.songId,
-            playMode: configRef.current.playMode,
-          } satisfies DataChannelMessage,
+      if (roomRef.current.isHost && configRef.current) {
+        void sendToPeer(remotePeerId, {
+          type: 'room_config',
+          version: configVersionRef.current,
+          ...configRef.current,
         }).catch(() => undefined);
         broadcastPlayersSync();
       }
     },
-    [broadcastPlayersSync, updatePlayers],
+    [broadcastPlayersSync, sendToPeer, updatePlayers],
   );
 
   const createPeerConnection = useCallback(
@@ -469,7 +510,11 @@ export function usePvpWebRtc({
         pcsRef.current.delete(data.peerId);
         dcsRef.current.delete(data.peerId);
         pendingIceRef.current.delete(data.peerId);
+        relayPeersRef.current.delete(data.peerId);
+        window.clearTimeout(fallbackTimersRef.current.get(data.peerId));
+        fallbackTimersRef.current.delete(data.peerId);
         syncPeerList(data.peers);
+        broadcastPlayersSync();
       });
 
       es.addEventListener('room-closed', () => {
@@ -537,17 +582,19 @@ export function usePvpWebRtc({
         }
       });
     },
-    [createPeerConnection, flushPendingIce, handleDataMessage, leaveRoom, updatePlayers],
+    [broadcastPlayersSync, createPeerConnection, flushPendingIce, handleDataMessage, leaveRoom, updatePlayers],
   );
 
   const createRoom = useCallback(
-    async (initialConfig: PvpMatchConfig, visibility: RtcRoomVisibility = 'public') => {
+    async (initialConfig: PvpRoomConfig, visibility: RtcRoomVisibility = 'public') => {
       setIsConnecting(true);
       setError(null);
       try {
         await leaveRoom();
-        configRef.current = initialConfig;
         const res = await createRtcRoom({ visibility, username });
+        configRef.current = initialConfig;
+        configVersionRef.current = 1;
+        setRoomConfig(initialConfig);
         roomRef.current = {
           code: res.roomCode,
           peerId: res.peerId,
@@ -627,23 +674,52 @@ export function usePvpWebRtc({
   );
 
   const broadcastConfig = useCallback(
-    (config: PvpMatchConfig) => {
+    (config: PvpRoomConfig) => {
+      if (!roomRef.current.isHost || config.mode !== configRef.current?.mode
+        || Object.values(playersRef.current).some((player) => player.status === 'playing')) return;
       configRef.current = config;
-      if (roomRef.current.isHost) {
-        sendToAllChannels({
-          type: 'room_config',
-          songId: config.songId,
-          playMode: config.playMode,
-        });
-      }
+      setRoomConfig(config);
+      sendToAllChannels({ type: 'room_config', version: ++configVersionRef.current, ...config });
     },
     [sendToAllChannels],
   );
 
+  const pickSong = useCallback((songId: string) => {
+    const { peerId, isHost: host, hostPeerId } = roomRef.current;
+    if (!peerId || !hostPeerId || configRef.current?.mode !== 'dynamic' || !songIds.has(songId)) return;
+    setError(null);
+    const round = roundRef.current;
+    if (host) {
+      acceptSongPick(peerId, songId, round);
+    } else {
+      void sendToPeer(hostPeerId, { type: 'song_pick', songId, round }).catch(() => {
+        if (roomRef.current.peerId === peerId && roundRef.current === round) {
+          setError('Could not send your song pick. Try again.');
+        }
+      });
+    }
+  }, [acceptSongPick, sendToPeer, songIds]);
+
   const startMatch = useCallback(
-    (config: PvpMatchConfig) => {
-      if (!roomRef.current.isHost) return;
-      configRef.current = config;
+    () => {
+      const room = configRef.current;
+      const players = Object.values(playersRef.current);
+      const connected = players.filter((player) => player.connected);
+      if (!roomRef.current.isHost || !room || connected.length < 2
+        || connected.some((player) => player.status === 'playing')) return;
+
+      let songId: string;
+      if (room.mode === 'dynamic') {
+        const picks = connected.map((player) => player.pickedSongId);
+        if (connected.length !== players.length || picks.some((pick) => !pick)) return;
+        songId = picks[Math.floor(Math.random() * picks.length)]!;
+      } else {
+        songId = room.songId;
+      }
+      if (!songIds.has(songId)) return;
+
+      const config = { songId, playMode: room.playMode };
+      const round = ++roundRef.current;
       updatePlayers((prev) => {
         const next: Record<string, PvpPlayerState> = {};
         for (const [id, p] of Object.entries(prev)) {
@@ -652,6 +728,7 @@ export function usePvpWebRtc({
             score: 0,
             combo: 0,
             misses: 0,
+            pickedSongId: undefined,
             status: p.connected ? 'playing' : 'disconnected',
           };
         }
@@ -660,12 +737,13 @@ export function usePvpWebRtc({
       broadcastPlayersSync();
       sendToAllChannels({
         type: 'start_match',
-        songId: config.songId,
-        playMode: config.playMode,
+        round,
+        participantIds: connected.map((player) => player.peerId),
+        ...config,
       });
       onMatchStartRef.current?.(config);
     },
-    [broadcastPlayersSync, sendToAllChannels, updatePlayers],
+    [broadcastPlayersSync, sendToAllChannels, songIds, updatePlayers],
   );
 
   const sendScoreUpdate = useCallback(
@@ -696,15 +774,16 @@ export function usePvpWebRtc({
 
       if (roomRef.current.isHost) {
         broadcastPlayersSync();
-      } else {
-        sendToAllChannels({
+      } else if (roomRef.current.hostPeerId) {
+        void sendToPeer(roomRef.current.hostPeerId, {
           type: 'score_update',
           peerId,
+          round: roundRef.current,
           ...payload,
-        });
+        }).catch(() => undefined);
       }
     },
-    [broadcastPlayersSync, sendToAllChannels, updatePlayers],
+    [broadcastPlayersSync, sendToPeer, updatePlayers],
   );
 
   const kickPlayer = useCallback(async (targetPeerId: string) => {
@@ -728,6 +807,7 @@ export function usePvpWebRtc({
     players,
     error,
     isConnecting,
+    roomConfig,
     clearError: () => setError(null),
     createRoom,
     joinRoom,
@@ -735,6 +815,7 @@ export function usePvpWebRtc({
     kickPlayer,
     listRooms: listRtcRooms,
     broadcastConfig,
+    pickSong,
     startMatch,
     sendScoreUpdate,
   };

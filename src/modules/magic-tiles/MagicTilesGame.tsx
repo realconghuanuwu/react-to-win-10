@@ -148,21 +148,14 @@ export function MagicTilesGame({
     [stopPreview],
   );
 
-  // React to incoming PvP config updates from Host
-  useEffect(() => {
-    const incoming = pvpAdapter?.incomingConfig;
-    if (!incoming) return;
-    const found = songs.find((s) => s.id === incoming.config.songId);
-    if (found) setSelectedSong(found);
-    setPlayMode(incoming.config.playMode);
-  }, [pvpAdapter?.incomingConfig, songs]);
-
   // React to incoming PvP match start
+  const lastMatchStart = useRef<number | null>(null);
   useEffect(() => {
     const incoming = pvpAdapter?.incomingMatchStart;
-    if (!incoming) return;
-    const found = songs.find((s) => s.id === incoming.config.songId) ?? songs[0];
-    void prepareAndEnterStage(found, incoming.config.playMode, true);
+    if (!incoming || incoming.nonce === lastMatchStart.current) return;
+    lastMatchStart.current = incoming.nonce;
+    const found = songs.find((s) => s.id === incoming.config.songId);
+    if (found) void prepareAndEnterStage(found, incoming.config.playMode, true);
   }, [pvpAdapter?.incomingMatchStart, prepareAndEnterStage, songs]);
 
   const handleSelectSong = useCallback(
@@ -171,21 +164,8 @@ export function MagicTilesGame({
       if (previewingSongId !== song.id) {
         startPreview(song);
       }
-      if (pvpAdapter?.roomCode && pvpAdapter.isHost) {
-        pvpAdapter.broadcastConfig({ songId: song.id, playMode });
-      }
     },
-    [playMode, previewingSongId, pvpAdapter, startPreview],
-  );
-
-  const handleChangePlayMode = useCallback(
-    (mode: PlayMode) => {
-      setPlayMode(mode);
-      if (pvpAdapter?.roomCode && pvpAdapter.isHost) {
-        pvpAdapter.broadcastConfig({ songId: selectedSong.id, playMode: mode });
-      }
-    },
-    [pvpAdapter, selectedSong.id],
+    [previewingSongId, startPreview],
   );
 
   const handleFinishRun = useCallback(
@@ -294,7 +274,7 @@ export function MagicTilesGame({
                     debugAutoPlay={canUseDebugMode ? debugAutoPlay : false}
                     onToggleDebugAutoPlay={canUseDebugMode ? handleToggleDebugAutoPlay : undefined}
                     onSelectSong={handleSelectSong}
-                    onChangePlayMode={handleChangePlayMode}
+                    onChangePlayMode={setPlayMode}
                     onPlaySong={(song) => void prepareAndEnterStage(song, playMode, false)}
                     onOpenPvp={() => {
                       stopPreview();
@@ -392,8 +372,7 @@ export function MagicTilesGame({
             <PvpOverlay
               open={isPvpOpen}
               pvpAdapter={pvpAdapter}
-              selectedSong={selectedSong}
-              playMode={playMode}
+              songs={songs}
               isLoadingSamples={loadingSongId !== null}
               onClose={() => setIsPvpOpen(false)}
             />

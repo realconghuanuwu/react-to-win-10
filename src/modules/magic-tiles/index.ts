@@ -33,6 +33,8 @@ export type {
   PvpMatchConfig,
   PvpPlayerState,
   PvpPlayerStatus,
+  PvpRoomConfig,
+  PvpRoomMode,
   SaveMatchResultInput,
   SongBadge,
   SongCategory,
