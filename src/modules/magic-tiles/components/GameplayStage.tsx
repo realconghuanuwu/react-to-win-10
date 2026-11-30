@@ -684,51 +684,43 @@ export function GameplayStage({
           </div>
         </div>
 
-        {/* Centered Large Score matching Images 1 & 2 */}
-        <div
-          className="text-[36px] font-black leading-none text-white tracking-tight mt-0.5"
-          style={{ textShadow: '0 3px 10px rgba(0, 0, 0, 0.35)' }}
-        >
-          {score}
-        </div>
+        <div className="mt-1.5 flex min-w-28 flex-col items-center px-3.5 py-1.5 text-center tabular-nums">
+          <div className="text-[30px] leading-none font-extrabold text-[#e9e2f5] sm:text-[34px]">
+            {score}
+          </div>
 
-        {/* Outlined Gradient Judgment Text matching "GREAT" in Image 1 */}
-        <AnimatePresence mode="popLayout">
-          {latestFeedback ? (
-            <m.div
-              key={latestFeedback.id}
-              initial={{ opacity: 0, scale: 0.68, y: 10 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.9, y: -6 }}
-              transition={{ type: 'spring', stiffness: 480, damping: 24 }}
-              className="mt-1 flex flex-col items-center pointer-events-none"
-            >
-              <div
-                className={`text-[28px] leading-none ${
-                  latestFeedback.text === 'MISS' ? 'mt-judgment-miss' : 'mt-judgment-text'
-                }`}
-              >
-                {latestFeedback.text}
-              </div>
-              {latestFeedback.subText && (
-                <div className="text-[10px] font-black tracking-widest text-white drop-shadow-[0_1px_3px_rgba(0,0,0,0.8)] mt-0.5">
-                  {latestFeedback.subText}
-                </div>
-              )}
-            </m.div>
-          ) : (
-            combo >= 3 && (
+          <AnimatePresence mode="popLayout">
+            {latestFeedback ? (
               <m.div
-                key={`combo-${combo}`}
-                initial={{ scale: 0.85 }}
-                animate={{ scale: 1 }}
-                className="mt-1 text-[16px] leading-none mt-judgment-text pointer-events-none"
+                key={latestFeedback.id}
+                initial={{ opacity: 0, y: 3 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: 0.12 }}
+                className="mt-1"
               >
-                x{combo}
+                <div
+                  className={`text-[21px] leading-none font-bold tracking-wide sm:text-[24px] ${
+                    latestFeedback.text === 'MISS' ? 'text-[#f2acb9]' : 'mt-judgment-gradient'
+                  }`}
+                >
+                  {latestFeedback.text}
+                </div>
+                {latestFeedback.subText && (
+                  <div className="mt-0.5 text-xs leading-tight font-semibold text-[#d5cbe4]">
+                    {latestFeedback.subText}
+                  </div>
+                )}
               </m.div>
-            )
-          )}
-        </AnimatePresence>
+            ) : (
+              combo >= 3 && (
+                <div key="combo" className="mt-1 text-sm leading-tight font-semibold text-[#d5cbe4]">
+                  x{combo}
+                </div>
+              )
+            )}
+          </AnimatePresence>
+        </div>
 
         {/* PvP Live Opponent Strip */}
         {isPvpMatch && pvpAdapter && (
