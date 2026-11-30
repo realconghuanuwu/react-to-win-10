@@ -31,6 +31,8 @@ import oneLastTimeData from '../data/oneLastTimeBeatmap.json';
 import oneLastTimeCover from '../assets/one-last-time-cover.jpg';
 import kawaikuteGomenData from '../data/kawaikuteGomenBeatmap.json';
 import kawaikuteGomenCover from '../assets/kawaikute-gomen-cover.webp';
+import sixTrillionYearsData from '../data/sixTrillionYearsAndOvernightStoryBeatmap.json';
+import sixTrillionYearsCover from '../assets/six-trillion-years-and-overnight-story-cover.jpg';
 
 export const DEFAULT_MAGIC_TILES_SONGS: MagicTilesSong[] = [
   {
@@ -279,6 +281,21 @@ export const DEFAULT_MAGIC_TILES_SONGS: MagicTilesSong[] = [
       gradientTo: '#4a1641',
       accent: '#fce7f3',
       motif: 'neon-idol',
+    },
+  },
+  {
+    ...(sixTrillionYearsData as MidiBeatmap),
+    category: 'J-Pop',
+    difficulty: 'Super Hard',
+    badge: 'NEW',
+    isFeatured: false,
+    coverImage: sixTrillionYearsCover,
+    coverTheme: {
+      gradientFrom: '#e8a0b7',
+      gradientVia: '#712e53',
+      gradientTo: '#251721',
+      accent: '#ffe0ec',
+      motif: 'starry-bridge',
     },
   },
 ];

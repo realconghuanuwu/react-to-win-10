@@ -142,8 +142,11 @@ export function LobbyView({
         />
 
         {/* Center Song Info + Star/Crown Progress */}
-        <div className="flex-1 min-w-0 px-2.5 py-2 flex flex-col justify-center">
-          <div className="flex items-center gap-1.5 min-w-0 pr-1">
+        <div className="flex-1 min-w-0 px-2.5 py-1 flex flex-col justify-center">
+          <span className="line-clamp-2 break-words text-[13.5px] font-extrabold leading-tight text-white">
+            {song.title}
+          </span>
+          <div className="mt-0.5 flex min-w-0 items-center gap-1.5">
             {song.difficulty && (
               <span
                 className={`px-1.5 py-[1px] rounded text-[9px] font-extrabold uppercase tracking-wide shrink-0 border ${
@@ -159,11 +162,8 @@ export function LobbyView({
                 {song.difficulty}
               </span>
             )}
-            <span className="text-[13.5px] font-extrabold text-white leading-tight truncate">
-              {song.title}
-            </span>
+            <span className="min-w-0 truncate text-[11px] text-purple-200/85">{song.artist}</span>
           </div>
-          <div className="text-[11px] text-purple-200/85 truncate mt-0.5">{song.artist}</div>
 
           <div className="flex items-center justify-between gap-2 mt-1.5">
             {/* 3 Crowns if any crown earned, else 3 Stars */}
