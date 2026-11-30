@@ -102,12 +102,12 @@ Map MIDI pitches to lanes `0..3` smoothly so the chart feels natural to play:
 
 ### Option A: Add to Built-in Default Catalog (`songs/defaultSongs.ts`)
 1. Place the beatmap JSON at `src/modules/magic-tiles/data/<songSlug>Beatmap.json`.
-2. *(Optional)* Place a square/landscape cover image at `src/modules/magic-tiles/assets/<songSlug>-cover.jpg`.
+2. *(Optional)* Place a square/landscape cover image at `src/modules/magic-tiles/assets/<songSlug>-cover.webp`.
 3. Import both in `src/modules/magic-tiles/songs/defaultSongs.ts` and add an entry to `DEFAULT_MAGIC_TILES_SONGS`:
 
 ```ts
 import newSongData from '../data/<songSlug>Beatmap.json';
-import newSongCover from '../assets/<songSlug>-cover.jpg';
+import newSongCover from '../assets/<songSlug>-cover.webp';
 
 // Inside DEFAULT_MAGIC_TILES_SONGS:
 {

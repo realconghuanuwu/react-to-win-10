@@ -1,38 +1,40 @@
 import type { MagicTilesSong, MidiBeatmap } from '../types';
 import noiNayCoAnhData from '../data/noiNayCoAnhBeatmap.json';
-import noiNayCoAnhCover from '../assets/noi-nay-co-anh-cover.jpg';
+import noiNayCoAnhCover from '../assets/noi-nay-co-anh-cover.webp';
 import senbonzakuraData from '../data/senbonzakuraBeatmap.json';
-import senbonzakuraCover from '../assets/senbonzakura-cover.png';
+import senbonzakuraCover from '../assets/senbonzakura-cover.webp';
 import lanCuoiData from '../data/lanCuoiBeatmap.json';
-import lanCuoiCover from '../assets/lan-cuoi-cover.jpg';
+import lanCuoiCover from '../assets/lan-cuoi-cover.webp';
 import chacAiDoSeVeData from '../data/chacAiDoSeVeBeatmap.json';
-import chacAiDoSeVeCover from '../assets/chac-ai-do-se-ve-cover.jpg';
+import chacAiDoSeVeCover from '../assets/chac-ai-do-se-ve-cover.webp';
 import badAppleData from '../data/badAppleBeatmap.json';
-import badAppleCover from '../assets/bad-apple-cover.jpg';
+import badAppleCover from '../assets/bad-apple-cover.webp';
 import furEliseData from '../data/furEliseBeatmap.json';
-import furEliseCover from '../assets/fur-elise-cover.jpg';
+import furEliseCover from '../assets/fur-elise-cover.webp';
 import nightlowData from '../data/nightlowBeatmap.json';
-import nightlowCover from '../assets/nightlow-cover.jpg';
+import nightlowCover from '../assets/nightlow-cover.webp';
 import janeDoeData from '../data/janeDoeBeatmap.json';
-import janeDoeCover from '../assets/jane-doe-cover.jpg';
+import janeDoeCover from '../assets/jane-doe-cover.webp';
 import goiDauData from '../data/goiDauBeatmap.json';
-import goiDauCover from '../assets/goi-dau-cover.jpg';
+import goiDauCover from '../assets/goi-dau-cover.webp';
 import billieJeanData from '../data/billieJeanBeatmap.json';
-import billieJeanCover from '../assets/billie-jean-cover.png';
+import billieJeanCover from '../assets/billie-jean-cover.webp';
 import beingLowAsDirtData from '../data/beingLowAsDirtBeatmap.json';
-import beingLowAsDirtCover from '../assets/being-low-as-dirt-cover.jpg';
+import beingLowAsDirtCover from '../assets/being-low-as-dirt-cover.webp';
 import gettingOnTheBusData from '../data/gettingOnTheBusBeatmap.json';
-import gettingOnTheBusCover from '../assets/getting-on-the-bus-cover.jpg';
+import gettingOnTheBusCover from '../assets/getting-on-the-bus-cover.webp';
 import shinySmilyStoryData from '../data/shinySmilyStoryBeatmap.json';
-import shinySmilyStoryCover from '../assets/shiny-smily-story-cover.jpg';
+import shinySmilyStoryCover from '../assets/shiny-smily-story-cover.webp';
 import irisOutData from '../data/irisOutBeatmap.json';
 import irisOutCover from '../assets/iris-out-cover.webp';
 import oneLastTimeData from '../data/oneLastTimeBeatmap.json';
-import oneLastTimeCover from '../assets/one-last-time-cover.jpg';
+import oneLastTimeCover from '../assets/one-last-time-cover.webp';
 import kawaikuteGomenData from '../data/kawaikuteGomenBeatmap.json';
 import kawaikuteGomenCover from '../assets/kawaikute-gomen-cover.webp';
 import sixTrillionYearsData from '../data/sixTrillionYearsAndOvernightStoryBeatmap.json';
-import sixTrillionYearsCover from '../assets/six-trillion-years-and-overnight-story-cover.jpg';
+import sixTrillionYearsCover from '../assets/six-trillion-years-and-overnight-story-cover.webp';
+import agitatoData from '../data/agitatoBeatmap.json';
+import agitatoCover from '../assets/agitato-cover.webp';
 
 export const DEFAULT_MAGIC_TILES_SONGS: MagicTilesSong[] = [
   {
@@ -296,6 +298,21 @@ export const DEFAULT_MAGIC_TILES_SONGS: MagicTilesSong[] = [
       gradientTo: '#251721',
       accent: '#ffe0ec',
       motif: 'starry-bridge',
+    },
+  },
+  {
+    ...(agitatoData as MidiBeatmap),
+    category: 'J-Pop',
+    difficulty: 'Medium',
+    badge: 'NEW',
+    isFeatured: false,
+    coverImage: agitatoCover,
+    coverTheme: {
+      gradientFrom: '#f7a1c5',
+      gradientVia: '#9b2173',
+      gradientTo: '#281825',
+      accent: '#ffe2ef',
+      motif: 'neon-idol',
     },
   },
 ];
