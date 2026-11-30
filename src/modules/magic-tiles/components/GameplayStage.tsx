@@ -46,7 +46,7 @@ interface GameplayStageProps {
 }
 
 const LANE_KEYS = ['D', 'F', 'J', 'K'] as const;
-const SCROLL_SPEED = 670;
+const BASE_SCROLL_SPEED = 670;
 const FIXED_TAP_HEIGHT = 104;
 const MIN_HOLD_HEIGHT = 104;
 const MIN_TILE_GAP_PX = 5;
@@ -95,6 +95,18 @@ export function GameplayStage({
   onFinishRunRef.current = onFinishRun;
 
   const activeNoteCount = useMemo(() => getActiveTileCount(song, playMode), [playMode, song]);
+  const tapScrollSpeed = useMemo(() => {
+    let speed = BASE_SCROLL_SPEED;
+    for (let i = 1; i < song.tiles.length; i += 1) {
+      const previous = song.tiles[i - 1];
+      const current = song.tiles[i];
+      const interval = current.time - previous.time;
+      if (!previous.isHold && !current.isHold && interval > 0) {
+        speed = Math.max(speed, Math.ceil((FIXED_TAP_HEIGHT + MIN_TILE_GAP_PX) / interval));
+      }
+    }
+    return speed;
+  }, [song.tiles]);
   const thresholds = useMemo(() => getMilestoneThresholds(activeNoteCount), [activeNoteCount]);
   const milestoneState = useMemo(
     () => evaluateMilestones(score, thresholds),
@@ -136,7 +148,6 @@ export function GameplayStage({
   // Reset engine state whenever entering 'ready' or starting a fresh 'playing' session
   const prepareRunState = useCallback(() => {
     const maxTime = playMode === 'short' ? song.shortDurationSec : song.durationSec;
-    const tapTileHeight = song.tapTileHeight ?? FIXED_TAP_HEIGHT;
     const rawTiles = song.tiles.filter((t) => t.time <= maxTime - 0.8);
     const firstTileTime = rawTiles[0]?.time ?? 0;
     const timeShift = LEAD_IN_SEC - firstTileTime;
@@ -144,14 +155,14 @@ export function GameplayStage({
     const tiles: ActiveTile[] = rawTiles.map((n, idx) => {
       const nextRaw = rawTiles[idx + 1];
       const availableHeight = nextRaw
-        ? Math.floor((nextRaw.time - n.time) * SCROLL_SPEED - MIN_TILE_GAP_PX)
+        ? Math.floor((nextRaw.time - n.time) * BASE_SCROLL_SPEED - MIN_TILE_GAP_PX)
         : Infinity;
       const computedHeight = n.isHold
         ? Math.max(
             MIN_HOLD_HEIGHT,
-            Math.min(Math.round(n.duration * SCROLL_SPEED), availableHeight),
+            Math.min(Math.round(n.duration * BASE_SCROLL_SPEED), availableHeight),
           )
-        : tapTileHeight;
+        : FIXED_TAP_HEIGHT;
 
       return {
         ...n,
@@ -536,13 +547,14 @@ export function GameplayStage({
         }
 
         const height = tile.computedHeight;
-        const y = curHitLineY + HIT_CENTER_OFFSET + (tNow - tile.time) * SCROLL_SPEED;
+        const scrollSpeed = tile.isHold ? BASE_SCROLL_SPEED : tapScrollSpeed;
+        const y = curHitLineY + HIT_CENTER_OFFSET + (tNow - tile.time) * scrollSpeed;
         const top = y - height;
 
         if (tile.holding && st.heldLane === tile.lane) {
           tile.holdTicks += 1;
           // The liquid rises at the same speed the tile falls, keeping its crest at the hit target.
-          const fillHeight = HOLD_START_RING_OFFSET + Math.max(0, tNow - tile.time) * SCROLL_SPEED;
+          const fillHeight = HOLD_START_RING_OFFSET + Math.max(0, tNow - tile.time) * BASE_SCROLL_SPEED;
           tile.holdProgress = Math.max(tile.holdProgress, Math.min(fillHeight, height - HOLD_CREST_RADIUS) / height);
 
           if (tile.holdTicks % 5 === 0) {
@@ -604,7 +616,7 @@ export function GameplayStage({
 
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
-  }, [endRun, isPvpMatch, phase, registerMiss, spawnFeedback, spawnRipple, synth]);
+  }, [endRun, isPvpMatch, phase, registerMiss, spawnFeedback, spawnRipple, synth, tapScrollSpeed]);
 
   const activeDuration = playMode === 'short' ? song.shortDurationSec : song.durationSec;
 

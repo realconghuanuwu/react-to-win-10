@@ -5,7 +5,6 @@
   "bpm": 240,
   "durationSec": 191.38,
   "shortDurationSec": 66.04,
-  "tapTileHeight": 74,
   "tiles": [
     {"time": 0.12, "lane": 0, "isHold": false, "duration": 0.474, "midis": [71], "vel": 0.8},
     {"time": 0.62, "lane": 0, "isHold": false, "duration": 0.237, "midis": [71], "vel": 0.8},

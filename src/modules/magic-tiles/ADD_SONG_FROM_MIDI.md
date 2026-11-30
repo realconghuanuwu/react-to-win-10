@@ -38,7 +38,6 @@ Save the converted beatmap as a JSON file under `data/<songSlug>Beatmap.json` ma
 | `bpm` | Rounded integer tempo of the main section. |
 | `durationSec` | Full chart end time in seconds (last note end + ~1.0s tail). |
 | `shortDurationSec` | End time for `Short` mode (typically `60.0`–`75.0` at a natural phrase boundary, or `durationSec` if shorter). |
-| `tapTileHeight` | Optional fixed tap height in pixels for dense charts. Defaults to `104`. |
 | `tiles` | Chronologically sorted playable notes from the lead melody only (`MidiTileNote`). |
 | `backingNotes` | Chronologically sorted automatically played notes. Includes all accompaniment, harmony pitches, and any lead notes too close for a separate tile. Can be `[]` when every source note is playable. |
 
@@ -47,18 +46,17 @@ Save the converted beatmap as a JSON file under `data/<songSlug>Beatmap.json` ma
 ## 2. Engine Timing & Rendering Rules (Must Follow)
 
 The gameplay engine (`components/GameplayStage.tsx`) uses fixed visual geometry:
-- `SCROLL_SPEED = 670` px/sec
-- `FIXED_TAP_HEIGHT = 104` px (default uniform height, configurable per beatmap with `tapTileHeight`)
+- `BASE_SCROLL_SPEED = 670` px/sec
+- `FIXED_TAP_HEIGHT = 104` px
 - `MIN_HOLD_HEIGHT = 104` px
 - `MIN_TILE_GAP_PX = 5` px
 - `LEAD_IN_SEC = 1.45` sec (first tile is automatically shifted to arrive at `1.45s` after pressing `START`)
 
-Because single tap notes have a fixed height of `104px` plus a `5px` minimum gap:
-$$\text{minIntervalSec} = \frac{104 + 5}{670} \approx 0.163\text{ s}$$
+Tap notes keep their `104px` height and a `5px` visual gap. The game calculates one tap speed for both Short and Full using the shortest interval between consecutive taps. The base speed of `670px/s` fits gaps of about `0.163s` or longer. Holds retain the base speed and their duration-based height.
 
 **Every consecutive pair in `tiles[]` MUST satisfy:**
 1. **Strictly sorted**: `tiles[i].time < tiles[i + 1].time`
-2. **Minimum inter-note gap**: at least `(tapTileHeight + 5) / 670` seconds. Use `104` for the default height and round the result up when storing times to the millisecond.
+2. **Minimum inter-note gap**: keep enough time between distinct taps for a player to hit them. Use `(104 + 5) / 670` seconds to chart at the base speed. Shorter gaps increase the tap speed for the entire song.
 3. **Valid lanes**: `lane` is an integer in `{0, 1, 2, 3}` (mapped to `D`, `F`, `J`, `K`).
 4. **Valid piano MIDI range**: each value in `midis` is an integer in `21..108` (`A0..C8`, matching `<samplesBaseUrl>/<NoteName>.mp3`). Note that the engine plays `midis[midis.length - 1]` as the lead melody pitch on tap.
 5. **Valid velocity**: `vel` in `0.55..1.0` (clamped by `MidiPianoSynth`).
@@ -76,7 +74,7 @@ Run a Python script (using `mido` or `pretty_midi`) to convert `<input>.mid` int
 
 ### Step 2: Keep the melody playable and retain the full arrangement
 - For simultaneous notes and rolled chords, identify the pitch that carries the melody and put only that pitch in `midis: [leadMidi]`. Keep the other pitches in `backingNotes[]` with their original timing. Merge attacks within `0.03s` only when they belong to the same chord, since close attacks can also be distinct melodic notes.
-- Try to keep every distinct lead attack as a tile. Calculate the minimum spacing for the chosen tap height and check which lead notes can fit between existing tiles. For dense phrases, use a suitable `tapTileHeight` or small timing adjustments that preserve the rhythm. Check the resulting gaps after rounding.
+- Try to keep every distinct lead attack as a tile. For dense phrases, review the shortest rounded gap and the resulting tap speed before deciding which attacks are playable. Preserve the rhythm and move ornaments that are too fast to play to `backingNotes[]`.
 - Place any remaining lead notes that are too close for separate tiles in `backingNotes[]` at their original timing. Each source note should sound once, through its tile or automatic playback. Normalize velocity to `0.55..0.95`.
 
 ### Step 3: Classify Tap vs Hold (`isHold`)
@@ -145,7 +143,7 @@ If reusing the module in another app without modifying `defaultSongs.ts`, pass `
 Before marking the new song ready, run a quick validation check on the generated JSON and project build:
 
 1. **JSON Invariants**:
-   - `tiles.length > 0` and timestamps are strictly ascending with the gap required by the chart's tap height.
+   - `tiles.length > 0`, timestamps are strictly ascending, and the shortest tap gap yields a playable scrolling speed.
    - Every `lane` ∈ `{0, 1, 2, 3}`.
    - Every MIDI value ∈ `[21, 108]`.
    - Every hold lasts at least `0.52s` and ends at least `0.12s` before the next tile, if there is one.

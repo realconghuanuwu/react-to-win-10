@@ -42,8 +42,6 @@ export interface MidiBeatmap {
   bpm: number;
   durationSec: number;
   shortDurationSec: number;
-  /** Fixed tap tile height in pixels for dense charts. Defaults to 104. */
-  tapTileHeight?: number;
   tiles: MidiTileNote[];
   backingNotes: BackingNote[];
 }
