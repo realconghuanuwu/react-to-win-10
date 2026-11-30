@@ -150,7 +150,7 @@ export function GameplayStage({
     const maxTime = playMode === 'short' ? song.shortDurationSec : song.durationSec;
     const rawTiles = song.tiles.filter((t) => t.time <= maxTime - 0.8);
     const firstTileTime = rawTiles[0]?.time ?? 0;
-    const timeShift = LEAD_IN_SEC - firstTileTime;
+    const timeShift = song.preserveIntro ? LEAD_IN_SEC : LEAD_IN_SEC - firstTileTime;
 
     const tiles: ActiveTile[] = rawTiles.map((n, idx) => {
       const nextRaw = rawTiles[idx + 1];

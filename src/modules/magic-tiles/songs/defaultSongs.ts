@@ -35,6 +35,10 @@ import sixTrillionYearsData from '../data/sixTrillionYearsAndOvernightStoryBeatm
 import sixTrillionYearsCover from '../assets/six-trillion-years-and-overnight-story-cover.webp';
 import agitatoData from '../data/agitatoBeatmap.json';
 import agitatoCover from '../assets/agitato-cover.webp';
+import ganyuRadiantDreamsData from '../data/ganyuRadiantDreamsBeatmap.json';
+import ganyuRadiantDreamsCover from '../assets/ganyu-radiant-dreams-cover.webp';
+import oldDollData from '../data/oldDollBeatmap.json';
+import oldDollCover from '../assets/old-doll-cover.webp';
 
 export const DEFAULT_MAGIC_TILES_SONGS: MagicTilesSong[] = [
   {
@@ -313,6 +317,36 @@ export const DEFAULT_MAGIC_TILES_SONGS: MagicTilesSong[] = [
       gradientTo: '#281825',
       accent: '#ffe2ef',
       motif: 'neon-idol',
+    },
+  },
+  {
+    ...(ganyuRadiantDreamsData as MidiBeatmap),
+    category: 'OST',
+    difficulty: 'Medium',
+    badge: 'NEW',
+    isFeatured: false,
+    coverImage: ganyuRadiantDreamsCover,
+    coverTheme: {
+      gradientFrom: '#60a5fa',
+      gradientVia: '#4338ca',
+      gradientTo: '#151b3d',
+      accent: '#c7ebff',
+      motif: 'starry-bridge',
+    },
+  },
+  {
+    ...(oldDollData as MidiBeatmap),
+    category: 'OST',
+    difficulty: 'Easy',
+    badge: 'NEW',
+    isFeatured: false,
+    coverImage: oldDollCover,
+    coverTheme: {
+      gradientFrom: '#e9c9b5',
+      gradientVia: '#842743',
+      gradientTo: '#311927',
+      accent: '#ffe0e1',
+      motif: 'grand-piano',
     },
   },
 ];

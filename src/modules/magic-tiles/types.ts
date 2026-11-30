@@ -42,6 +42,8 @@ export interface MidiBeatmap {
   bpm: number;
   durationSec: number;
   shortDurationSec: number;
+  /** Keep the original timing of accompaniment before the first playable note. */
+  preserveIntro?: boolean;
   tiles: MidiTileNote[];
   backingNotes: BackingNote[];
 }

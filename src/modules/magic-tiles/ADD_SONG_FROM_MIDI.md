@@ -38,6 +38,7 @@ Save the converted beatmap as a JSON file under `data/<songSlug>Beatmap.json` ma
 | `bpm` | Rounded integer tempo of the main section. |
 | `durationSec` | Full chart end time in seconds (last note end + ~1.0s tail). |
 | `shortDurationSec` | End time for `Short` mode (typically `60.0`–`75.0` at a natural phrase boundary, or `durationSec` if shorter). |
+| `preserveIntro` | Optional. Set to `true` to keep all accompaniment before the first playable tile. |
 | `tiles` | Chronologically sorted playable notes from the lead melody only (`MidiTileNote`). |
 | `backingNotes` | Chronologically sorted automatically played notes. Includes all accompaniment, harmony pitches, and any lead notes too close for a separate tile. Can be `[]` when every source note is playable. |
 
@@ -94,7 +95,7 @@ Map MIDI pitches to lanes `0..3` smoothly so the chart feels natural to play:
 ### Step 5: Compute Durations & Short Cut
 - Set `durationSec` after the latest note end across both arrays, with a short tail. Make sure the last tile starts at least `0.8s` before the end and the last automatic note starts at least `0.5s` before the end.
 - Pick `shortDurationSec` at a natural phrase boundary, typically near `60s–75s`, or use `durationSec` for a shorter chart. Check which notes survive the same `0.8s` tile and `0.5s` automatic-note cutoff in Short mode.
-- The engine shifts the first tile to `LEAD_IN_SEC` and filters out automatic notes that would land before time zero. Check the opening accompaniment in gameplay, especially if it starts more than `1.45s` before the first melody tile. Keeping the full introduction in that case requires engine pre-roll support.
+- The engine normally shifts the first tile to `LEAD_IN_SEC` and discards automatic notes that would land before time zero. For an accompaniment-only intro that starts earlier, set `preserveIntro: true` to play the original timeline after the lead-in.
 
 ---
 
