@@ -11,6 +11,10 @@ import badAppleData from '../data/badAppleBeatmap.json';
 import badAppleCover from '../assets/bad-apple-cover.jpg';
 import furEliseData from '../data/furEliseBeatmap.json';
 import furEliseCover from '../assets/fur-elise-cover.jpg';
+import nightlowData from '../data/nightlowBeatmap.json';
+import nightlowCover from '../assets/nightlow-cover.jpg';
+import janeDoeData from '../data/janeDoeBeatmap.json';
+import janeDoeCover from '../assets/jane-doe-cover.jpg';
 
 export const DEFAULT_MAGIC_TILES_SONGS: MagicTilesSong[] = [
   {
@@ -107,6 +111,38 @@ export const DEFAULT_MAGIC_TILES_SONGS: MagicTilesSong[] = [
       gradientTo: '#1e1b4b',
       accent: '#fde68a',
       motif: 'grand-piano',
+    },
+  },
+  {
+    ...(nightlowData as MidiBeatmap),
+    artist: 'miHoYo',
+    category: 'OST',
+    difficulty: 'Medium',
+    badge: 'NEW',
+    isFeatured: false,
+    coverImage: nightlowCover,
+    coverTheme: {
+      gradientFrom: '#ef4444',
+      gradientVia: '#7c3aed',
+      gradientTo: '#0f172a',
+      accent: '#fca5a5',
+      motif: 'neon-idol',
+    },
+  },
+  {
+    ...(janeDoeData as MidiBeatmap),
+    artist: 'Kenshi Yonezu, Hikaru Utada',
+    category: 'J-Pop',
+    difficulty: 'Medium',
+    badge: 'NEW',
+    isFeatured: false,
+    coverImage: janeDoeCover,
+    coverTheme: {
+      gradientFrom: '#64748b',
+      gradientVia: '#334155',
+      gradientTo: '#0f172a',
+      accent: '#e2e8f0',
+      motif: 'cyber-stage',
     },
   },
 ];

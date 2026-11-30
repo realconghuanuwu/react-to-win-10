@@ -8,7 +8,7 @@ export type SongCategory = 'All' | 'Pop' | 'J-Pop' | 'V-Pop' | 'OST';
 
 export type SongBadge = 'HOT' | 'NEW' | 'CLASSIC';
 
-export type SongDifficulty = 'Easy' | 'Medium' | 'Hard';
+export type SongDifficulty = 'Easy' | 'Medium' | 'Hard' | 'Super Hard';
 
 export type CoverMotif =
   | 'aurora-girl'

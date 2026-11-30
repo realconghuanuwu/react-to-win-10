@@ -134,11 +134,13 @@ export function LobbyView({
             {song.difficulty && (
               <span
                 className={`px-1.5 py-[1px] rounded text-[9px] font-extrabold uppercase tracking-wide shrink-0 border ${
-                  song.difficulty === 'Easy'
-                    ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400/40'
-                    : song.difficulty === 'Medium'
-                      ? 'bg-amber-500/20 text-amber-300 border-amber-400/40'
-                      : 'bg-rose-500/20 text-rose-300 border-rose-400/40'
+                    song.difficulty === 'Easy'
+                      ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400/40'
+                      : song.difficulty === 'Medium'
+                        ? 'bg-amber-500/20 text-amber-300 border-amber-400/40'
+                        : song.difficulty === 'Hard'
+                          ? 'bg-rose-500/20 text-rose-300 border-rose-400/40'
+                          : 'bg-fuchsia-600/35 text-pink-200 border-pink-400/70 shadow-[0_0_8px_rgba(236,72,153,0.55)]'
                 }`}
               >
                 {song.difficulty}

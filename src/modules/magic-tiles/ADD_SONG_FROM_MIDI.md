@@ -114,7 +114,7 @@ import newSongCover from '../assets/<songSlug>-cover.jpg';
   ...(newSongData as MidiBeatmap),
   artist: 'Display Artist',
   category: 'Pop', // 'Pop' | 'J-Pop' | 'V-Pop' | 'OST'
-  difficulty: 'Easy', // 'Easy' | 'Medium' | 'Hard' (optional)
+  difficulty: 'Easy', // 'Easy' | 'Medium' | 'Hard' | 'Super Hard' (optional)
   badge: 'NEW', // 'HOT' | 'NEW' | 'CLASSIC' (optional)
   isFeatured: false,
   coverImage: newSongCover, // optional; falls back to coverTheme SVG
