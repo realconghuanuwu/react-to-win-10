@@ -15,6 +15,8 @@ import nightlowData from '../data/nightlowBeatmap.json';
 import nightlowCover from '../assets/nightlow-cover.jpg';
 import janeDoeData from '../data/janeDoeBeatmap.json';
 import janeDoeCover from '../assets/jane-doe-cover.jpg';
+import goiDauData from '../data/goiDauBeatmap.json';
+import goiDauCover from '../assets/goi-dau-cover.jpg';
 import billieJeanData from '../data/billieJeanBeatmap.json';
 import billieJeanCover from '../assets/billie-jean-cover.png';
 import beingLowAsDirtData from '../data/beingLowAsDirtBeatmap.json';
@@ -43,7 +45,7 @@ export const DEFAULT_MAGIC_TILES_SONGS: MagicTilesSong[] = [
   },
   {
     ...(senbonzakuraData as MidiBeatmap),
-    artist: 'Kurousa-P (feat. Hatsune Miku)',
+    artist: 'Hatsune Miku',
     category: 'J-Pop',
     difficulty: 'Medium',
     badge: 'NEW',
@@ -107,7 +109,7 @@ export const DEFAULT_MAGIC_TILES_SONGS: MagicTilesSong[] = [
   },
   {
     ...(furEliseData as MidiBeatmap),
-    artist: 'Ludwig van Beethoven',
+    artist: 'Beethoven',
     category: 'OST',
     difficulty: 'Easy',
     badge: 'CLASSIC',
@@ -123,7 +125,7 @@ export const DEFAULT_MAGIC_TILES_SONGS: MagicTilesSong[] = [
   },
   {
     ...(nightlowData as MidiBeatmap),
-    artist: 'miHoYo',
+    artist: 'HoYoMix',
     category: 'OST',
     difficulty: 'Medium',
     badge: 'NEW',
@@ -151,6 +153,21 @@ export const DEFAULT_MAGIC_TILES_SONGS: MagicTilesSong[] = [
       gradientTo: '#0f172a',
       accent: '#e2e8f0',
       motif: 'cyber-stage',
+    },
+  },
+  {
+    ...(goiDauData as MidiBeatmap),
+    category: 'V-Pop',
+    difficulty: 'Easy',
+    badge: 'NEW',
+    isFeatured: false,
+    coverImage: goiDauCover,
+    coverTheme: {
+      gradientFrom: '#64748b',
+      gradientVia: '#334155',
+      gradientTo: '#0f172a',
+      accent: '#e2e8f0',
+      motif: 'grand-piano',
     },
   },
   {

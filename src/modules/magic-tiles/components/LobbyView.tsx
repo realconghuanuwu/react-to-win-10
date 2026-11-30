@@ -213,11 +213,6 @@ export function LobbyView({
           >
             {isLoading ? '...' : 'PLAY'}
           </button>
-          {isSelected && (
-            <span aria-hidden="true" className="absolute inset-x-0 top-full mt-0.5 pr-2.5 text-center text-[10px] font-bold text-cyan-200">
-              Selected
-            </span>
-          )}
         </div>
       </div>
     );

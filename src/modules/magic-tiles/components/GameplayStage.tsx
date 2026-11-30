@@ -51,6 +51,8 @@ const FIXED_TAP_HEIGHT = 104;
 const MIN_HOLD_HEIGHT = 104;
 const MIN_TILE_GAP_PX = 5;
 const HIT_CENTER_OFFSET = 36;
+const HOLD_START_RING_OFFSET = 26;
+const HOLD_CREST_RADIUS = 14;
 const MAX_MISSES = 3;
 const LEAD_IN_SEC = 1.45;
 const START_INPUT_GRACE_SEC = 0.45;
@@ -141,13 +143,13 @@ export function GameplayStage({
 
     const tiles: ActiveTile[] = rawTiles.map((n, idx) => {
       const nextRaw = rawTiles[idx + 1];
-      const gapPx = nextRaw
-        ? (nextRaw.time - n.time) * SCROLL_SPEED
-        : FIXED_TAP_HEIGHT + MIN_TILE_GAP_PX;
+      const availableHeight = nextRaw
+        ? Math.floor((nextRaw.time - n.time) * SCROLL_SPEED - MIN_TILE_GAP_PX)
+        : Infinity;
       const computedHeight = n.isHold
-        ? Math.min(
-            Math.max(MIN_HOLD_HEIGHT, Math.round(n.duration * SCROLL_SPEED)),
-            Math.max(MIN_HOLD_HEIGHT, Math.floor(gapPx - MIN_TILE_GAP_PX)),
+        ? Math.max(
+            MIN_HOLD_HEIGHT,
+            Math.min(Math.round(n.duration * SCROLL_SPEED), availableHeight),
           )
         : tapTileHeight;
 
@@ -539,9 +541,9 @@ export function GameplayStage({
 
         if (tile.holding && st.heldLane === tile.lane) {
           tile.holdTicks += 1;
-          const rawProgress = (tNow - tile.time) / Math.max(0.18, tile.duration);
-          const visualProgress = Math.min(1, Math.max(0.24, rawProgress + 0.22));
-          tile.holdProgress = Math.max(tile.holdProgress, visualProgress);
+          // The liquid rises at the same speed the tile falls, keeping its crest at the hit target.
+          const fillHeight = HOLD_START_RING_OFFSET + Math.max(0, tNow - tile.time) * SCROLL_SPEED;
+          tile.holdProgress = Math.max(tile.holdProgress, Math.min(fillHeight, height - HOLD_CREST_RADIUS) / height);
 
           if (tile.holdTicks % 5 === 0) {
             st.score += 1;
@@ -743,7 +745,7 @@ export function GameplayStage({
       </div>
 
       {/* 4-Lane Interactive Playfield */}
-      <div className="absolute inset-0 z-10 grid grid-cols-4">
+      <div className="absolute inset-0 z-10 grid grid-cols-4 touch-none">
         {[0, 1, 2, 3].map((lane) => {
           const laneTiles = visibleTiles.filter((t) => t.lane === lane);
           const isPressed = Boolean(pressedLanes[lane]);
@@ -753,6 +755,7 @@ export function GameplayStage({
               key={lane}
               onPointerDown={() => handleLanePress(lane)}
               onPointerUp={() => handleLaneRelease(lane)}
+              onPointerCancel={() => handleLaneRelease(lane)}
               onPointerLeave={() => handleLaneRelease(lane)}
               className="relative h-full border-r last:border-r-0 border-white/25 cursor-pointer"
               style={{
@@ -789,7 +792,7 @@ export function GameplayStage({
                 const isDoneTile = tile.hit && !isActivelyHolding;
 
                 if (tile.isHold) {
-                  const progressPct = Math.round(tile.holdProgress * 100);
+                  const progressPct = tile.holdProgress * 100;
                   return (
                     <div
                       key={tile.id}
@@ -816,26 +819,22 @@ export function GameplayStage({
                         <div className="absolute left-1/2 -translate-x-1/2 top-[48%] w-1.5 h-1.5 rounded-full bg-cyan-300" />
 
                         {/* Rising Cyan Curved Dome Liquid Fill (Image 1) — flattens flush when completed */}
-                        {tile.holdProgress > 0 && (() => {
-                          const isSlideComplete = tile.holdCompleted || progressPct >= 98;
-                          return (
-                            <div
-                              className={`absolute bottom-0 left-0 right-0 mt-hold-liquid ${
-                                isSlideComplete ? 'mt-hold-liquid-complete' : ''
-                              }`}
-                              style={{ height: `${progressPct}%` }}
-                            >
-                              {/* Concentric Glowing Target Ring at Dome Crest while actively sliding */}
-                              {!isSlideComplete && (
-                                <div className="absolute -top-3.5 left-1/2 -translate-x-1/2 w-7 h-7 rounded-full border-2 border-white/85 flex items-center justify-center shadow-[0_0_12px_rgba(255,255,255,0.95)]">
-                                  <div className="w-4 h-4 rounded-full border border-cyan-100/90 flex items-center justify-center">
-                                    <div className="w-2 h-2 rounded-full bg-white" />
-                                  </div>
+                        {tile.holdProgress > 0 && (
+                          <div
+                            className={`absolute bottom-0 left-0 right-0 mt-hold-liquid ${
+                              tile.holdCompleted ? 'mt-hold-liquid-complete' : ''
+                            }`}
+                            style={{ height: `${progressPct}%` }}
+                          >
+                            {isActivelyHolding && (
+                              <div className="absolute -top-3.5 left-1/2 -translate-x-1/2 w-7 h-7 rounded-full border-2 border-white/85 flex items-center justify-center shadow-[0_0_12px_rgba(255,255,255,0.95)]">
+                                <div className="w-4 h-4 rounded-full border border-cyan-100/90 flex items-center justify-center">
+                                  <div className="w-2 h-2 rounded-full bg-white" />
                                 </div>
-                              )}
-                            </div>
-                          );
-                        })()}
+                              </div>
+                            )}
+                          </div>
+                        )}
 
                         {/* Bottom start ring before hit */}
                         {!tile.hit && (

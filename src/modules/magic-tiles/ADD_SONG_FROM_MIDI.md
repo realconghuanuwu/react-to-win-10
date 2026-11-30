@@ -39,8 +39,8 @@ Save the converted beatmap as a JSON file under `data/<songSlug>Beatmap.json` ma
 | `durationSec` | Full chart end time in seconds (last note end + ~1.0s tail). |
 | `shortDurationSec` | End time for `Short` mode (typically `60.0`–`75.0` at a natural phrase boundary, or `durationSec` if shorter). |
 | `tapTileHeight` | Optional fixed tap height in pixels for dense charts. Defaults to `104`. |
-| `tiles` | Chronologically sorted array of playable notes (`MidiTileNote`). |
-| `backingNotes` | Notes played automatically, including accompaniment, other chord pitches, and rapid notes between tiles. Can be `[]`. |
+| `tiles` | Chronologically sorted playable notes from the lead melody only (`MidiTileNote`). |
+| `backingNotes` | Chronologically sorted automatically played notes. Includes all accompaniment, harmony pitches, and any lead notes too close for a separate tile. Can be `[]` when every source note is playable. |
 
 ---
 
@@ -69,16 +69,15 @@ $$\text{minIntervalSec} = \frac{104 + 5}{670} \approx 0.163\text{ s}$$
 
 Run a Python script (using `mido` or `pretty_midi`) to convert `<input>.mid` into `<songSlug>Beatmap.json`:
 
-### Step 1: Parse Notes & Tempo Map
-- Extract all `note_on` (`velocity > 0`) and matching `note_off` events converted accurately to seconds across any tempo changes.
-- Ignore MIDI Channel `9` (standard GM percussion/drums).
-- Pick the dominant track(s) carrying the lead melody (typically highest average pitch or primary right-hand piano track). Optionally export lower accompaniment notes into `backingNotes[]`.
+### Step 1: Parse the MIDI and identify the lead melody
+- Pair each positive-velocity `note_on` with its note-off and use the MIDI tempo map to convert note times and durations to seconds. Ignore MIDI channel `9` (GM percussion). Merge exact same-pitch, same-onset duplicates across tracks so they sound once.
+- Identify the lead phrase by phrase. Use track names, channels, and score voice assignments where available, then check the melody in context. A single piano track can contain several voices, and the lead can move into a lower register or another hand. Pitch rank and hand assignment alone are insufficient.
+- Send all accompaniment to `backingNotes[]`, including bass lines, chord tones, repeating patterns, and accompaniment-only introductions, breaks, and endings. Leave gaps between playable phrases when only the accompaniment is active.
 
-### Step 2: Merge Simultaneous Notes & Filter Rapid Ornaments
-- Sort raw notes by `(startSec, -midi)`.
-- Group notes starting within `<= 0.03s` of each other into one chord event; keep the highest pitch as the lead note (`midis: [leadMidi]`) and normalize velocity to `0.55..0.95`.
-- Enforce the spacing calculated for the tap height. Iterate in time order and keep a tile only if its start is far enough from the previous tile.
-- Preserve the remaining notes in `backingNotes[]` with their original timing, including other chord pitches and notes too close for a separate tile. Merge duplicate pitches at the same onset across tracks.
+### Step 2: Keep the melody playable and retain the full arrangement
+- For simultaneous notes and rolled chords, identify the pitch that carries the melody and put only that pitch in `midis: [leadMidi]`. Keep the other pitches in `backingNotes[]` with their original timing. Merge attacks within `0.03s` only when they belong to the same chord, since close attacks can also be distinct melodic notes.
+- Try to keep every distinct lead attack as a tile. Calculate the minimum spacing for the chosen tap height and check which lead notes can fit between existing tiles. For dense phrases, use a suitable `tapTileHeight` or small timing adjustments that preserve the rhythm. Check the resulting gaps after rounding.
+- Place any remaining lead notes that are too close for separate tiles in `backingNotes[]` at their original timing. Each source note should sound once, through its tile or automatic playback. Normalize velocity to `0.55..0.95`.
 
 ### Step 3: Classify Tap vs Hold (`isHold`)
 For each kept tile `i` with `gapToNext = tiles[i + 1].time - tiles[i].time` (or `duration + 0.5` for the final note):
@@ -95,8 +94,9 @@ Map MIDI pitches to lanes `0..3` smoothly so the chart feels natural to play:
 - Avoid awkward same-finger jumps across large distances faster than `0.18s`.
 
 ### Step 5: Compute Durations & Short Cut
-- `durationSec = round(tiles[-1].time + max(tiles[-1].duration, 0.8) + 0.5, 2)`
-- `shortDurationSec`: pick a phrase gap (`gapToNext >= 0.6s`) near `60s–75s`, or `min(durationSec, 75.0)`.
+- Set `durationSec` after the latest note end across both arrays, with a short tail. Make sure the last tile starts at least `0.8s` before the end and the last automatic note starts at least `0.5s` before the end.
+- Pick `shortDurationSec` at a natural phrase boundary, typically near `60s–75s`, or use `durationSec` for a shorter chart. Check which notes survive the same `0.8s` tile and `0.5s` automatic-note cutoff in Short mode.
+- The engine shifts the first tile to `LEAD_IN_SEC` and filters out automatic notes that would land before time zero. Check the opening accompaniment in gameplay, especially if it starts more than `1.45s` before the first melody tile. Keeping the full introduction in that case requires engine pre-roll support.
 
 ---
 
@@ -148,11 +148,14 @@ Before marking the new song ready, run a quick validation check on the generated
    - `tiles.length > 0` and timestamps are strictly ascending with the gap required by the chart's tap height.
    - Every `lane` ∈ `{0, 1, 2, 3}`.
    - Every MIDI value ∈ `[21, 108]`.
-   - Every `isHold === true` tile satisfies `duration >= 0.52` and `nextTile.time - tile.time >= duration + 0.10`.
-2. **Audio Samples**:
+   - Every hold lasts at least `0.52s` and ends at least `0.12s` before the next tile, if there is one.
+2. **Melody and source coverage**:
+   - Compare the rendered chart to the MIDI by pitch and onset, allowing for any deliberate timing shifts. Every distinct valid source note should appear exactly once across the audible lead pitches in `tiles` and the notes in `backingNotes`.
+   - Verify that every tile belongs to the lead phrase and that all accompaniment plays automatically. Check the introduction, interludes, voice changes, and ending. Review rapid lead notes in `backingNotes` to confirm that a separate tile cannot fit.
+3. **Audio Samples**:
    - Confirm every `midiToNoteName(m)` used in `tiles` / `backingNotes` exists in `<samplesBaseUrl>/` (e.g. `C4.mp3`, `Eb5.mp3`).
-3. **Build Check**:
+4. **Build Check**:
    - Run `pnpm build` (`tsc -b && vite build`) and ensure `0` TypeScript or bundler errors.
-4. **Runtime Smoke Test**:
+5. **Runtime Smoke Test**:
    - Open the app, verify the card renders cover art, artist, and difficulty. Select the song to check its preview.
-   - Click `PLAY` → `START`, confirm tiles fall smoothly with uniform single-note height and zero overlap.
+   - Click `PLAY` → `START` in both Short and Full. Verify the first and last phrases, the automatic accompaniment, and the spacing of the falling tiles.
