@@ -1,0 +1,218 @@
+import * as THREE from 'three';
+import { CAPTURE_ZONES, getTerrainHeight, type CaptureId, type Faction } from './worldMap';
+
+export type ZoneOwner = 'neutral' | Faction;
+
+export interface ZoneState {
+  id: CaptureId;
+  x: number;
+  z: number;
+  radius: number;
+  owner: ZoneOwner;
+  /** -100 (Germany) .. 0 (Neutral) .. +100 (Soviet) */
+  progress: number;
+  contested: boolean;
+}
+
+export interface DominationSnapshot {
+  sovietTickets: number;
+  germanyTickets: number;
+  winner: Faction | null;
+  zones: Array<{
+    id: CaptureId;
+    owner: ZoneOwner;
+    progress: number;
+    contested: boolean;
+  }>;
+}
+
+const COLOR_NEUTRAL = new THREE.Color('#dfe4d2');
+const COLOR_SOVIET = new THREE.Color('#4fa3ff');
+const COLOR_GERMANY = new THREE.Color('#ff5d52');
+
+function ownerColor(owner: ZoneOwner): THREE.Color {
+  if (owner === 'soviet') return COLOR_SOVIET;
+  if (owner === 'germany') return COLOR_GERMANY;
+  return COLOR_NEUTRAL;
+}
+
+function makeLabelTexture(letter: string): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 128;
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = 'rgba(22, 26, 22, 0.85)';
+  ctx.beginPath();
+  ctx.arc(64, 64, 52, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.lineWidth = 6;
+  ctx.strokeStyle = '#eef1df';
+  ctx.stroke();
+  ctx.fillStyle = '#eef1df';
+  ctx.font = 'bold 64px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(letter, 64, 68);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+export function createDominationSystem(scene: THREE.Scene) {
+  const group = new THREE.Group();
+  scene.add(group);
+
+  const zones: ZoneState[] = CAPTURE_ZONES.map((z) => ({
+    ...z,
+    owner: 'neutral',
+    progress: 0,
+    contested: false,
+  }));
+
+  const visuals = zones.map((zone) => {
+    const y = getTerrainHeight(zone.x, zone.z);
+
+    // Outer ground ring following flat pad
+    const ringGeo = new THREE.RingGeometry(zone.radius - 0.25, zone.radius, 48);
+    ringGeo.rotateX(-Math.PI / 2);
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: COLOR_NEUTRAL.clone(),
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.72,
+    });
+    const ring = new THREE.Mesh(ringGeo, ringMat);
+    ring.position.set(zone.x, y + 0.08, zone.z);
+
+    // Flagpole + floating marker
+    const poleMat = new THREE.MeshStandardMaterial({ color: '#c8ccb8', roughness: 0.5, metalness: 0.4 });
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.08, 4.2, 8), poleMat);
+    pole.position.set(zone.x, y + 2.1, zone.z);
+    pole.castShadow = true;
+
+    const flagMat = new THREE.MeshStandardMaterial({ color: COLOR_NEUTRAL.clone(), roughness: 0.7 });
+    const flag = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.65, 0.08), flagMat);
+    flag.position.set(zone.x + 0.58, y + 3.7, zone.z);
+
+    const spriteMat = new THREE.SpriteMaterial({
+      map: makeLabelTexture(zone.id),
+      depthTest: false,
+      transparent: true,
+    });
+    const sprite = new THREE.Sprite(spriteMat);
+    sprite.position.set(zone.x, y + 5.1, zone.z);
+    sprite.scale.set(1.5, 1.5, 1.5);
+
+    group.add(ring, pole, flag, sprite);
+    return { ringMat, flagMat, flag, y };
+  });
+
+  let sovietTickets = 1000;
+  let germanyTickets = 1000;
+  let winner: Faction | null = null;
+
+  return {
+    zones,
+
+    getTickets() {
+      return { soviet: sovietTickets, germany: germanyTickets, winner };
+    },
+
+    awardKill(killerFaction: Faction) {
+      if (winner) return;
+      if (killerFaction === 'soviet') {
+        germanyTickets = Math.max(0, germanyTickets - 35);
+      } else {
+        sovietTickets = Math.max(0, sovietTickets - 35);
+      }
+      if (sovietTickets <= 0) winner = 'germany';
+      else if (germanyTickets <= 0) winner = 'soviet';
+    },
+
+    update(dt: number, units: ReadonlyArray<{ x: number; z: number; faction: Faction; alive: boolean }>) {
+      if (winner) return;
+
+      let sovietOwned = 0;
+      let germanyOwned = 0;
+
+      for (let i = 0; i < zones.length; i++) {
+        const zone = zones[i];
+        let sovietCount = 0;
+        let germanyCount = 0;
+        for (const u of units) {
+          if (!u.alive) continue;
+          if (Math.hypot(u.x - zone.x, u.z - zone.z) <= zone.radius) {
+            if (u.faction === 'soviet') sovietCount++;
+            else germanyCount++;
+          }
+        }
+
+        zone.contested = sovietCount > 0 && germanyCount > 0;
+        if (!zone.contested && (sovietCount > 0 || germanyCount > 0)) {
+          const capSpeed = 18; // ~5.5s to flip neutral->owned
+          if (sovietCount > 0) {
+            zone.progress = Math.min(100, zone.progress + capSpeed * Math.min(2, sovietCount) * dt);
+          } else {
+            zone.progress = Math.max(-100, zone.progress - capSpeed * Math.min(2, germanyCount) * dt);
+          }
+          if (zone.progress >= 100) zone.owner = 'soviet';
+          else if (zone.progress <= -100) zone.owner = 'germany';
+          else if ((zone.owner === 'soviet' && zone.progress <= 0) || (zone.owner === 'germany' && zone.progress >= 0)) {
+            zone.owner = 'neutral';
+          }
+        }
+
+        if (zone.owner === 'soviet') sovietOwned++;
+        else if (zone.owner === 'germany') germanyOwned++;
+
+        const col = ownerColor(zone.owner);
+        visuals[i].ringMat.color.copy(col);
+        visuals[i].flagMat.color.copy(col);
+        const flagHeightRatio = Math.abs(zone.progress) / 100;
+        visuals[i].flag.position.y = visuals[i].y + 1.8 + flagHeightRatio * 2.0;
+      }
+
+      // Ticket bleed based on zone advantage
+      const diff = sovietOwned - germanyOwned;
+      if (diff > 0) {
+        germanyTickets = Math.max(0, germanyTickets - diff * 3.2 * dt);
+      } else if (diff < 0) {
+        sovietTickets = Math.max(0, sovietTickets - Math.abs(diff) * 3.2 * dt);
+      }
+
+      if (sovietTickets <= 0) winner = 'germany';
+      else if (germanyTickets <= 0) winner = 'soviet';
+    },
+
+    snapshot(): DominationSnapshot {
+      return {
+        sovietTickets: Math.ceil(sovietTickets),
+        germanyTickets: Math.ceil(germanyTickets),
+        winner,
+        zones: zones.map((z) => ({
+          id: z.id,
+          owner: z.owner,
+          progress: Math.round(z.progress),
+          contested: z.contested,
+        })),
+      };
+    },
+
+    reset() {
+      sovietTickets = 1000;
+      germanyTickets = 1000;
+      winner = null;
+      for (let i = 0; i < zones.length; i++) {
+        zones[i].owner = 'neutral';
+        zones[i].progress = 0;
+        zones[i].contested = false;
+        visuals[i].ringMat.color.copy(COLOR_NEUTRAL);
+        visuals[i].flagMat.color.copy(COLOR_NEUTRAL);
+        visuals[i].flag.position.y = visuals[i].y + 1.8;
+      }
+    },
+
+    dispose() {
+      scene.remove(group);
+    },
+  };
+}

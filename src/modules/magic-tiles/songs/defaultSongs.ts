@@ -29,6 +29,8 @@ import irisOutData from '../data/irisOutBeatmap.json';
 import irisOutCover from '../assets/iris-out-cover.webp';
 import oneLastTimeData from '../data/oneLastTimeBeatmap.json';
 import oneLastTimeCover from '../assets/one-last-time-cover.jpg';
+import kawaikuteGomenData from '../data/kawaikuteGomenBeatmap.json';
+import kawaikuteGomenCover from '../assets/kawaikute-gomen-cover.webp';
 
 export const DEFAULT_MAGIC_TILES_SONGS: MagicTilesSong[] = [
   {
@@ -262,6 +264,21 @@ export const DEFAULT_MAGIC_TILES_SONGS: MagicTilesSong[] = [
       gradientTo: '#39242b',
       accent: '#fff0d9',
       motif: 'grand-piano',
+    },
+  },
+  {
+    ...(kawaikuteGomenData as MidiBeatmap),
+    category: 'J-Pop',
+    difficulty: 'Hard',
+    badge: 'NEW',
+    isFeatured: false,
+    coverImage: kawaikuteGomenCover,
+    coverTheme: {
+      gradientFrom: '#f9a8d4',
+      gradientVia: '#db2777',
+      gradientTo: '#4a1641',
+      accent: '#fce7f3',
+      motif: 'neon-idol',
     },
   },
 ];

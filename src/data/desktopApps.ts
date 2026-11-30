@@ -148,6 +148,12 @@ export const DESKTOP_APPS: DesktopAppItem[] = [
     showOnDesktop: true,
   },
   {
+    id: 'compact-field',
+    name: 'Compact Field',
+    icon: '/assets/icons/compact-field.svg',
+    showOnDesktop: true,
+  },
+  {
     id: 'admin-panel',
     name: 'Security & RBAC',
     icon: '/assets/icons/settings.png',

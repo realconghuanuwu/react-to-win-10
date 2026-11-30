@@ -27,6 +27,7 @@ const OfficeApp = lazy(() =>
 );
 const CodeStudioApp = lazy(() => import('../Apps/CodeStudioApp'));
 const PdfToolApp = lazy(() => import('../Apps/pdf/PdfToolApp'));
+const CompactFieldApp = lazy(() => import('../Apps/compact-field/CompactFieldApp'));
 
 type ResizeDirection = 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw';
 
@@ -79,6 +80,7 @@ export function WindowFrame({ win, onSnapPreview, onSnapDrop }: WindowFrameProps
     appId === 'snip' ||
     appId === 'terminal' ||
     appId === 'magic-tiles' ||
+    appId === 'compact-field' ||
     appId === 'admin-panel';
   const handleTitleBarPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
@@ -455,6 +457,10 @@ export function WindowFrame({ win, onSnapPreview, onSnapDrop }: WindowFrameProps
         <TerminalApp windowId={win.id} />
       ) : appId === 'magic-tiles' ? (
         <MagicTilesApp />
+      ) : appId === 'compact-field' ? (
+        <Suspense fallback={<div className="grid flex-1 place-items-center text-sm text-white">Opening Compact Field…</div>}>
+          <CompactFieldApp windowId={win.id} />
+        </Suspense>
       ) : appId === 'admin-panel' ? (
         <AdminPanelApp />
       ) : appId === 'pdf-tool' ? (
