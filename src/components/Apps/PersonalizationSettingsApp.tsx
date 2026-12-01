@@ -1,3 +1,5 @@
+import { useAuthStore } from '../../store/useAuthStore';
+import { useAccountSyncLabel } from '../../store/useAccountProgress';
 import { useRef, useState, type ChangeEvent, type CSSProperties } from 'react';
 import {
   DEFAULT_PERSONALIZATION_SETTINGS,
@@ -233,6 +235,9 @@ export function PersonalizationSettingsApp() {
   const ejectUsbDrive = useDesktopStore((state) => state.ejectUsbDrive);
   const updateStartMenuSettings = useDesktopStore((state) => state.updateStartMenuSettings);
   const setUserName = useDesktopStore((state) => state.setUserName);
+  const accountUsername = useAuthStore((state) => state.user?.username);
+  const isSadmin = useAuthStore((state) => state.user?.userType === 'sadmin');
+  const syncLabel = useAccountSyncLabel();
   const setLockPin = useDesktopStore((state) => state.setLockPin);
   const setLockScreenOpen = useDesktopStore((state) => state.setLockScreenOpen);
   const setActiveTab = useDesktopStore((state) => state.setSettingsActiveTab);
@@ -979,7 +984,8 @@ export function PersonalizationSettingsApp() {
               </div>
               <div>
                 <div className="text-[16px] font-medium">{userName}</div>
-                <div className="text-[12px] text-white/60">Local Account · Administrator</div>
+                <div className="text-[12px] text-white/75">{accountUsername} · {isSadmin ? 'Administrator' : 'Account'}</div>
+                <p role="status" className="mt-1 text-[12px] text-white/75">{syncLabel}</p>
               </div>
             </div>
 

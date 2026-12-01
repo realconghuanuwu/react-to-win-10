@@ -1,6 +1,6 @@
 import { apiClient } from './http';
 
-export type UserType = 'sadmin' | 'rbac' | 'guest';
+export type UserType = 'sadmin' | 'rbac';
 
 export interface AuthUser {
   id: string;
@@ -31,8 +31,8 @@ export async function loginWithCredentials(
   return data;
 }
 
-export async function loginGuestSession(): Promise<AuthSessionResponse> {
-  const { data } = await apiClient.post<AuthSessionResponse>('/api/auth/guest');
+export async function signUpWithCredentials(username: string, password: string): Promise<AuthSessionResponse> {
+  const { data } = await apiClient.post<AuthSessionResponse>('/api/auth/signup', { username, password });
   return data;
 }
 

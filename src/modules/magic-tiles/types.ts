@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 export type GamePhase = 'menu' | 'ready' | 'playing' | 'gameover' | 'completed';
 
 export type PlayMode = 'short' | 'full';
@@ -187,8 +188,6 @@ export interface MagicTilesPvpAdapter {
   error: string | null;
   isConnecting: boolean;
   username?: string;
-  isGuest?: boolean;
-  onUpdateUsername?: (name: string) => void;
   roomConfig: PvpRoomConfig | null;
   incomingMatchStart?: { config: PvpMatchStart; nonce: number } | null;
   clearError: () => void;
@@ -220,6 +219,12 @@ export interface MagicTilesGameProps {
   pvpAdapter?: MagicTilesPvpAdapter;
   /** Optional persistence adapter. Defaults to localStorage. */
   storageAdapter?: MagicTilesStorageAdapter;
+  progress?: {
+    stats: PlayerProfileStats;
+    volume: number;
+    onChangeVolume: (volume: number) => void;
+    profileContent?: ReactNode;
+  };
   /** Prefix used by the default localStorage adapter. */
   storageKeyPrefix?: string;
   /** Base URL for piano MP3 samples (e.g. '/assets/piano-mp3'). */
@@ -237,6 +242,7 @@ export interface MagicTilesGameProps {
     songId: string;
     mode: PlayMode;
     score: number;
+    maxCombo: number;
     stars: number;
     crowns: number;
     completed: boolean;

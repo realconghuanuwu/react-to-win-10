@@ -1,3 +1,4 @@
+import { readAccountValue, writeAccountValue } from '../../db/accountStorage';
 import {
   useCallback,
   useEffect,
@@ -182,7 +183,7 @@ function normalizeInputToUrl(rawInput: string, engine: SearchEngine): string {
 
 function loadStoredBookmarks(): BookmarkItem[] {
   try {
-    const raw = window.localStorage.getItem(BOOKMARKS_STORAGE_KEY);
+    const raw = readAccountValue(BOOKMARKS_STORAGE_KEY);
     if (!raw) return DEFAULT_BOOKMARKS;
     const parsed = JSON.parse(raw) as BookmarkItem[];
     return Array.isArray(parsed) ? parsed : DEFAULT_BOOKMARKS;
@@ -193,7 +194,7 @@ function loadStoredBookmarks(): BookmarkItem[] {
 
 function loadStoredHistory(): HistoryEntry[] {
   try {
-    const raw = window.localStorage.getItem(HISTORY_STORAGE_KEY);
+    const raw = readAccountValue(HISTORY_STORAGE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw) as HistoryEntry[];
     return Array.isArray(parsed) ? parsed : [];
@@ -263,7 +264,7 @@ export function ChromeApp({ windowId }: ChromeAppProps) {
   // Persist bookmarks & history
   useEffect(() => {
     try {
-      window.localStorage.setItem(BOOKMARKS_STORAGE_KEY, JSON.stringify(bookmarks));
+      writeAccountValue(BOOKMARKS_STORAGE_KEY, JSON.stringify(bookmarks));
     } catch {
       // ignore storage errors
     }
@@ -271,7 +272,7 @@ export function ChromeApp({ windowId }: ChromeAppProps) {
 
   useEffect(() => {
     try {
-      window.localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(historyEntries.slice(0, 150)));
+      writeAccountValue(HISTORY_STORAGE_KEY, JSON.stringify(historyEntries.slice(0, 150)));
     } catch {
       // ignore storage errors
     }

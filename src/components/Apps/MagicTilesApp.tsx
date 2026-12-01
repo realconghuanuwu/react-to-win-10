@@ -6,34 +6,23 @@ import {
   type MagicTilesPvpAdapter,
   type PvpMatchStart,
 } from '../../modules/magic-tiles';
+import { addPianoResult } from '../../modules/magic-tiles/storage/localStorageAdapter';
 import { useAuthStore } from '../../store/useAuthStore';
+import { queuePianoRun, setPianoVolume, useAccountProgress } from '../../store/useAccountProgress';
 import { useDesktopStore } from '../../store/useDesktopStore';
 import { getDesktopAppVolume } from '../../utils/desktopAppVolume';
+import { PianoPlayHistory } from './PianoPlayHistory';
 
-const GUEST_NAME_STORAGE_KEY = 'win10_pvp_guest_name';
 const pvpSongIds = new Set(DEFAULT_MAGIC_TILES_SONGS.map((song) => song.id));
 
 export function MagicTilesApp() {
   const authUser = useAuthStore((s) => s.user);
   const outputVolume = useDesktopStore((state) => getDesktopAppVolume(state, 'magic-tiles'));
-  const isGuest = authUser?.userType === 'guest';
-  const [guestName, setGuestName] = useState<string>(() => {
-    if (typeof window === 'undefined') return 'Guest';
-    return window.localStorage.getItem(GUEST_NAME_STORAGE_KEY) || '';
-  });
-  const playerName = (isGuest && guestName.trim()) ? guestName.trim() : authUser?.username || 'Player';
-
-  const handleUpdateGuestName = (nextName: string) => {
-    const trimmed = nextName.trim().slice(0, 24);
-    setGuestName(trimmed);
-    if (typeof window !== 'undefined') {
-      if (trimmed) {
-        window.localStorage.setItem(GUEST_NAME_STORAGE_KEY, trimmed);
-      } else {
-        window.localStorage.removeItem(GUEST_NAME_STORAGE_KEY);
-      }
-    }
-  };
+  const playerName = authUser?.username || 'Player';
+  const confirmedStats = useAccountProgress((state) => state.piano);
+  const pendingRuns = useAccountProgress((state) => state.pendingRuns);
+  const stats = useMemo(() => pendingRuns.reduce(addPianoResult, confirmedStats), [confirmedStats, pendingRuns]);
+  const volume = useAccountProgress((state) => state.pianoVolume);
 
   const [incomingMatchStart, setIncomingMatchStart] = useState<{
     config: PvpMatchStart;
@@ -57,8 +46,6 @@ export function MagicTilesApp() {
       error: pvp.error,
       isConnecting: pvp.isConnecting,
       username: playerName,
-      isGuest,
-      onUpdateUsername: handleUpdateGuestName,
       roomConfig: pvp.roomConfig,
       incomingMatchStart,
       clearError: pvp.clearError,
@@ -72,7 +59,7 @@ export function MagicTilesApp() {
       startMatch: pvp.startMatch,
       sendScoreUpdate: pvp.sendScoreUpdate,
     }),
-    [incomingMatchStart, isGuest, playerName, pvp],
+    [incomingMatchStart, playerName, pvp],
   );
 
   return (
@@ -80,7 +67,8 @@ export function MagicTilesApp() {
       player={{ username: playerName }}
       pvpAdapter={pvpAdapter}
       samplesBaseUrl="/assets/piano-mp3"
-      storageKeyPrefix="win10_magic_tiles_v3"
+      progress={{ stats, volume, onChangeVolume: setPianoVolume, profileContent: <PianoPlayHistory /> }}
+      onMatchFinish={queuePianoRun}
       outputVolume={outputVolume}
       autoPreviewOnOpen
       allowDebugMode={authUser?.userType === 'sadmin'}

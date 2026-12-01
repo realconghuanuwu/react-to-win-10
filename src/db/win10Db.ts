@@ -1,5 +1,8 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
 import { getFileSizeBytes } from '../utils/fileStorage';
+import type { DesktopSettings, PianoHistoryPage, PianoRun } from '../api/progressApi';
+import type { PlayerProfileStats } from '../modules/magic-tiles/types';
+import { getStorageAccount } from './accountStorage';
 import type {
   FsNode,
   GridSlot,
@@ -8,8 +11,8 @@ import type {
   TaskbarSettings,
 } from './types';
 
-export const DB_NAME = 'win10_db';
-export const DB_VERSION = 2;
+export const DB_NAME = 'win10_account_db';
+export const DB_VERSION = 1;
 export const FS_STORE = 'fs_nodes';
 export const DESKTOP_STORE = 'desktop_state';
 export const MEDIA_STORE = 'media_blobs';
@@ -17,8 +20,13 @@ export const DESKTOP_LAYOUT_KEY = 'desktop_layout_v1';
 export const TASKBAR_SETTINGS_KEY = 'taskbar_settings_v1';
 export const PERSONALIZATION_SETTINGS_KEY = 'personalization_settings_v1';
 
-const LEGACY_FS_STORAGE_KEY = 'win10_fs_v1';
-const LEGACY_DESKTOP_LAYOUT_KEY = 'win10_desktop_layout_v1';
+type ProgressChange = { kind: 'desktop'; patch: DesktopSettings } | { kind: 'piano'; run: PianoRun };
+export type ProgressEntry = ProgressChange & { id: string; createdAt: number };
+export interface ProgressCache {
+  desktop?: DesktopSettings;
+  piano?: PlayerProfileStats;
+  history?: PianoHistoryPage;
+}
 
 export const DEFAULT_IDB_QUOTA_BYTES = 1024 * 1024 * 1024; // 1.00 GB fallback when navigator.storage.estimate is unavailable
 
@@ -54,17 +62,20 @@ interface Win10DBSchema extends DBSchema {
     key: string;
     value: MediaBlobRecord;
   };
+  progress_cache: { key: 'latest'; value: ProgressCache };
+  progress_outbox: { key: string; value: ProgressEntry };
 }
 
 let dbPromise: Promise<IDBPDatabase<Win10DBSchema> | null> | null = null;
 let writeQueue: Promise<void> = Promise.resolve();
 
-function getDb(): Promise<IDBPDatabase<Win10DBSchema> | null> {
-  if (typeof window === 'undefined' || typeof indexedDB === 'undefined') {
+export function getAccountDb(): Promise<IDBPDatabase<Win10DBSchema> | null> {
+  const accountId = getStorageAccount();
+  if (!accountId || typeof indexedDB === 'undefined') {
     return Promise.resolve(null);
   }
   if (!dbPromise) {
-    dbPromise = openDB<Win10DBSchema>(DB_NAME, DB_VERSION, {
+    dbPromise = openDB<Win10DBSchema>(`${DB_NAME}:${accountId}`, DB_VERSION, {
       upgrade(db) {
         if (!db.objectStoreNames.contains(FS_STORE)) {
           db.createObjectStore(FS_STORE, { keyPath: 'id' });
@@ -75,8 +86,13 @@ function getDb(): Promise<IDBPDatabase<Win10DBSchema> | null> {
         if (!db.objectStoreNames.contains(MEDIA_STORE)) {
           db.createObjectStore(MEDIA_STORE, { keyPath: 'id' });
         }
+        db.createObjectStore('progress_cache');
+        db.createObjectStore('progress_outbox', { keyPath: 'id' });
       },
-    }).catch(() => null);
+    }).catch(() => {
+      dbPromise = null;
+      return null;
+    });
   }
   return dbPromise;
 }
@@ -91,33 +107,6 @@ function hasValidCoreNodes(nodes: Record<string, FsNode>): boolean {
   return Boolean(
     nodes['this-pc'] && nodes['drive-c'] && nodes['drive-d'] && nodes['recycle-bin'],
   );
-}
-
-function readLegacyLocalStorageFs(): Record<string, FsNode> | null {
-  if (typeof window === 'undefined' || !window.localStorage) return null;
-  try {
-    const raw = window.localStorage.getItem(LEGACY_FS_STORAGE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Record<string, FsNode>;
-    return hasValidCoreNodes(parsed) ? parsed : null;
-  } catch {
-    return null;
-  }
-}
-
-function readLegacyLocalStorageLayout(): PersistedDesktopLayout | null {
-  if (typeof window === 'undefined' || !window.localStorage) return null;
-  try {
-    const raw = window.localStorage.getItem(LEGACY_DESKTOP_LAYOUT_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<PersistedDesktopLayout>;
-    return {
-      positions: parsed.positions ?? {},
-      labels: parsed.labels ?? {},
-    };
-  } catch {
-    return null;
-  }
 }
 
 export function measureNodesBytes(nodes: Record<string, FsNode>): number {
@@ -158,7 +147,7 @@ export async function saveAllFileSystemNodes(
   unusedBlobIds: string[] = [],
 ): Promise<void> {
   return enqueueWrite(async () => {
-    const db = await getDb();
+    const db = await getAccountDb();
     if (!db) throw new Error('Local file storage is unavailable.');
     const tx = db.transaction([FS_STORE, MEDIA_STORE], 'readwrite');
     const files = tx.objectStore(FS_STORE);
@@ -175,7 +164,7 @@ export async function saveAllFileSystemNodes(
 export async function loadOrInitFileSystemNodes(
   defaultNodes: Record<string, FsNode>,
 ): Promise<Record<string, FsNode>> {
-  const db = await getDb();
+  const db = await getAccountDb();
   if (!db) return defaultNodes;
 
   try {
@@ -193,17 +182,8 @@ export async function loadOrInitFileSystemNodes(
       return repaired;
     }
 
-    const legacyNodes = readLegacyLocalStorageFs();
-    const initialNodes = legacyNodes ?? defaultNodes;
-    await saveAllFileSystemNodes(initialNodes);
-    if (legacyNodes && typeof window !== 'undefined' && window.localStorage) {
-      try {
-        window.localStorage.removeItem(LEGACY_FS_STORAGE_KEY);
-      } catch {
-        // Ignore storage errors
-      }
-    }
-    return initialNodes;
+    await saveAllFileSystemNodes(defaultNodes);
+    return defaultNodes;
   } catch {
     return defaultNodes;
   }
@@ -211,7 +191,7 @@ export async function loadOrInitFileSystemNodes(
 
 export async function saveDesktopLayout(layout: PersistedDesktopLayout): Promise<void> {
   return enqueueWrite(async () => {
-    const db = await getDb();
+    const db = await getAccountDb();
     if (!db) return;
     await db.put(DESKTOP_STORE, {
       key: DESKTOP_LAYOUT_KEY,
@@ -224,7 +204,7 @@ export async function saveDesktopLayout(layout: PersistedDesktopLayout): Promise
 export async function loadOrInitDesktopLayout(
   defaultPositions: Record<string, GridSlot>,
 ): Promise<PersistedDesktopLayout> {
-  const db = await getDb();
+  const db = await getAccountDb();
   if (!db) {
     return { positions: defaultPositions, labels: {} };
   }
@@ -238,23 +218,6 @@ export async function loadOrInitDesktopLayout(
       };
     }
 
-    const legacy = readLegacyLocalStorageLayout();
-    if (legacy) {
-      const migrated: PersistedDesktopLayout = {
-        positions: { ...defaultPositions, ...legacy.positions },
-        labels: legacy.labels,
-      };
-      await saveDesktopLayout(migrated);
-      if (typeof window !== 'undefined' && window.localStorage) {
-        try {
-          window.localStorage.removeItem(LEGACY_DESKTOP_LAYOUT_KEY);
-        } catch {
-          // Ignore storage errors
-        }
-      }
-      return migrated;
-    }
-
     const initial: PersistedDesktopLayout = { positions: defaultPositions, labels: {} };
     await saveDesktopLayout(initial);
     return initial;
@@ -265,7 +228,7 @@ export async function loadOrInitDesktopLayout(
 
 export async function saveTaskbarSettings(settings: TaskbarSettings): Promise<void> {
   return enqueueWrite(async () => {
-    const db = await getDb();
+    const db = await getAccountDb();
     if (!db) return;
     await db.put(DESKTOP_STORE, {
       key: TASKBAR_SETTINGS_KEY,
@@ -277,7 +240,7 @@ export async function saveTaskbarSettings(settings: TaskbarSettings): Promise<vo
 export async function loadOrInitTaskbarSettings(
   defaultSettings: TaskbarSettings,
 ): Promise<TaskbarSettings> {
-  const db = await getDb();
+  const db = await getAccountDb();
   if (!db) return defaultSettings;
 
   try {
@@ -306,7 +269,7 @@ export async function savePersonalizationSettings(
   settings: PersonalizationSettings,
 ): Promise<void> {
   return enqueueWrite(async () => {
-    const db = await getDb();
+    const db = await getAccountDb();
     if (!db) return;
     await db.put(DESKTOP_STORE, {
       key: PERSONALIZATION_SETTINGS_KEY,
@@ -318,7 +281,7 @@ export async function savePersonalizationSettings(
 export async function loadOrInitPersonalizationSettings(
   defaultSettings: PersonalizationSettings,
 ): Promise<PersonalizationSettings> {
-  const db = await getDb();
+  const db = await getAccountDb();
   if (!db) return defaultSettings;
 
   try {
@@ -343,14 +306,14 @@ export async function loadOrInitPersonalizationSettings(
 
 export async function saveMediaBlob(id: string, blob: Blob): Promise<void> {
   return enqueueWrite(async () => {
-    const db = await getDb();
+    const db = await getAccountDb();
     if (!db) throw new Error('Local file storage is unavailable.');
     await db.put(MEDIA_STORE, { id, blob });
   });
 }
 
 export async function getMediaBlob(id: string): Promise<Blob | null> {
-  const db = await getDb();
+  const db = await getAccountDb();
   if (!db) return null;
   try {
     const rec = await db.get(MEDIA_STORE, id);

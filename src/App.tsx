@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { FluentProvider } from '@fluentui/react-components';
 import { BootScreen } from './components/Boot/BootScreen';
 import { LoginScreen } from './components/Boot/LoginScreen';
@@ -7,7 +7,9 @@ import { Taskbar } from './components/Taskbar/Taskbar';
 import { WindowManager } from './components/Window/WindowManager';
 import { SystemOverlays } from './components/System/SystemOverlays';
 import { useAuthStore } from './store/useAuthStore';
+import { refreshAccountProgress, startAccountProgress } from './store/useAccountProgress';
 import { useDesktopStore } from './store/useDesktopStore';
+import { useFileSystemStore } from './store/useFileSystemStore';
 import { notify } from './store/useNotificationStore';
 import { win10Theme } from './theme/win10Theme';
 import { playSound } from './utils/soundManager';
@@ -27,9 +29,12 @@ interface NavigatorWithUsb extends Navigator {
 export function App() {
   const authStatus = useAuthStore((s) => s.status);
   const authUser = useAuthStore((s) => s.user);
+  const accountId = authUser?.id;
   const allowedApps = useAuthStore((s) => s.allowedApps);
   const initializeAuth = useAuthStore((s) => s.initialize);
   const syncSessionApps = useDesktopStore((s) => s.syncSessionApps);
+  const [readyAccountId, setReadyAccountId] = useState<string>();
+  const desktopReady = authStatus === 'authenticated' && accountId !== undefined && readyAccountId === accountId;
 
   useEffect(() => {
     void initializeAuth();
@@ -38,12 +43,31 @@ export function App() {
   useEffect(() => {
     if (authStatus === 'authenticated' && authUser) {
       syncSessionApps(allowedApps, authUser.userType, authUser.username);
+      refreshAccountProgress();
     } else if (authStatus === 'unauthenticated') {
       syncSessionApps([], null);
     }
   }, [authStatus, authUser, allowedApps, syncSessionApps]);
 
   useEffect(() => {
+    if (!accountId) return;
+    let stopped = false;
+    let progress: ReturnType<typeof startAccountProgress> | undefined;
+    void Promise.all([useDesktopStore.getState().hydrate(), useFileSystemStore.getState().hydrate()])
+      .then(async () => {
+        if (stopped) return;
+        progress = startAccountProgress(accountId);
+        await progress.ready;
+        if (!stopped) setReadyAccountId(accountId);
+      });
+    return () => {
+      stopped = true;
+      progress?.stop();
+    };
+  }, [accountId]);
+
+  useEffect(() => {
+    if (!desktopReady) return;
     const preventBrowserSideButtons = (e: MouseEvent) => {
       if (e.button === 3 || e.button === 4) {
         e.preventDefault();
@@ -135,7 +159,7 @@ export function App() {
       usb?.removeEventListener('disconnect', onUsbDisconnect);
       navigator.mediaDevices?.removeEventListener?.('devicechange', onMediaDeviceChange);
     };
-  }, []);
+  }, [desktopReady]);
 
   return (
     <FluentProvider theme={win10Theme}>
@@ -144,12 +168,17 @@ export function App() {
         className="relative w-screen h-screen overflow-hidden"
       >
         <h1 className="sr-only">Windows 10 Online Simulator</h1>
-        <Desktop />
-        <WindowManager />
-        <Taskbar />
-        <SystemOverlays />
-        <LoginScreen />
-        <BootScreen />
+        {desktopReady ? (
+          <>
+            <Desktop />
+            <WindowManager />
+            <Taskbar />
+            <SystemOverlays />
+            <BootScreen />
+          </>
+        ) : authStatus === 'authenticated' ? (
+          <p role="status" className="grid h-full place-items-center bg-[#0a2342] text-white">Opening your desktop…</p>
+        ) : <LoginScreen />}
       </main>
     </FluentProvider>
   );

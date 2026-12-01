@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import type { PlayerProfileStats } from '../types';
 import { CatAvatar, CrownIcon, StarIcon } from './Icons';
 
@@ -7,6 +8,7 @@ interface ProfileViewProps {
   stats: PlayerProfileStats;
   volume: number;
   onChangeVolume: (vol: number) => void;
+  children?: ReactNode;
 }
 
 const LANE_KEYS = ['D', 'F', 'J', 'K'] as const;
@@ -17,6 +19,7 @@ export function ProfileView({
   stats,
   volume,
   onChangeVolume,
+  children,
 }: ProfileViewProps) {
   const xpIntoLevel = stats.xp % 250;
   const xpPct = Math.round((xpIntoLevel / 250) * 100);
@@ -98,6 +101,8 @@ export function ProfileView({
           className="w-full accent-fuchsia-400 cursor-pointer"
         />
       </div>
+
+      {children}
 
       {/* Controls Reference */}
       <div className="rounded-xl p-3.5 bg-[#1d0a3b]/80 border border-purple-400/20 flex items-center justify-between gap-2">

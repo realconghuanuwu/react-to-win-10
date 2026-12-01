@@ -99,14 +99,7 @@ export function PvpOverlay({
   const [rooms, setRooms] = useState<PvpRoomListItem[]>([]);
   const [isLoadingRooms, setIsLoadingRooms] = useState(false);
   const [privatePrompt, setPrivatePrompt] = useState<string | null>(null);
-  const [guestNameDraft, setGuestNameDraft] = useState(pvpAdapter?.username ?? 'Guest');
   const joinInputRef = useRef<HTMLInputElement | null>(null);
-
-  useEffect(() => {
-    if (pvpAdapter?.username) {
-      setGuestNameDraft(pvpAdapter.username);
-    }
-  }, [pvpAdapter?.username]);
 
   const listRooms = pvpAdapter?.listRooms;
   const fetchRooms = useCallback(async () => {
@@ -186,27 +179,6 @@ export function PvpOverlay({
           </div>
         ) : !pvpAdapter.roomCode ? (
           <div className="space-y-2.5">
-            {pvpAdapter.isGuest && pvpAdapter.onUpdateUsername && (
-              <div className="rounded-xl bg-black/35 border border-cyan-400/25 p-2.5 space-y-1.5">
-                <div className="text-[9.5px] font-bold uppercase text-cyan-300">
-                  Guest Display Name
-                </div>
-                <div className="flex items-center gap-2">
-                  <input
-                    type="text"
-                    maxLength={24}
-                    placeholder="Your name..."
-                    value={guestNameDraft}
-                    onChange={(e) => {
-                      setGuestNameDraft(e.target.value);
-                      pvpAdapter.onUpdateUsername?.(e.target.value);
-                    }}
-                    className="flex-1 h-8 px-2.5 rounded-lg bg-black/45 border border-white/15 text-[12px] font-semibold outline-none focus:border-cyan-400"
-                  />
-                </div>
-              </div>
-            )}
-
             <fieldset className="space-y-2 rounded-xl bg-black/35 border border-purple-400/20 p-2.5">
               <legend className="px-1 text-[11px] font-bold text-purple-200">Match mode</legend>
               <div className="flex gap-1.5">

@@ -14,7 +14,7 @@ import {
 
 export type { FsNode, FsNodeKind };
 
-export const FS_DB_STORE = 'win10_db/fs_nodes';
+export const FS_DB_STORE = 'win10_account_db/fs_nodes';
 
 const NOW = Date.now();
 
@@ -962,8 +962,4 @@ export function useRecycleBinHasItems(): boolean {
 
 export function useCanPasteFiles(parentId: string): boolean {
   return useFileSystemStore((state) => getPasteSources(state.nodes, state.clipboard, parentId).length > 0);
-}
-
-if (typeof window !== 'undefined') {
-  void useFileSystemStore.getState().hydrate();
 }

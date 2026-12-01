@@ -1,6 +1,6 @@
 import axios, { type AxiosInstance } from 'axios';
 
-export const AUTH_TOKEN_STORAGE_KEY = 'win10_auth_token';
+export const AUTH_TOKEN_STORAGE_KEY = 'win10_auth_token_v2';
 
 const apiBase = (import.meta.env.VITE_API_BASE ?? import.meta.env.VITE_YT_API_BASE ?? '')
   .trim()
@@ -15,6 +15,15 @@ export const ytApiClient = axios.create({
 });
 
 let unauthorizedHandler: (() => void) | null = null;
+let authToken: string | null = null;
+
+export function setApiToken(token: string | null) {
+  authToken = token;
+}
+
+export function getApiToken() {
+  return authToken;
+}
 
 export function setUnauthorizedHandler(handler: (() => void) | null): void {
   unauthorizedHandler = handler;
@@ -22,10 +31,8 @@ export function setUnauthorizedHandler(handler: (() => void) | null): void {
 
 function attachAuthInterceptors(client: AxiosInstance): void {
   client.interceptors.request.use((config) => {
-    const token =
-      typeof window !== 'undefined' ? window.localStorage.getItem(AUTH_TOKEN_STORAGE_KEY) : null;
-    if (token) {
-      config.headers.Authorization = `Bearer ${token}`;
+    if (authToken) {
+      config.headers.Authorization = `Bearer ${authToken}`;
     }
     return config;
   });
@@ -36,8 +43,8 @@ function attachAuthInterceptors(client: AxiosInstance): void {
       if (axios.isAxiosError(error) && error.response?.status === 401) {
         const url = error.config?.url ?? '';
         const isLoginAttempt =
-          url.includes('/api/auth/login') || url.includes('/api/auth/guest');
-        if (!isLoginAttempt) {
+          url.includes('/api/auth/login') || url.includes('/api/auth/signup');
+        if (!isLoginAttempt && authToken && error.config?.headers.Authorization === `Bearer ${authToken}`) {
           unauthorizedHandler?.();
         }
       }

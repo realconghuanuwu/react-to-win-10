@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { readAccountValue, writeAccountValue } from '../db/accountStorage';
 import { DESKTOP_APPS, type DesktopAppItem } from '../data/desktopApps';
 import type {
   GridSlot,
@@ -286,7 +287,7 @@ interface DesktopState {
   setUserName: (name: string) => void;
   syncSessionApps: (
     allowedApps: string[],
-    userType: 'sadmin' | 'rbac' | 'guest' | null,
+    userType: 'sadmin' | 'rbac' | null,
     username?: string,
   ) => void;
   updateStartMenuSettings: (updater: Partial<StartMenuSettings>) => void;
@@ -403,7 +404,7 @@ function windowMaximizedKey(appId: string): string {
 
 function readWindowMaximized(appId: string): boolean {
   try {
-    return typeof window !== 'undefined' && window.localStorage.getItem(windowMaximizedKey(appId)) === 'true';
+    return readAccountValue(windowMaximizedKey(appId)) === 'true';
   } catch {
     return false;
   }
@@ -472,7 +473,7 @@ export function findNextFreeSlot(
 }
 
 export const useDesktopStore = create<DesktopState>((set, get) => ({
-  apps: DESKTOP_APPS,
+  apps: [],
   isHydrated: false,
   selectedIconIds: [],
   iconPositions: DEFAULT_POSITIONS,
@@ -496,31 +497,10 @@ export const useDesktopStore = create<DesktopState>((set, get) => ({
   photosOpenNonce: 0,
   terminalStartProfile: 'cmd',
   terminalOpenNonce: 0,
-  brightness: (() => {
-    try {
-      const raw = typeof window !== 'undefined' ? window.localStorage.getItem('win10_brightness_v1') : null;
-      if (!raw) return 100;
-      const n = Number(raw);
-      return Number.isFinite(n) ? Math.max(20, Math.min(100, Math.round(n))) : 100;
-    } catch {
-      return 100;
-    }
-  })(),
+  brightness: 100,
   displayScale: 100,
-  lockPin: (() => {
-    try {
-      return typeof window !== 'undefined' ? window.localStorage.getItem('win10_lock_pin_v1') : null;
-    } catch {
-      return null;
-    }
-  })(),
-  userName: (() => {
-    try {
-      return (typeof window !== 'undefined' ? window.localStorage.getItem('win10_user_name_v1') : null) || 'User';
-    } catch {
-      return 'User';
-    }
-  })(),
+  lockPin: null,
+  userName: 'User',
   startMenuSettings: {
     showMoreTiles: false,
     showAppList: true,
@@ -566,99 +546,29 @@ export const useDesktopStore = create<DesktopState>((set, get) => ({
   appVolumes: {},
   calendarEvents: {},
   taskbarSettings: DEFAULT_TASKBAR_SETTINGS,
-  systemVolume: (() => {
-    try {
-      const raw = typeof window !== 'undefined' ? window.localStorage.getItem('win10_system_volume_v1') : null;
-      if (!raw) return 85;
-      const parsed = JSON.parse(raw) as { volume?: number };
-      return typeof parsed.volume === 'number' ? Math.max(0, Math.min(100, Math.round(parsed.volume))) : 85;
-    } catch {
-      return 85;
-    }
-  })(),
-  isSystemMuted: (() => {
-    try {
-      const raw = typeof window !== 'undefined' ? window.localStorage.getItem('win10_system_volume_v1') : null;
-      if (!raw) return false;
-      const parsed = JSON.parse(raw) as { muted?: boolean };
-      return Boolean(parsed.muted);
-    } catch {
-      return false;
-    }
-  })(),
-  soundEffectsEnabled: (() => {
-    try {
-      const raw = typeof window !== 'undefined' ? window.localStorage.getItem('win10_sound_effects_v1') : null;
-      return raw === null ? true : raw === 'true';
-    } catch {
-      return true;
-    }
-  })(),
-  windowSoundsEnabled: (() => {
-    try {
-      const raw = typeof window !== 'undefined' ? window.localStorage.getItem('win10_window_sounds_v1') : null;
-      return raw === 'true';
-    } catch {
-      return false;
-    }
-  })(),
+  systemVolume: 85,
+  isSystemMuted: false,
+  soundEffectsEnabled: true,
+  windowSoundsEnabled: false,
   usbConnected: false,
   usbDeviceName: 'SanDisk Ultra USB 3.0',
 
-  setSystemVolume: (volume) =>
-    set((state) => {
-      const clamped = Math.max(0, Math.min(100, Math.round(volume)));
-      const nextMuted = clamped === 0 ? true : false;
-      try {
-        window.localStorage.setItem(
-          'win10_system_volume_v1',
-          JSON.stringify({ volume: clamped, muted: nextMuted }),
-        );
-      } catch {
-        // ignore
-      }
-      return {
-        systemVolume: clamped,
-        isSystemMuted: clamped === 0 ? true : state.isSystemMuted && clamped > 0 ? false : nextMuted,
-      };
-    }),
+  setSystemVolume: (volume) => {
+    const clamped = Math.max(0, Math.min(100, Math.round(volume)));
+    set({ systemVolume: clamped, isSystemMuted: clamped === 0 });
+  },
 
   toggleSystemMute: () => {
     const wasMuted = get().isSystemMuted;
-    set((state) => {
-      const nextMuted = !state.isSystemMuted;
-      try {
-        window.localStorage.setItem(
-          'win10_system_volume_v1',
-          JSON.stringify({ volume: state.systemVolume, muted: nextMuted }),
-        );
-      } catch {
-        // ignore
-      }
-      return { isSystemMuted: nextMuted };
-    });
+    set({ isSystemMuted: !wasMuted });
     if (wasMuted && get().systemVolume > 0) {
       playSound('background');
     }
   },
 
-  setSoundEffectsEnabled: (enabled) => {
-    try {
-      window.localStorage.setItem('win10_sound_effects_v1', String(enabled));
-    } catch {
-      // ignore
-    }
-    set({ soundEffectsEnabled: enabled });
-  },
+  setSoundEffectsEnabled: (enabled) => set({ soundEffectsEnabled: enabled }),
 
-  setWindowSoundsEnabled: (enabled) => {
-    try {
-      window.localStorage.setItem('win10_window_sounds_v1', String(enabled));
-    } catch {
-      // ignore
-    }
-    set({ windowSoundsEnabled: enabled });
-  },
+  setWindowSoundsEnabled: (enabled) => set({ windowSoundsEnabled: enabled }),
 
   connectUsbDrive: (deviceName) => {
     const labelName = deviceName?.trim() || get().usbDeviceName || 'SanDisk Ultra USB 3.0';
@@ -708,23 +618,14 @@ export const useDesktopStore = create<DesktopState>((set, get) => ({
       },
     })),
 
-  setBrightness: (brightness) => {
-    const clamped = Math.max(20, Math.min(100, Math.round(brightness)));
-    try {
-      window.localStorage.setItem('win10_brightness_v1', String(clamped));
-    } catch {
-      // ignore
-    }
-    set({ brightness: clamped });
-  },
+  setBrightness: (brightness) => set({ brightness: Math.max(20, Math.min(100, Math.round(brightness))) }),
 
   setDisplayScale: (displayScale) => set({ displayScale }),
 
   setLockPin: (pin) => {
     const cleaned = pin ? pin.trim() : null;
     try {
-      if (cleaned) window.localStorage.setItem('win10_lock_pin_v1', cleaned);
-      else window.localStorage.removeItem('win10_lock_pin_v1');
+      writeAccountValue('lock-pin', cleaned);
     } catch {
       // ignore
     }
@@ -734,7 +635,7 @@ export const useDesktopStore = create<DesktopState>((set, get) => ({
   setUserName: (name) => {
     const trimmed = name.trim() || 'User';
     try {
-      window.localStorage.setItem('win10_user_name_v1', trimmed);
+      writeAccountValue('display-name', trimmed);
     } catch {
       // ignore
     }
@@ -742,6 +643,7 @@ export const useDesktopStore = create<DesktopState>((set, get) => ({
   },
 
   syncSessionApps: (allowedApps, userType, username) => {
+    const displayName = username ? readAccountValue('display-name') || username : undefined;
     const allowedSet = new Set(allowedApps);
     const filteredApps =
       userType === 'sadmin'
@@ -762,7 +664,7 @@ export const useDesktopStore = create<DesktopState>((set, get) => ({
         apps: filteredApps,
         windows: remainingWindows,
         activeAppId: activeStillValid,
-        ...(username ? { userName: username } : {}),
+        ...(displayName ? { userName: displayName } : {}),
       };
     });
   },
@@ -799,6 +701,7 @@ export const useDesktopStore = create<DesktopState>((set, get) => ({
           shortcutLabels: nextLabels,
           taskbarSettings: nextTaskbar,
           personalizationSettings: nextPersonalization,
+          lockPin: readAccountValue('lock-pin'),
           windows: currentWindows,
           isHydrated: true,
         };
@@ -1278,7 +1181,7 @@ export const useDesktopStore = create<DesktopState>((set, get) => ({
   setRenamingIconId: (id) => set({ renamingIconId: id, contextMenuPos: null }),
 
   renameShortcut: (id, newLabel) => {
-    const trimmed = newLabel.trim();
+    const trimmed = newLabel.trim().slice(0, 200);
     if (!trimmed) {
       set({ renamingIconId: null });
       return;
@@ -2207,11 +2110,10 @@ if (typeof window !== 'undefined') {
       const prior = previous.windows.find((item) => item.id === current.id);
       if (!prior || current.isMaximized === prior.isMaximized) continue;
       try {
-        window.localStorage.setItem(windowMaximizedKey(current.id), String(current.isMaximized));
+        writeAccountValue(windowMaximizedKey(current.id), String(current.isMaximized));
       } catch {
         // Keep window controls usable when browser storage is unavailable.
       }
     }
   });
-  void useDesktopStore.getState().hydrate();
 }

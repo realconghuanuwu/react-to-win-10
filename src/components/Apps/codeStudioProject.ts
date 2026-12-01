@@ -1,3 +1,4 @@
+import { readAccountValue, writeAccountValue } from '../../db/accountStorage';
 import type { FileSystemTree } from '@webcontainer/api';
 
 export type ProjectFiles = Record<string, string>;
@@ -66,7 +67,7 @@ export function validateNewPath(path: string, existingPaths: string[]) {
 
 export function loadProject(): ProjectFiles {
   try {
-    const saved: unknown = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? 'null');
+    const saved: unknown = JSON.parse(readAccountValue(STORAGE_KEY) ?? 'null');
     if (saved && typeof saved === 'object' && !Array.isArray(saved)) {
       const files: ProjectFiles = Object.create(null);
       for (const [path, value] of Object.entries(saved)) {
@@ -82,7 +83,7 @@ export function loadProject(): ProjectFiles {
 }
 
 export function saveProject(files: ProjectFiles) {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(files));
+  writeAccountValue(STORAGE_KEY, JSON.stringify(files));
 }
 
 export function toFileTree(files: ProjectFiles): FileSystemTree {

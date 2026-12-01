@@ -1,4 +1,4 @@
-import { apiClient, AUTH_TOKEN_STORAGE_KEY } from './http';
+import { apiClient, getApiToken } from './http';
 
 export interface RtcPeerInfo {
   peerId: string;
@@ -32,18 +32,14 @@ export async function listRtcRooms(): Promise<RtcRoomListItem[]> {
 
 export async function createRtcRoom(options?: {
   visibility?: RtcRoomVisibility;
-  username?: string;
 }): Promise<RtcRoomResponse> {
   const { data } = await apiClient.post<RtcRoomResponse>('/api/rtc/rooms', options ?? {});
   return data;
 }
 
-export async function joinRtcRoom(
-  roomCode: string,
-  options?: { username?: string },
-): Promise<RtcRoomResponse> {
+export async function joinRtcRoom(roomCode: string): Promise<RtcRoomResponse> {
   const code = roomCode.trim().toUpperCase();
-  const { data } = await apiClient.post<RtcRoomResponse>(`/api/rtc/rooms/${code}/join`, options ?? {});
+  const { data } = await apiClient.post<RtcRoomResponse>(`/api/rtc/rooms/${code}/join`);
   return data;
 }
 
@@ -84,8 +80,7 @@ export async function sendRtcRelay(
 
 export function buildRtcEventsUrl(roomCode: string, peerId: string): string {
   const base = (apiClient.defaults.baseURL ?? '').replace(/\/+$/, '');
-  const token =
-    typeof window !== 'undefined' ? window.localStorage.getItem(AUTH_TOKEN_STORAGE_KEY) ?? '' : '';
+  const token = getApiToken() ?? '';
   const params = new URLSearchParams({ peerId, token });
   return `${base}/api/rtc/rooms/${roomCode}/events?${params.toString()}`;
 }

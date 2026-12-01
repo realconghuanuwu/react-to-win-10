@@ -7,7 +7,7 @@ import type {
   SongRecord,
 } from '../types';
 
-function emptyStats(): PlayerProfileStats {
+export function emptyStats(): PlayerProfileStats {
   return {
     totalStars: 0,
     totalCrowns: 0,
@@ -45,6 +45,32 @@ function recomputeAggregates(
     bestCombo,
     records,
   };
+}
+
+export function addPianoResult(prev: PlayerProfileStats, run: {
+  songId: string;
+  mode: SaveMatchResultInput['mode'];
+  score: number;
+  maxCombo: number;
+  stars: number;
+  crowns: number;
+  playedAt: number;
+}): PlayerProfileStats {
+  const existing = prev.records[run.songId];
+  const shortBest = existing?.shortBest ?? 0;
+  const fullBest = existing?.fullBest ?? 0;
+  const nextRecord: SongRecord = {
+    songId: run.songId,
+    shortBest: run.mode === 'short' ? Math.max(shortBest, run.score) : shortBest,
+    fullBest: run.mode === 'full' ? Math.max(fullBest, run.score) : fullBest,
+    stars: Math.max(existing?.stars ?? 0, run.stars),
+    crowns: Math.max(existing?.crowns ?? 0, run.crowns),
+    playCount: (existing?.playCount ?? 0) + 1,
+    bestCombo: Math.max(existing?.bestCombo ?? 0, run.maxCombo),
+    lastPlayedAt: Math.max(existing?.lastPlayedAt ?? 0, run.playedAt),
+  };
+  const gainedXp = Math.max(15, Math.round(run.score * 0.15) + run.crowns * 40);
+  return recomputeAggregates({ ...prev.records, [run.songId]: nextRecord }, prev.gamesPlayed + 1, prev.xp + gainedXp);
 }
 
 export function createLocalStorageAdapter(
@@ -103,44 +129,11 @@ export function createLocalStorageAdapter(
   };
 
   const saveMatchResult = (input: SaveMatchResultInput): PlayerProfileStats => {
-    const prev = loadStats();
-    const existing = prev.records[input.song.id] ?? {
+    const nextStats = addPianoResult(loadStats(), {
       songId: input.song.id,
-      shortBest: 0,
-      fullBest: 0,
-      stars: 0,
-      crowns: 0,
-      playCount: 0,
-      bestCombo: 0,
-      lastPlayedAt: 0,
-    };
-
-    const nextRecord: SongRecord = {
-      songId: input.song.id,
-      shortBest:
-        input.mode === 'short'
-          ? Math.max(existing.shortBest, input.score)
-          : existing.shortBest,
-      fullBest:
-        input.mode === 'full' ? Math.max(existing.fullBest, input.score) : existing.fullBest,
-      stars: Math.max(existing.stars, input.starsEarned),
-      crowns: Math.max(existing.crowns, input.crownsEarned),
-      playCount: existing.playCount + 1,
-      bestCombo: Math.max(existing.bestCombo, input.maxCombo),
-      lastPlayedAt: Date.now(),
-    };
-
-    const nextRecords = {
-      ...prev.records,
-      [input.song.id]: nextRecord,
-    };
-
-    const gainedXp = Math.max(15, Math.round(input.score * 0.15) + input.crownsEarned * 40);
-    const nextStats = recomputeAggregates(
-      nextRecords,
-      prev.gamesPlayed + 1,
-      prev.xp + gainedXp,
-    );
+      mode: input.mode, score: input.score, maxCombo: input.maxCombo,
+      stars: input.starsEarned, crowns: input.crownsEarned, playedAt: Date.now(),
+    });
 
     if (typeof window !== 'undefined') {
       try {

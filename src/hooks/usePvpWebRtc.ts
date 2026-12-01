@@ -594,7 +594,7 @@ export function usePvpWebRtc({
       setError(null);
       try {
         await leaveRoom();
-        const res = await createRtcRoom({ visibility, username });
+        const res = await createRtcRoom({ visibility });
         configRef.current = initialConfig;
         configVersionRef.current = 1;
         setRoomConfig(initialConfig);
@@ -640,7 +640,7 @@ export function usePvpWebRtc({
       setError(null);
       try {
         await leaveRoom();
-        const res = await joinRtcRoom(code, { username });
+        const res = await joinRtcRoom(code);
         roomRef.current = {
           code: res.roomCode,
           peerId: res.peerId,

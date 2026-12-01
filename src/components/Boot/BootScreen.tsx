@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
 import { DESKTOP_APPS } from '../../data/desktopApps';
-import { useDesktopStore } from '../../store/useDesktopStore';
-import { useFileSystemStore } from '../../store/useFileSystemStore';
+import { useAuthStore } from '../../store/useAuthStore';
 import { playSound, preloadCoreSounds } from '../../utils/soundManager';
 
 const CRITICAL_WALLPAPERS = [
@@ -38,6 +37,7 @@ function preloadImage(src: string): Promise<void> {
 }
 
 export function BootScreen() {
+  const username = useAuthStore((state) => state.user?.username);
   const [progress, setProgress] = useState(0);
   const [fadingOut, setFadingOut] = useState(false);
   const [dismissed, setDismissed] = useState(false);
@@ -47,7 +47,7 @@ export function BootScreen() {
     preloadCoreSounds();
     const desktopIcons = DESKTOP_APPS.filter((a) => a.showOnDesktop !== false).map((a) => a.icon);
     const assetUrls = Array.from(new Set([...desktopIcons, ...CRITICAL_WALLPAPERS]));
-    const total = assetUrls.length + 1;
+    const total = assetUrls.length;
     let completed = 0;
 
     const tick = () => {
@@ -56,11 +56,6 @@ export function BootScreen() {
         setProgress(Math.min(100, Math.round((completed / total) * 100)));
       }
     };
-
-    const hydrateStores = Promise.all([
-      useDesktopStore.getState().hydrate(),
-      useFileSystemStore.getState().hydrate(),
-    ]).then(tick);
 
     const loadImages = Promise.all(
       assetUrls.map((url) => preloadImage(url).then(tick)),
@@ -75,7 +70,7 @@ export function BootScreen() {
     });
 
     Promise.race([
-      Promise.all([hydrateStores, loadImages, minDisplayDelay]),
+      Promise.all([loadImages, minDisplayDelay]),
       safetyTimeout,
     ]).then(() => {
       if (cancelled) return;
@@ -135,7 +130,7 @@ export function BootScreen() {
 
         {/* Username */}
         <p className="mt-4 text-[34px] font-light tracking-tight text-white drop-shadow">
-          User
+          {username}
         </p>
 
         {/* Windows 10 Ring Spinner + Welcome */}

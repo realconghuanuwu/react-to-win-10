@@ -34,6 +34,7 @@ export function MagicTilesGame({
   player,
   pvpAdapter,
   storageAdapter: customStorageAdapter,
+  progress,
   storageKeyPrefix = 'magic_tiles_v1',
   samplesBaseUrl = '/assets/piano-mp3',
   outputVolume = 1,
@@ -68,8 +69,12 @@ export function MagicTilesGame({
   );
   const initialSong = useRef(selectedSong);
   const [playMode, setPlayMode] = useState<PlayMode>('short');
-  const [stats, setStats] = useState<PlayerProfileStats>(() => storage.loadStats());
-  const [volume, setVolume] = useState<number>(() => storage.loadVolume());
+  const hasExternalProgress = progress !== undefined;
+  const [localStats, setStats] = useState<PlayerProfileStats>(() => progress?.stats ?? storage.loadStats());
+  const [localVolume, setLocalVolume] = useState<number>(() => progress?.volume ?? storage.loadVolume());
+  const stats = progress?.stats ?? localStats;
+  const volume = progress?.volume ?? localVolume;
+  const setVolume = progress?.onChangeVolume ?? setLocalVolume;
   const [previewingSongId, setPreviewingSongId] = useState<string | null>(null);
   const [loadingSongId, setLoadingSongId] = useState<string | null>(null);
   const [sampleProgress, setSampleProgress] = useState<{ loaded: number; total: number } | null>(
@@ -100,8 +105,8 @@ export function MagicTilesGame({
   }, [volume, outputVolume]);
 
   useEffect(() => {
-    storage.saveVolume(volume);
-  }, [storage, volume]);
+    if (!hasExternalProgress) storage.saveVolume(localVolume);
+  }, [hasExternalProgress, localVolume, storage]);
 
   useEffect(() => {
     return () => {
@@ -213,26 +218,28 @@ export function MagicTilesGame({
       crowns: number;
       completed: boolean;
     }) => {
-      const updated = storage.saveMatchResult({
-        song: selectedSong,
-        mode: playMode,
-        score: result.score,
-        maxCombo: result.maxCombo,
-        starsEarned: result.stars,
-        crownsEarned: result.crowns,
-      });
-      setStats(updated);
+      if (!hasExternalProgress) {
+        setStats(storage.saveMatchResult({
+          song: selectedSong,
+          mode: playMode,
+          score: result.score,
+          maxCombo: result.maxCombo,
+          starsEarned: result.stars,
+          crownsEarned: result.crowns,
+        }));
+      }
       setPhase(result.completed ? 'completed' : 'gameover');
       onMatchFinish?.({
         songId: selectedSong.id,
         mode: playMode,
         score: result.score,
+        maxCombo: result.maxCombo,
         stars: result.stars,
         crowns: result.crowns,
         completed: result.completed,
       });
     },
-    [onMatchFinish, playMode, selectedSong, storage],
+    [hasExternalProgress, onMatchFinish, playMode, selectedSong, storage],
   );
 
   const leaderboardEntries = useMemo(
@@ -345,7 +352,9 @@ export function MagicTilesGame({
                     stats={stats}
                     volume={volume}
                     onChangeVolume={setVolume}
-                  />
+                  >
+                    {progress?.profileContent}
+                  </ProfileView>
                 </m.div>
               )}
 
