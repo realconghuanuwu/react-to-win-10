@@ -224,6 +224,7 @@ export interface MagicTilesGameProps {
     volume: number;
     onChangeVolume: (volume: number) => void;
     profileContent?: ReactNode;
+    leaderboardContent?: ReactNode;
   };
   /** Prefix used by the default localStorage adapter. */
   storageKeyPrefix?: string;

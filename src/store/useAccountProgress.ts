@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { isAxiosError } from 'axios';
 import { apiClient } from '../api/http';
+import { queryClient, queryKeys } from '../api/queryClient';
 import {
   fetchDesktopProgress, fetchPianoHistory, fetchPianoProgress, saveDesktopProgress, savePianoRun,
   type DesktopSettings, type PianoHistoryPage, type PianoRun,
@@ -133,7 +134,10 @@ export function startAccountProgress(accountId: string) {
     // Retain the outbox until the corresponding server totals can be cached atomically.
     await commit(db!, { piano, history }, runs);
     const pendingRuns = pianoEntries(await outbox()).map((entry) => entry.run);
-    if (active()) useAccountProgress.setState({ piano, history, pendingRuns });
+    if (active()) {
+      useAccountProgress.setState({ piano, history, pendingRuns });
+      if (runs.length > 0) void queryClient.invalidateQueries({ queryKey: queryKeys.pianoLeaderboard });
+    }
   }
 
   async function syncActivity(entries: ProgressEntry[]) {

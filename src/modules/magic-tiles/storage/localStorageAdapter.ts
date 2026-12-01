@@ -6,6 +6,28 @@ import type {
   SaveMatchResultInput,
   SongRecord,
 } from '../types';
+import { DEFAULT_LANE_KEYS, isValidLaneKeys } from '../utils/laneKeys';
+
+export function loadLaneKeys(storageKeyPrefix: string): readonly string[] {
+  try {
+    const raw = window.localStorage.getItem(`${storageKeyPrefix}:laneKeys`);
+    if (raw) {
+      const keys: unknown = JSON.parse(raw);
+      if (isValidLaneKeys(keys)) return keys;
+    }
+  } catch {
+    // Fall back to the default controls when storage is unavailable.
+  }
+  return DEFAULT_LANE_KEYS;
+}
+
+export function saveLaneKeys(storageKeyPrefix: string, keys: readonly string[]): void {
+  try {
+    window.localStorage.setItem(`${storageKeyPrefix}:laneKeys`, JSON.stringify(keys));
+  } catch {
+    // The updated controls still work for the current session.
+  }
+}
 
 export function emptyStats(): PlayerProfileStats {
   return {

@@ -20,6 +20,22 @@ export interface PianoHistoryPage {
   nextCursor: string | null;
 }
 
+export type PianoLeaderboardSort = 'score' | 'songs';
+
+export interface PianoLeaderboardPlayer {
+  username: string;
+  totalScore: number;
+  songsPlayed: number;
+  totalPlays: number;
+}
+
+export async function fetchPianoLeaderboard(sort: PianoLeaderboardSort, signal: AbortSignal) {
+  const { data } = await apiClient.get<{ players: PianoLeaderboardPlayer[] }>('/api/progress/piano-tiles/leaderboard', {
+    params: { sort }, signal, timeout: 12000,
+  });
+  return data.players;
+}
+
 export async function fetchDesktopProgress(signal: AbortSignal) {
   const { data } = await apiClient.get<{ settings: DesktopSettings }>('/api/progress/desktop', { signal, timeout: 12000 });
   return data.settings;

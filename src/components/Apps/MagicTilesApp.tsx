@@ -12,6 +12,7 @@ import { queuePianoRun, setPianoVolume, useAccountProgress } from '../../store/u
 import { useDesktopStore } from '../../store/useDesktopStore';
 import { getDesktopAppVolume } from '../../utils/desktopAppVolume';
 import { PianoPlayHistory } from './PianoPlayHistory';
+import { PianoPlayerLeaderboard } from './PianoPlayerLeaderboard';
 
 const pvpSongIds = new Set(DEFAULT_MAGIC_TILES_SONGS.map((song) => song.id));
 
@@ -67,7 +68,13 @@ export function MagicTilesApp() {
       player={{ username: playerName }}
       pvpAdapter={pvpAdapter}
       samplesBaseUrl="/assets/piano-mp3"
-      progress={{ stats, volume, onChangeVolume: setPianoVolume, profileContent: <PianoPlayHistory /> }}
+      progress={{
+        stats,
+        volume,
+        onChangeVolume: setPianoVolume,
+        profileContent: <PianoPlayHistory />,
+        leaderboardContent: authUser ? <PianoPlayerLeaderboard viewerId={authUser.id} /> : undefined,
+      }}
       onMatchFinish={queuePianoRun}
       outputVolume={outputVolume}
       autoPreviewOnOpen

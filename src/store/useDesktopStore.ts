@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { DEFAULT_PERSONALIZATION_SETTINGS } from '../utils/wallpaper';
 import { readAccountValue, writeAccountValue } from '../db/accountStorage';
 import { DESKTOP_APPS, type DesktopAppItem } from '../data/desktopApps';
 import type {
@@ -169,15 +170,6 @@ const DEFAULT_POSITIONS: Record<string, GridSlot> = {
   word: { col: 1, row: 0 },
   excel: { col: 1, row: 1 },
   'yt-downloader': { col: 1, row: 2 },
-};
-
-export const DEFAULT_PERSONALIZATION_SETTINGS: PersonalizationSettings = {
-  backgroundType: 'picture',
-  wallpaper: '/assets/wallpapers/win10-hero.jpg',
-  customWallpapers: [],
-  backgroundFit: 'fill',
-  solidColor: '#0078d7',
-  accentColor: '#0078d7',
 };
 
 let hasLayoutMutated = false;
@@ -434,7 +426,7 @@ function createInitialWindowLayout(
   const isCompactField = appId === 'compact-field';
   const targetWidth = isCalc ? 340 : isMagicTiles ? 460 : isOffice || isStudio || isPdfTool || isCompactField ? 1120 : isPaint ? 1080 : isChrome ? 1040 : isPhotos ? 960 : isExplorer ? 940 : isSettings ? 880 : isTerminal ? 840 : DEFAULT_WIDTH;
   const targetHeight = isCalc ? 540 : isMagicTiles ? 740 : isOffice || isStudio || isPdfTool || isCompactField ? 700 : isPaint ? 680 : isChrome ? 680 : isPhotos ? 640 : isExplorer ? 600 : isSettings ? 600 : isTerminal ? 520 : DEFAULT_HEIGHT;
-  const minWidth = isCalc ? 320 : isMagicTiles ? 380 : isOffice || isPaint ? 680 : isChrome ? 520 : isPhotos || isExplorer ? 620 : isSettings ? 580 : isTerminal ? 520 : 320;
+  const minWidth = isCalc ? 320 : isMagicTiles ? Math.min(380, vw - 32) : isOffice || isPaint ? 680 : isChrome ? 520 : isPhotos || isExplorer ? 620 : isSettings ? 580 : isTerminal ? 520 : 320;
   const minHeight = isCalc ? 480 : isMagicTiles ? 560 : isOffice ? 460 : isPaint ? 420 : isStudio || isChrome ? 380 : isPdfTool || isCompactField ? 360 : isPhotos || isExplorer ? 400 : isSettings ? 420 : isTerminal ? 320 : 220;
 
   const width = Math.min(targetWidth, Math.max(minWidth, vw - 48));

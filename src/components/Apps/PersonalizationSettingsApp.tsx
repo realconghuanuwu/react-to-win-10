@@ -2,7 +2,6 @@ import { useAuthStore } from '../../store/useAuthStore';
 import { useAccountSyncLabel } from '../../store/useAccountProgress';
 import { useRef, useState, type ChangeEvent, type CSSProperties } from 'react';
 import {
-  DEFAULT_PERSONALIZATION_SETTINGS,
   useDesktopStore,
   type PersonalizationTab,
 } from '../../store/useDesktopStore';
@@ -15,6 +14,7 @@ import {
   playVolumeSliderChime,
   type Win10SoundCategory,
 } from '../../utils/soundManager';
+import { DEFAULT_PERSONALIZATION_SETTINGS, getWallpaperCssProps } from '../../utils/wallpaper';
 import { TaskbarSettingsPanel } from './TaskbarSettingsApp';
 
 const BUILT_IN_WALLPAPERS = [
@@ -92,34 +92,6 @@ const SYSTEM_FONTS = [
   { name: 'Georgia', family: 'Georgia, serif', desc: 'Screen-readable serif' },
   { name: 'Courier New', family: '"Courier New", monospace', desc: 'Fixed-width typewriter' },
 ];
-
-export function getWallpaperCssProps(
-  backgroundType: BackgroundType,
-  wallpaper: string,
-  backgroundFit: BackgroundFit,
-  solidColor: string,
-): CSSProperties {
-  if (backgroundType === 'solid') {
-    return {
-      backgroundColor: solidColor,
-      backgroundImage: 'none',
-    };
-  }
-
-  const fitStyles: Record<BackgroundFit, CSSProperties> = {
-    fill: { backgroundSize: 'cover', backgroundRepeat: 'no-repeat', backgroundPosition: 'center' },
-    fit: { backgroundSize: 'contain', backgroundRepeat: 'no-repeat', backgroundPosition: 'center' },
-    stretch: { backgroundSize: '100% 100%', backgroundRepeat: 'no-repeat', backgroundPosition: 'center' },
-    tile: { backgroundSize: 'auto', backgroundRepeat: 'repeat', backgroundPosition: 'top left' },
-    center: { backgroundSize: 'auto', backgroundRepeat: 'no-repeat', backgroundPosition: 'center' },
-  };
-
-  return {
-    backgroundColor: solidColor,
-    backgroundImage: `url("${wallpaper}")`,
-    ...fitStyles[backgroundFit],
-  };
-}
 
 function DesktopPreviewMockup({
   bgStyle,
@@ -443,7 +415,7 @@ export function PersonalizationSettingsApp() {
                           style={isSelected ? { outline: `2px solid ${personalization.accentColor}`, outlineOffset: '1px' } : undefined}
                           className="w-[74px] h-[74px] overflow-hidden bg-[#1a1a1a] hover:opacity-90 cursor-default"
                         >
-                          <img src={src} alt={`Wallpaper ${idx + 1}`} draggable={false} className="w-full h-full object-cover pointer-events-none" />
+                          <img src={src} alt={`Wallpaper ${idx + 1}`} loading="lazy" decoding="async" draggable={false} className="w-full h-full object-cover pointer-events-none" />
                         </button>
                       );
                     })}
@@ -557,7 +529,7 @@ export function PersonalizationSettingsApp() {
                     style={isActive ? { borderColor: personalization.accentColor } : undefined}
                     className="flex flex-col text-left bg-[#181818] border border-white/15 hover:border-white/40 overflow-hidden cursor-default"
                   >
-                    <img src={theme.wallpaper} alt={theme.name} className="w-full h-[100px] object-cover" />
+                    <img src={theme.wallpaper} alt={theme.name} loading="lazy" decoding="async" className="w-full h-[100px] object-cover" />
                     <div className="flex items-center justify-between px-3 py-2 text-[12.5px]">
                       <span>{theme.name}</span>
                       <span style={{ backgroundColor: theme.accentColor }} className="w-3.5 h-3.5 inline-block" />

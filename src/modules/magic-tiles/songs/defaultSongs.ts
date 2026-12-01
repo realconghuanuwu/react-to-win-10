@@ -7,6 +7,8 @@ import lanCuoiData from '../data/lanCuoiBeatmap.json';
 import lanCuoiCover from '../assets/lan-cuoi-cover.webp';
 import chacAiDoSeVeData from '../data/chacAiDoSeVeBeatmap.json';
 import chacAiDoSeVeCover from '../assets/chac-ai-do-se-ve-cover.webp';
+import emCuaNgayHomQuaData from '../data/emCuaNgayHomQuaBeatmap.json';
+import emCuaNgayHomQuaCover from '../assets/em-cua-ngay-hom-qua-cover.webp';
 import badAppleData from '../data/badAppleBeatmap.json';
 import badAppleCover from '../assets/bad-apple-cover.webp';
 import furEliseData from '../data/furEliseBeatmap.json';
@@ -105,6 +107,21 @@ export const DEFAULT_MAGIC_TILES_SONGS: MagicTilesSong[] = [
       gradientTo: '#0f172a',
       accent: '#bae6fd',
       motif: 'starry-bridge',
+    },
+  },
+  {
+    ...(emCuaNgayHomQuaData as MidiBeatmap),
+    category: 'V-Pop',
+    difficulty: 'Medium',
+    badge: 'NEW',
+    isFeatured: false,
+    coverImage: emCuaNgayHomQuaCover,
+    coverTheme: {
+      gradientFrom: '#38bdf8',
+      gradientVia: '#334155',
+      gradientTo: '#0f172a',
+      accent: '#7dd3fc',
+      motif: 'night-city',
     },
   },
   {
@@ -368,24 +385,27 @@ export const DEFAULT_MAGIC_TILES_SONGS: MagicTilesSong[] = [
   },
 ];
 
-export const DEFAULT_MAGIC_TILES_SELECTED_SONG =
-  DEFAULT_MAGIC_TILES_SONGS.find((song) => song.id === noiNayCoAnhData.id) ??
-  DEFAULT_MAGIC_TILES_SONGS[0];
+const songTitleCollator = new Intl.Collator('en', { sensitivity: 'base', ignorePunctuation: true });
 
-export function getSongOfTheDay(songs: MagicTilesSong[], now = new Date()): MagicTilesSong {
-  if (songs.length === 0) {
-    return DEFAULT_MAGIC_TILES_SONGS[0];
-  }
+export function compareSongTitles(a: MagicTilesSong, b: MagicTilesSong): number {
+  return songTitleCollator.compare(a.title, b.title);
+}
+
+export function getSongOfTheDay(songs: MagicTilesSong[], now = new Date()): MagicTilesSong | undefined {
+  if (songs.length === 0) return undefined;
   const dayIndex = Math.floor(
     Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()) / 86_400_000,
   );
   return songs[dayIndex % songs.length];
 }
 
-export function formatMidnightCountdown(now = new Date()): string {
+export function getNextMidnight(now: Date): number {
   const nextMidnight = new Date(now);
-  nextMidnight.setHours(24, 0, 0, 0);
-  const diffSec = Math.max(0, Math.floor((nextMidnight.getTime() - now.getTime()) / 1000));
+  return nextMidnight.setHours(24, 0, 0, 0);
+}
+
+export function formatMidnightCountdown(now = new Date()): string {
+  const diffSec = Math.max(0, Math.ceil((getNextMidnight(now) - now.getTime()) / 1000));
   const hrs = Math.floor(diffSec / 3600);
   const mins = Math.floor((diffSec % 3600) / 60);
   const secs = diffSec % 60;

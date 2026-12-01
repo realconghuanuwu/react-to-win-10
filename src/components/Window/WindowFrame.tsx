@@ -1,4 +1,5 @@
 import { Suspense, lazy, type PointerEvent as ReactPointerEvent } from 'react';
+import { LoadBoundary } from '../Boot/LoadBoundary';
 import { resolveDesktopAppIcon } from '../../data/desktopApps';
 import { useRecycleBinHasItems } from '../../store/useFileSystemStore';
 import {
@@ -7,20 +8,21 @@ import {
   type AppWindow,
   type SnapSide,
 } from '../../store/useDesktopStore';
-import { CalculatorApp } from '../Apps/CalculatorApp';
-import { ChromeApp } from '../Apps/ChromeApp';
-import { FileExplorerApp } from '../Apps/FileExplorerApp';
-import { MediaPlayerApp } from '../Apps/MediaPlayerApp';
-import { NotepadApp } from '../Apps/NotepadApp';
-import { PaintApp } from '../Apps/PaintApp';
-import { PhotosApp } from '../Apps/PhotosApp';
-import { PersonalizationSettingsApp } from '../Apps/PersonalizationSettingsApp';
-import { SnipApp } from '../Apps/SnipApp';
-import { TaskManagerApp } from '../Apps/TaskManagerApp';
-import { TerminalApp } from '../Apps/TerminalApp';
-import { YouTubeDownloaderApp } from '../Apps/YouTubeDownloaderApp';
-import { AdminPanelApp } from '../Apps/AdminPanelApp';
-import { MagicTilesApp } from '../Apps/MagicTilesApp';
+
+const CalculatorApp = lazy(() => import('../Apps/CalculatorApp').then((mod) => ({ default: mod.CalculatorApp })));
+const ChromeApp = lazy(() => import('../Apps/ChromeApp').then((mod) => ({ default: mod.ChromeApp })));
+const FileExplorerApp = lazy(() => import('../Apps/FileExplorerApp').then((mod) => ({ default: mod.FileExplorerApp })));
+const MediaPlayerApp = lazy(() => import('../Apps/MediaPlayerApp').then((mod) => ({ default: mod.MediaPlayerApp })));
+const NotepadApp = lazy(() => import('../Apps/NotepadApp').then((mod) => ({ default: mod.NotepadApp })));
+const PaintApp = lazy(() => import('../Apps/PaintApp').then((mod) => ({ default: mod.PaintApp })));
+const PhotosApp = lazy(() => import('../Apps/PhotosApp').then((mod) => ({ default: mod.PhotosApp })));
+const PersonalizationSettingsApp = lazy(() => import('../Apps/PersonalizationSettingsApp').then((mod) => ({ default: mod.PersonalizationSettingsApp })));
+const SnipApp = lazy(() => import('../Apps/SnipApp').then((mod) => ({ default: mod.SnipApp })));
+const TaskManagerApp = lazy(() => import('../Apps/TaskManagerApp').then((mod) => ({ default: mod.TaskManagerApp })));
+const TerminalApp = lazy(() => import('../Apps/TerminalApp').then((mod) => ({ default: mod.TerminalApp })));
+const YouTubeDownloaderApp = lazy(() => import('../Apps/YouTubeDownloaderApp').then((mod) => ({ default: mod.YouTubeDownloaderApp })));
+const AdminPanelApp = lazy(() => import('../Apps/AdminPanelApp').then((mod) => ({ default: mod.AdminPanelApp })));
+const MagicTilesApp = lazy(() => import('../Apps/MagicTilesApp').then((mod) => ({ default: mod.MagicTilesApp })));
 
 const OfficeApp = lazy(() =>
   import('../Apps/OfficeApp').then((mod) => ({ default: mod.OfficeApp })),
@@ -416,81 +418,87 @@ export function WindowFrame({ win, onSnapPreview, onSnapDrop }: WindowFrameProps
         </div>
       </header>
 
-      {appId === 'calculator' ? (
-        <CalculatorApp isActive={isActive} />
-      ) : appId === 'chrome' ? (
-        <ChromeApp windowId={win.id} />
-      ) : appId === 'notepad' ? (
-        <NotepadApp windowId={win.id} />
-      ) : appId === 'paint' ? (
-        <PaintApp windowId={win.id} />
-      ) : appId === 'code-studio' ? (
-        <Suspense fallback={<div className="grid flex-1 place-items-center text-sm text-white">Loading editor…</div>}>
-          <CodeStudioApp />
-        </Suspense>
-      ) : appId === 'word' || appId === 'excel' ? (
-        <Suspense
-          fallback={
-            <div className="flex-1 flex flex-col items-center justify-center bg-[#f3f2f1] text-[#323130] gap-3">
-              <img src={win.icon} alt="" className="w-12 h-12 object-contain" />
-              <span className="text-[13px] font-medium">
-                Starting Microsoft {appId === 'word' ? 'Word' : 'Excel'}...
-              </span>
-            </div>
-          }
-        >
-          <OfficeApp mode={appId} windowId={win.id} />
-        </Suspense>
-      ) : appId === 'settings' ? (
-        <PersonalizationSettingsApp />
-      ) : appId === 'task-manager' ? (
-        <TaskManagerApp />
-      ) : appId === 'yt-downloader' ? (
-        <YouTubeDownloaderApp />
-      ) : appId === 'media-player' ? (
-        <MediaPlayerApp windowId={win.id} />
-      ) : appId === 'photos' ? (
-        <PhotosApp windowId={win.id} />
-      ) : appId === 'snip' ? (
-        <SnipApp windowId={win.id} />
-      ) : appId === 'terminal' ? (
-        <TerminalApp windowId={win.id} />
-      ) : appId === 'magic-tiles' ? (
-        <MagicTilesApp />
-      ) : appId === 'compact-field' ? (
-        <Suspense fallback={<div className="grid flex-1 place-items-center text-sm text-white">Opening Compact Field…</div>}>
-          <CompactFieldApp windowId={win.id} />
-        </Suspense>
-      ) : appId === 'admin-panel' ? (
-        <AdminPanelApp />
-      ) : appId === 'pdf-tool' ? (
-        <Suspense fallback={<div className="grid flex-1 place-items-center text-sm text-white">Opening PDF Tool…</div>}>
-          <PdfToolApp />
-        </Suspense>
-      ) : isExplorerApp ? (
-        <FileExplorerApp
-          windowId={win.id}
-          initialFolderId={
-            appId === 'recycle-bin'
-              ? 'recycle-bin'
-              : appId === 'explorer'
-                ? explorerStartFolderId
-                : 'this-pc'
-          }
-        />
-      ) : (
-        <div className="flex-1 flex flex-col items-center justify-center bg-[#e6e6e6] p-6 overflow-hidden">
-          <img
-            src={win.icon}
-            alt={win.title}
-            draggable={false}
-            className="w-20 h-20 object-contain mb-4 pointer-events-none"
-          />
-          <p className="text-[19px] font-normal text-[#2b2b2b] tracking-tight text-center">
-            {win.title} coming soon
+      <LoadBoundary key={appId} fallback={
+        <p role="alert" className="grid flex-1 place-items-center px-4 text-center text-sm">
+          Could not open {win.title}. Reload this page to try again.
+        </p>
+      }>
+        <Suspense fallback={
+          <p role="status" className="grid flex-1 place-items-center px-4 text-center text-sm">
+            Opening {win.title}…
           </p>
-        </div>
-      )}
+        }>
+          {appId === 'calculator' ? (
+            <CalculatorApp isActive={isActive} />
+          ) : appId === 'chrome' ? (
+            <ChromeApp windowId={win.id} />
+          ) : appId === 'notepad' ? (
+            <NotepadApp windowId={win.id} />
+          ) : appId === 'paint' ? (
+            <PaintApp windowId={win.id} />
+          ) : appId === 'code-studio' ? (
+            <CodeStudioApp />
+          ) : appId === 'word' || appId === 'excel' ? (
+            <Suspense
+              fallback={
+                <div className="flex-1 flex flex-col items-center justify-center bg-[#f3f2f1] text-[#323130] gap-3">
+                  <img src={win.icon} alt="" className="w-12 h-12 object-contain" />
+                  <span className="text-[13px] font-medium">
+                    Starting Microsoft {appId === 'word' ? 'Word' : 'Excel'}...
+                  </span>
+                </div>
+              }
+            >
+              <OfficeApp mode={appId} windowId={win.id} />
+            </Suspense>
+          ) : appId === 'settings' ? (
+            <PersonalizationSettingsApp />
+          ) : appId === 'task-manager' ? (
+            <TaskManagerApp />
+          ) : appId === 'yt-downloader' ? (
+            <YouTubeDownloaderApp />
+          ) : appId === 'media-player' ? (
+            <MediaPlayerApp windowId={win.id} />
+          ) : appId === 'photos' ? (
+            <PhotosApp windowId={win.id} />
+          ) : appId === 'snip' ? (
+            <SnipApp windowId={win.id} />
+          ) : appId === 'terminal' ? (
+            <TerminalApp windowId={win.id} />
+          ) : appId === 'magic-tiles' ? (
+            <MagicTilesApp />
+          ) : appId === 'compact-field' ? (
+            <CompactFieldApp windowId={win.id} />
+          ) : appId === 'admin-panel' ? (
+            <AdminPanelApp />
+          ) : appId === 'pdf-tool' ? (
+            <PdfToolApp />
+          ) : isExplorerApp ? (
+            <FileExplorerApp
+              windowId={win.id}
+              initialFolderId={
+                appId === 'recycle-bin'
+                  ? 'recycle-bin'
+                  : appId === 'explorer'
+                    ? explorerStartFolderId
+                    : 'this-pc'
+              }
+            />
+          ) : (
+            <div className="flex-1 flex flex-col items-center justify-center bg-[#e6e6e6] p-6 overflow-hidden">
+              <img
+                src={win.icon}
+                alt={win.title}
+                draggable={false}
+                className="w-20 h-20 object-contain mb-4 pointer-events-none"
+              />
+              <p className="text-[19px] font-normal text-[#2b2b2b] tracking-tight text-center">
+                {win.title} coming soon
+              </p>
+            </div>
+          )}
+        </Suspense>
+      </LoadBoundary>
     </section>
   );
 }

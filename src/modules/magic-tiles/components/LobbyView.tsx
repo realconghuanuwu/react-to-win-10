@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { m } from 'motion/react';
 import type {
   MagicTilesPvpAdapter,
@@ -8,13 +8,12 @@ import type {
   SongCategory,
   SongDifficulty,
 } from '../types';
-import { formatMidnightCountdown, getSongOfTheDay } from '../songs/defaultSongs';
+import { compareSongTitles, formatMidnightCountdown } from '../songs/defaultSongs';
 import { formatTime, getActiveTileCount } from '../utils/scoring';
 import { CatAvatar, CrownIcon, StarIcon } from './Icons';
 import { SongCoverArt } from './SongCoverArt';
 
 const DIFFICULTIES: SongDifficulty[] = ['Easy', 'Medium', 'Hard', 'Super Hard'];
-const SONG_TITLE_COLLATOR = new Intl.Collator('en', { sensitivity: 'base', ignorePunctuation: true });
 
 function normalizeSearch(value: string): string {
   return value.toLowerCase().normalize('NFD').replace(/\p{Diacritic}/gu, '').replace(/đ/g, 'd');
@@ -22,6 +21,7 @@ function normalizeSearch(value: string): string {
 
 interface LobbyViewProps {
   songs: MagicTilesSong[];
+  dailySong?: MagicTilesSong;
   selectedSong: MagicTilesSong;
   playMode: PlayMode;
   stats: PlayerProfileStats;
@@ -39,6 +39,7 @@ interface LobbyViewProps {
 
 export function LobbyView({
   songs,
+  dailySong,
   selectedSong,
   playMode,
   stats,
@@ -78,22 +79,22 @@ export function LobbyView({
     return ['All', ...unique];
   }, [songs]);
 
-  const dailySong = useMemo(() => getSongOfTheDay(songs), [songs]);
   const hasFilters = Boolean(search.trim() || difficulty);
-  const showDaily = activeCategory === 'All' && !hasFilters;
+  const featuredSong = activeCategory === 'All' && !hasFilters ? dailySong : undefined;
 
   const filteredSongs = useMemo(() => {
     const terms = normalizeSearch(search).trim().split(/\s+/).filter(Boolean);
     return songs
       .filter((song) => {
+        if (song.id === featuredSong?.id) return false;
         if (activeCategory !== 'All' && song.category !== activeCategory) return false;
         if (difficulty && song.difficulty !== difficulty) return false;
         if (terms.length === 0) return true;
         const text = normalizeSearch(`${song.title} ${song.artist}`);
         return terms.every((term) => text.includes(term));
       })
-      .sort((a, b) => SONG_TITLE_COLLATOR.compare(a.title, b.title));
-  }, [activeCategory, difficulty, search, songs]);
+      .sort(compareSongTitles);
+  }, [activeCategory, difficulty, featuredSong, search, songs]);
 
   const renderSongCard = (song: MagicTilesSong) => {
     const rec = stats.records[song.id];
@@ -108,6 +109,7 @@ export function LobbyView({
 
     return (
       <div
+        key={song.id}
         className={`relative rounded-[6px] overflow-hidden flex items-center transition-[filter] ${
           isSelected ? 'mt-song-card-selected' : 'mt-song-card hover:brightness-110'
         }`}
@@ -388,23 +390,18 @@ export function LobbyView({
         onScroll={(e) => setShowScrollTop(e.currentTarget.scrollTop > 90)}
         className="relative flex-1 min-h-0 overflow-y-auto mt-scroll px-2 py-2 space-y-2"
       >
-        {filteredSongs.map((song) => (
-          <Fragment key={song.id}>
-            {showDaily && song.id === dailySong.id && (
-              <div className="mt-daily-banner rounded-[5px] px-3 py-1.5 flex items-center justify-between text-white">
-                <span className="text-[11.5px] font-extrabold tracking-wide">
-                  Song of the day
-                </span>
-                <span className="text-[10.5px] font-bold text-amber-50">
-                  Refresh in {countdown}
-                </span>
-              </div>
-            )}
-            {renderSongCard(song)}
-          </Fragment>
-        ))}
+        {featuredSong && (
+          <section aria-label="Song of the day" className="space-y-2">
+            <div className="mt-daily-banner rounded-[5px] px-3 py-1.5 flex items-center justify-between text-white">
+              <h2 className="text-[11.5px] font-extrabold tracking-wide">Song of the day</h2>
+              <span className="text-[10.5px] font-bold text-amber-50">Refresh in {countdown}</span>
+            </div>
+            {renderSongCard(featuredSong)}
+          </section>
+        )}
+        {filteredSongs.map(renderSongCard)}
 
-        {filteredSongs.length === 0 && (
+        {!featuredSong && filteredSongs.length === 0 && (
           <div className="px-3 py-7 text-center text-xs text-purple-100">
             <p role="status">No songs match these filters.</p>
             <button

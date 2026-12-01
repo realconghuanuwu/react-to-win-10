@@ -18,7 +18,7 @@ import {
 } from '../../store/useDesktopStore';
 import { resolveDesktopAppIcon } from '../../data/desktopApps';
 import { formatStorageBytes, useFileSystemStore, useRecycleBinHasItems } from '../../store/useFileSystemStore';
-import { getWallpaperCssProps } from '../Apps/PersonalizationSettingsApp';
+import { getWallpaperCssProps } from '../../utils/wallpaper';
 import { handleFileClipboardShortcut } from '../../utils/fileClipboardShortcuts';
 import { openVirtualFile } from '../../utils/openVirtualFile';
 import { getFileTypeInfo } from '../../utils/fileTypes';

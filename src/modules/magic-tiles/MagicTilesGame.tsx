@@ -8,8 +8,8 @@ import { LobbyView } from './components/LobbyView';
 import { ProfileView } from './components/ProfileView';
 import { PvpMatchIntro } from './components/PvpMatchIntro';
 import { PvpOverlay } from './components/PvpOverlay';
-import { DEFAULT_MAGIC_TILES_SELECTED_SONG, DEFAULT_MAGIC_TILES_SONGS } from './songs/defaultSongs';
-import { createLocalStorageAdapter } from './storage/localStorageAdapter';
+import { compareSongTitles, DEFAULT_MAGIC_TILES_SONGS, getNextMidnight, getSongOfTheDay } from './songs/defaultSongs';
+import { createLocalStorageAdapter, loadLaneKeys, saveLaneKeys } from './storage/localStorageAdapter';
 import type {
   GamePhase,
   LobbyTab,
@@ -47,6 +47,14 @@ export function MagicTilesGame({
     () => (customSongs && customSongs.length > 0 ? customSongs : DEFAULT_MAGIC_TILES_SONGS),
     [customSongs],
   );
+  const [dailyDate, setDailyDate] = useState(() => new Date());
+  const dailySong = useMemo(() => getSongOfTheDay(songs, dailyDate), [dailyDate, songs]);
+
+  useEffect(() => {
+    const untilMidnight = Math.max(0, getNextMidnight(dailyDate) - Date.now());
+    const timer = window.setTimeout(() => setDailyDate(new Date()), untilMidnight);
+    return () => window.clearTimeout(timer);
+  }, [dailyDate]);
 
   const storage = useMemo(
     () => customStorageAdapter ?? createLocalStorageAdapter(songs, storageKeyPrefix),
@@ -64,8 +72,8 @@ export function MagicTilesGame({
 
   const [lobbyTab, setLobbyTab] = useState<LobbyTab>('home');
   const [phase, setPhase] = useState<GamePhase>('menu');
-  const [selectedSong, setSelectedSong] = useState<MagicTilesSong>(() =>
-    songs === DEFAULT_MAGIC_TILES_SONGS ? DEFAULT_MAGIC_TILES_SELECTED_SONG : songs[0],
+  const [selectedSong, setSelectedSong] = useState<MagicTilesSong>(
+    () => dailySong ?? [...songs].sort(compareSongTitles)[0],
   );
   const initialSong = useRef(selectedSong);
   const [playMode, setPlayMode] = useState<PlayMode>('short');
@@ -75,6 +83,18 @@ export function MagicTilesGame({
   const stats = progress?.stats ?? localStats;
   const volume = progress?.volume ?? localVolume;
   const setVolume = progress?.onChangeVolume ?? setLocalVolume;
+  const [laneKeyConfig, setLaneKeyConfig] = useState<{ prefix: string; keys: readonly string[] }>(() => ({
+    prefix: storageKeyPrefix,
+    keys: loadLaneKeys(storageKeyPrefix),
+  }));
+  const laneKeys = useMemo(
+    () => laneKeyConfig.prefix === storageKeyPrefix ? laneKeyConfig.keys : loadLaneKeys(storageKeyPrefix),
+    [laneKeyConfig, storageKeyPrefix],
+  );
+  const changeLaneKeys = (keys: readonly string[]) => {
+    setLaneKeyConfig({ prefix: storageKeyPrefix, keys });
+    saveLaneKeys(storageKeyPrefix, keys);
+  };
   const [previewingSongId, setPreviewingSongId] = useState<string | null>(null);
   const [loadingSongId, setLoadingSongId] = useState<string | null>(null);
   const [sampleProgress, setSampleProgress] = useState<{ loaded: number; total: number } | null>(
@@ -316,6 +336,7 @@ export function MagicTilesGame({
                 >
                   <LobbyView
                     songs={songs}
+                    dailySong={dailySong}
                     selectedSong={selectedSong}
                     playMode={playMode}
                     stats={stats}
@@ -352,6 +373,8 @@ export function MagicTilesGame({
                     stats={stats}
                     volume={volume}
                     onChangeVolume={setVolume}
+                    laneKeys={laneKeys}
+                    onChangeLaneKeys={changeLaneKeys}
                   >
                     {progress?.profileContent}
                   </ProfileView>
@@ -369,6 +392,7 @@ export function MagicTilesGame({
                 >
                   <LeaderboardView
                     entries={leaderboardEntries}
+                    globalContent={progress?.leaderboardContent}
                     onPlaySongId={(songId) => {
                       const found = songs.find((s) => s.id === songId);
                       if (found) {
@@ -442,6 +466,7 @@ export function MagicTilesGame({
             synth={synthRef.current}
             bestScore={activeSongBest}
             volume={volume}
+            laneKeys={laneKeys}
             debugAutoPlay={canUseDebugMode ? debugAutoPlay : false}
             onToggleDebugAutoPlay={canUseDebugMode ? handleToggleDebugAutoPlay : undefined}
             onChangeVolume={setVolume}

@@ -1,14 +1,46 @@
+import { useState, type ReactNode } from 'react';
 import type { LeaderboardEntry } from '../types';
 import { CrownIcon, StarIcon } from './Icons';
 
 interface LeaderboardViewProps {
   entries: LeaderboardEntry[];
   onPlaySongId: (songId: string) => void;
+  globalContent?: ReactNode;
 }
 
-export function LeaderboardView({ entries, onPlaySongId }: LeaderboardViewProps) {
+export function LeaderboardView({ entries, onPlaySongId, globalContent }: LeaderboardViewProps) {
+  const [view, setView] = useState<'global' | 'personal'>('global');
+
   return (
     <div className="flex-1 min-h-0 overflow-y-auto mt-scroll p-3 space-y-2.5">
+      {globalContent && (
+        <div role="group" aria-label="Leaderboard scope" className="grid grid-cols-2 gap-1 rounded-lg border border-purple-400/25 bg-purple-950/70 p-1">
+          {([
+            ['global', 'All players'],
+            ['personal', 'Personal bests'],
+          ] as const).map(([value, label]) => (
+            <button
+              key={value}
+              type="button"
+              aria-pressed={view === value}
+              onClick={() => setView(value)}
+              className="min-h-9 rounded-md px-2 text-xs font-bold text-purple-100 hover:bg-purple-800/70 focus-visible:outline-2 focus-visible:outline-cyan-200 aria-pressed:bg-fuchsia-800 aria-pressed:text-white cursor-pointer"
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
+      {globalContent && view === 'global' ? globalContent : (
+        <PersonalLeaderboard entries={entries} onPlaySongId={onPlaySongId} />
+      )}
+    </div>
+  );
+}
+
+function PersonalLeaderboard({ entries, onPlaySongId }: Omit<LeaderboardViewProps, 'globalContent'>) {
+  return (
+    <section className="space-y-2.5">
       <div className="flex items-center justify-between px-1">
         <div>
           <div className="text-[14px] font-black text-white tracking-wide">
@@ -92,6 +124,6 @@ export function LeaderboardView({ entries, onPlaySongId }: LeaderboardViewProps)
           );
         })}
       </div>
-    </div>
+    </section>
   );
 }

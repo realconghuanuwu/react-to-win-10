@@ -19,4 +19,5 @@ export const queryKeys = {
   adminRoles: ['admin', 'roles'] as const,
   adminUsers: ['admin', 'users'] as const,
   adminActivity: ['admin', 'activity'] as const,
+  pianoLeaderboard: ['piano', 'leaderboard'] as const,
 };

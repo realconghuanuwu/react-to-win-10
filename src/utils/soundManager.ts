@@ -278,25 +278,6 @@ async function loadAudioBuffer(id: Win10SoundId): Promise<AudioBuffer | null> {
   return promise;
 }
 
-export function preloadCoreSounds(): void {
-  if (typeof window === 'undefined') return;
-  const coreIds: Win10SoundId[] = [
-    'notify',
-    'usb-insert',
-    'usb-remove',
-    'background',
-    'critical-stop',
-    'exclamation',
-    'recycle',
-    'unlock',
-    'logon',
-    'shutdown',
-  ];
-  for (const id of coreIds) {
-    void loadAudioBuffer(id);
-  }
-}
-
 export interface PlaySoundOptions {
   /** Bypass soundEffectsEnabled check (e.g. when previewing in Settings -> Sound) */
   force?: boolean;

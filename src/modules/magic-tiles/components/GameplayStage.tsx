@@ -12,6 +12,7 @@ import type {
   MidiTileNote,
   PlayMode,
 } from '../types';
+import { laneKeyLabel, normalizeLaneKey } from '../utils/laneKeys';
 import {
   evaluateMilestones,
   formatTime,
@@ -31,6 +32,7 @@ interface GameplayStageProps {
   synth: MidiPianoSynth;
   bestScore: number;
   volume: number;
+  laneKeys: readonly string[];
   debugAutoPlay?: boolean;
   onToggleDebugAutoPlay?: () => void;
   onChangeVolume: (vol: number) => void;
@@ -46,7 +48,6 @@ interface GameplayStageProps {
   onBackToLobby: () => void;
 }
 
-const LANE_KEYS = ['D', 'F', 'J', 'K'] as const;
 const BASE_SCROLL_SPEED = 670;
 const FIXED_TAP_HEIGHT = 104;
 const MIN_HOLD_HEIGHT = 104;
@@ -82,6 +83,7 @@ export function GameplayStage({
   synth,
   bestScore,
   volume,
+  laneKeys,
   debugAutoPlay = false,
   onToggleDebugAutoPlay,
   onChangeVolume,
@@ -464,41 +466,51 @@ export function GameplayStage({
     };
   }, [phase]);
 
-  // Keyboard bindings (D, F, J, K + Space/Enter on Ready)
+  // The configured lane keys can also start a run, alongside Space and Enter.
   useEffect(() => {
     if (phase !== 'playing' && phase !== 'ready') return;
-    const keyMap: Record<string, number> = { d: 0, f: 1, j: 2, k: 3 };
-    const downKeys = new Set<string>();
+    const downKeys = new Map<string, number>();
 
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.repeat) return;
-      const k = e.key.toLowerCase();
-      if (phase === 'ready' && (k === ' ' || k === 'enter' || k in keyMap)) {
+      if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || e.isComposing) return;
+      const key = normalizeLaneKey(e.key);
+      const lane = laneKeys.indexOf(key);
+      if (phase === 'ready' && (key === ' ' || key === 'Enter' || lane !== -1)) {
         e.preventDefault();
-        triggerReadyStartRef.current();
+        if (!e.repeat) triggerReadyStartRef.current();
         return;
       }
-      if (k in keyMap && !downKeys.has(k)) {
-        downKeys.add(k);
-        handleLanePressRef.current(keyMap[k]);
+      if (lane === -1) return;
+      e.preventDefault();
+      const physicalKey = e.code || key;
+      if (!e.repeat && !downKeys.has(physicalKey)) {
+        downKeys.set(physicalKey, lane);
+        handleLanePressRef.current(lane);
       }
     };
 
     const onKeyUp = (e: KeyboardEvent) => {
-      const k = e.key.toLowerCase();
-      if (k in keyMap) {
-        downKeys.delete(k);
-        handleLaneReleaseRef.current(keyMap[k]);
-      }
+      const physicalKey = e.code || normalizeLaneKey(e.key);
+      const lane = downKeys.get(physicalKey);
+      if (lane === undefined) return;
+      downKeys.delete(physicalKey);
+      handleLaneReleaseRef.current(lane);
+    };
+
+    const releaseKeys = () => {
+      for (const lane of downKeys.values()) handleLaneReleaseRef.current(lane);
+      downKeys.clear();
     };
 
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', releaseKeys);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', releaseKeys);
     };
-  }, [phase]);
+  }, [laneKeys, phase]);
 
   // 60fps Game Loop
   useEffect(() => {
@@ -909,7 +921,7 @@ export function GameplayStage({
                       : 'bg-white/15 border-white/35 text-white/90'
                   }`}
                 >
-                  {LANE_KEYS[lane]}
+                  {laneKeyLabel(laneKeys[lane])}
                 </span>
               </div>
             </div>

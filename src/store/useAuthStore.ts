@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import {
   fetchCurrentSession,
-  checkCurrentSession,
+  watchSessionEvents,
   loginWithCredentials,
   signUpWithCredentials,
   type AuthSessionResponse,
@@ -27,7 +27,7 @@ interface AuthState {
   login: (username: string, password: string) => Promise<boolean>;
   signUp: (username: string, password: string) => Promise<boolean>;
   refreshSession: () => Promise<void>;
-  logout: () => void;
+  logout: (message?: string) => void;
   clearError: () => void;
 }
 
@@ -35,26 +35,47 @@ const signedOut = { token: null, user: null, roles: [], allowedApps: [], error: 
 const SIGN_OUT_MESSAGE = 'win10_sign_out_message';
 
 export function monitorSession(token: string) {
-  const controller = new AbortController();
-  let pending = false;
-  const check = () => {
-    if (document.visibilityState !== 'visible' || !navigator.onLine || pending ||
-        useAuthStore.getState().token !== token || controller.signal.aborted) return;
-    pending = true;
-    void checkCurrentSession(controller.signal).catch(() => {
-      // The HTTP interceptor signs out on 401. A temporary connection error is retried.
-    }).finally(() => { pending = false; });
+  let controller: AbortController | undefined;
+  let retry: number | undefined;
+  let delay = 1_000;
+  let stopped = false;
+  const active = () => !stopped && useAuthStore.getState().token === token;
+  const connect = async () => {
+    if (!active() || controller || !navigator.onLine) return;
+    window.clearTimeout(retry);
+    const attempt = new AbortController();
+    controller = attempt;
+    try {
+      const result = await watchSessionEvents(token, attempt);
+      if (!active()) return;
+      if (result === 'revoked' || result === 'unauthorized') {
+        useAuthStore.getState().logout(result === 'revoked' ? 'Your session was revoked. Sign in again.' : undefined);
+        return;
+      }
+      delay = 1_000;
+    } catch {
+      // Transient failures reconnect with backoff. Only an explicit denial ends the session.
+    } finally {
+      controller = undefined;
+      if (active() && navigator.onLine) {
+        retry = window.setTimeout(() => void connect(), delay);
+        delay = Math.min(delay * 2, 30_000);
+      }
+    }
   };
-  const interval = window.setInterval(check, 5_000);
-  document.addEventListener('visibilitychange', check);
-  window.addEventListener('focus', check);
-  window.addEventListener('online', check);
+  const reconnect = () => { void connect(); };
+  const disconnect = () => {
+    window.clearTimeout(retry);
+    controller?.abort();
+  };
+  window.addEventListener('online', reconnect);
+  window.addEventListener('offline', disconnect);
+  reconnect();
   return () => {
-    controller.abort();
-    window.clearInterval(interval);
-    document.removeEventListener('visibilitychange', check);
-    window.removeEventListener('focus', check);
-    window.removeEventListener('online', check);
+    stopped = true;
+    disconnect();
+    window.removeEventListener('online', reconnect);
+    window.removeEventListener('offline', disconnect);
   };
 }
 
