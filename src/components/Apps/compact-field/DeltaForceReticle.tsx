@@ -14,10 +14,6 @@ const PEN_COLORS = {
 
 const RING_CIRCUMFERENCE = 2 * Math.PI * 13;
 
-function normalizeDeg(rad: number): number {
-  return (Math.atan2(Math.sin(rad), Math.cos(rad)) * 180) / Math.PI;
-}
-
 export function DeltaForceReticle({ hud }: Props) {
   const { aim, player } = hud;
   const [hitFlash, setHitFlash] = useState(false);
@@ -39,10 +35,6 @@ export function DeltaForceReticle({ hud }: Props) {
   const speedRatio = Math.max(0, Math.min(1, speedInt / 60));
   const angleClamped = Math.max(-12, Math.min(34, aim.barrelElevationDeg));
   const angleRatio = (angleClamped + 12) / 46;
-
-  // Top-down silhouette rotations relative to camera look direction
-  const hullRelDeg = -normalizeDeg(player.yaw - player.camYaw);
-  const turretRelDeg = -normalizeDeg(player.turretYaw - player.camYaw);
 
   return (
     <div className={`df-reticle-layer${isFirstPerson ? ' is-1p' : ' is-3p'}${aim.zoomed ? ' is-zoomed' : ''}`} aria-hidden="true">
