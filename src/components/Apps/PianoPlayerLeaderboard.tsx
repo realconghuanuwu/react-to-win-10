@@ -1,3 +1,4 @@
+import { Trophy20Filled } from '@fluentui/react-icons';
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { fetchPianoLeaderboard, type PianoLeaderboardSort } from '../../api/progressApi';
@@ -8,7 +9,11 @@ const sortOptions = [
   ['songs', 'Songs played'],
 ] as const;
 const numberFormat = new Intl.NumberFormat();
-const rankColors = ['bg-amber-400 text-amber-950', 'bg-slate-200 text-slate-950', 'bg-amber-700 text-white'];
+const podium = [
+  { label: 'Gold', className: 'bg-amber-950 text-amber-300' },
+  { label: 'Silver', className: 'bg-slate-800 text-slate-200' },
+  { label: 'Bronze', className: 'bg-orange-950 text-orange-300' },
+];
 
 export function PianoPlayerLeaderboard({ viewerId }: { viewerId: string }) {
   const [sort, setSort] = useState<PianoLeaderboardSort>('score');
@@ -68,23 +73,46 @@ export function PianoPlayerLeaderboard({ viewerId }: { viewerId: string }) {
               <tr>
                 <th scope="col" className="w-9 py-2 text-left">Rank</th>
                 <th scope="col" className="py-2 pl-1 text-left">Player</th>
-                <th scope="col" aria-sort={sort === 'songs' ? 'descending' : undefined} className="w-[18%] py-2 text-right">Songs</th>
-                <th scope="col" aria-sort={sort === 'score' ? 'descending' : undefined} className="w-[32%] py-2 text-right">Total score</th>
+                <th scope="col" aria-sort={sort === 'songs' ? 'descending' : undefined} className="w-9 py-2 text-right sm:w-[18%]">Songs</th>
+                <th scope="col" aria-sort={sort === 'score' ? 'descending' : undefined} className="w-[4.25rem] py-2 text-right sm:w-[32%]">Total score</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-purple-300/15">
               {query.data.map((player, index) => (
                 <tr key={player.username}>
                   <td className="py-2.5">
-                    <span className={`inline-flex size-7 items-center justify-center rounded-md font-black ${rankColors[index] ?? 'bg-purple-900 text-purple-100'}`}>
-                      {index + 1}
+                    <span className={`inline-flex size-7 items-center justify-center rounded-md font-black ${podium[index]?.className ?? 'bg-purple-900 text-purple-100'}`}>
+                      {podium[index] ? (
+                        <>
+                          <Trophy20Filled aria-hidden="true" />
+                          <span className="sr-only">Rank {index + 1}, {podium[index].label} trophy</span>
+                        </>
+                      ) : index + 1}
                     </span>
                   </td>
-                  <th scope="row" className="py-2.5 pl-1 pr-2 text-left">
-                    <span className="block break-words font-bold text-white">{player.username}</span>
-                    <span className="block text-[10px] font-normal text-purple-100/80">
-                      {numberFormat.format(player.totalPlays)} {player.totalPlays === 1 ? 'play' : 'plays'}
-                    </span>
+                  <th scope="row" className="py-2.5 pl-1 pr-1 text-left sm:pr-2">
+                    <div className="flex items-center gap-1.5 sm:gap-2">
+                      <div aria-hidden="true" className="relative grid size-6 shrink-0 place-items-center overflow-hidden rounded-full border border-purple-300/40 bg-purple-800 text-[10px] font-bold text-purple-100 sm:size-7">
+                        {Array.from(player.username)[0]?.toUpperCase()}
+                        {player.avatarUrl && (
+                          <img
+                            key={player.avatarUrl}
+                            src={player.avatarUrl}
+                            alt=""
+                            loading="lazy"
+                            decoding="async"
+                            onError={(event) => { event.currentTarget.hidden = true; }}
+                            className="absolute inset-0 size-full object-cover"
+                          />
+                        )}
+                      </div>
+                      <div className="min-w-0">
+                        <span className="block break-words font-bold text-white">{player.username}</span>
+                        <span className="block text-[10px] font-normal text-purple-100/80">
+                          {numberFormat.format(player.totalPlays)} {player.totalPlays === 1 ? 'play' : 'plays'}
+                        </span>
+                      </div>
+                    </div>
                   </th>
                   <td className={`py-2.5 text-right ${sort === 'songs' ? 'font-black text-cyan-200' : 'text-purple-100'}`}>
                     {numberFormat.format(player.songsPlayed)}

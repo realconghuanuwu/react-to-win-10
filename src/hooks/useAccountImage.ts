@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { fetchAccountImage, saveAccountImage, type AccountImageKind } from '../api/accountImagesApi';
 import { extractAxiosErrorMessage } from '../api/http';
+import { queryKeys } from '../api/queryClient';
 import { useAuthStore } from '../store/useAuthStore';
 import { useDesktopStore } from '../store/useDesktopStore';
 
@@ -44,6 +45,8 @@ export function useSaveAccountImage(kind: AccountImageKind) {
           backgroundType: 'picture',
           useAccountWallpaper: true,
         });
+      } else {
+        void queryClient.invalidateQueries({ queryKey: queryKeys.pianoLeaderboard });
       }
     },
   });

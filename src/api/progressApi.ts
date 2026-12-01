@@ -24,6 +24,7 @@ export type PianoLeaderboardSort = 'score' | 'songs';
 
 export interface PianoLeaderboardPlayer {
   username: string;
+  avatarUrl?: string | null;
   totalScore: number;
   songsPlayed: number;
   totalPlays: number;
