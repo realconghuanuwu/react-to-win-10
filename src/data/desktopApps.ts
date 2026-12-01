@@ -143,8 +143,8 @@ export const DESKTOP_APPS: DesktopAppItem[] = [
   },
   {
     id: 'magic-tiles',
-    name: 'Magic Tiles 3',
-    icon: '/assets/icons/magic-tiles.svg',
+    name: 'Piano Tiles',
+    icon: '/assets/icons/piano-tiles.svg',
     showOnDesktop: true,
   },
   {

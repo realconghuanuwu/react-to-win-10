@@ -1,4 +1,4 @@
-# Guide: Converting a MIDI File into a Magic Tiles Song
+# Guide: Converting a MIDI File into a Piano Tiles Song
 
 This document defines the exact, self-contained workflow for an AI agent or developer to convert a `.mid` / `.midi` file into a playable beatmap JSON and register it in this module.
 

@@ -373,7 +373,7 @@ export function MagicTilesGame({
 
             {/* Bottom 3-Tab Navigation Bar matching Image 3 */}
             <nav
-              aria-label="Magic Tiles Navigation"
+              aria-label="Piano Tiles Navigation"
               className="relative z-20 grid grid-cols-3 h-[58px] bg-[#1a0732] border-t border-purple-400/30 shrink-0"
             >
               {(
