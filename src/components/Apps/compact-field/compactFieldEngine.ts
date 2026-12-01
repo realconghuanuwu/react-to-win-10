@@ -1044,6 +1044,17 @@ export function createCompactField({
     }
   }
 
+  const renderIntervalMs = 1000 / 60;
+  let nextRenderAt = 0;
+
+  function renderFrame(now: number) {
+    // Allow for timestamp jitter on displays running at exactly 60 Hz.
+    if (now + 0.5 < nextRenderAt) return;
+    if (now - nextRenderAt >= renderIntervalMs) nextRenderAt = now;
+    nextRenderAt += renderIntervalMs;
+    renderer.render(scene, camera);
+  }
+
   let previousFrame: number | undefined;
   renderer.setAnimationLoop((now) => {
     if (!player) return;
@@ -1211,7 +1222,7 @@ export function createCompactField({
       }
       battlefield.update(now * 0.001, dt, player.alive ? [player] : undefined, camera.position, zoomed);
       if (player.alive) updateBarrelReadout(enemyRoots);
-      renderer.render(scene, camera);
+      renderFrame(now);
 
       hudTimer += dt;
       if (hudTimer >= 0.05) {
@@ -1452,7 +1463,7 @@ export function createCompactField({
     }
     battlefield.update(now * 0.001, dt, tanks, camera.position, zoomed);
     if (player.alive) updateBarrelReadout(enemyRoots);
-    renderer.render(scene, camera);
+    renderFrame(now);
 
     if (networkRole === 'host' && dt > 0) {
       worldStateTimer += dt;

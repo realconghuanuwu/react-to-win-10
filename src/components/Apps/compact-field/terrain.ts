@@ -953,7 +953,7 @@ export function buildBattlefield(
     });
   }
 
-  const grassChunks: Array<{ inst: THREE.InstancedMesh; cx: number; cz: number }> = [];
+  const grassChunks: Array<{ inst: THREE.InstancedMesh; fullCount: number; cx: number; cz: number }> = [];
   const grassDummy = new THREE.Object3D();
   const buildFoliageChunks = (
     buckets: GrassItem[][],
@@ -984,6 +984,7 @@ export function buildBattlefield(
       const cxIdx = idx % CHUNKS;
       grassChunks.push({
         inst,
+        fullCount: bucket.length,
         cx: -MAP_HALF + (cxIdx + 0.5) * chunkSize,
         cz: -MAP_HALF + (czIdx + 0.5) * chunkSize,
       });
@@ -1196,7 +1197,13 @@ export function buildBattlefield(
           const chunk = grassChunks[i];
           const dx = chunk.cx - camPos.x;
           const dz = chunk.cz - camPos.z;
-          chunk.inst.visible = dx * dx + dz * dz <= cullLimitSq;
+          const distanceSq = dx * dx + dz * dz;
+          chunk.inst.visible = distanceSq <= cullLimitSq;
+          if (chunk.inst.visible) {
+            // Instances are already in random placement order, so a prefix stays evenly scattered.
+            const density = 1 - 0.75 * THREE.MathUtils.smoothstep(Math.sqrt(distanceSq), 30, 75);
+            chunk.inst.count = Math.ceil(chunk.fullCount * density);
+          }
         }
       }
 
