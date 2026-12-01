@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import {
   fetchCurrentSession,
+  checkCurrentSession,
   loginWithCredentials,
   signUpWithCredentials,
   type AuthSessionResponse,
@@ -31,6 +32,31 @@ interface AuthState {
 }
 
 const signedOut = { token: null, user: null, roles: [], allowedApps: [], error: null, isSubmitting: false };
+const SIGN_OUT_MESSAGE = 'win10_sign_out_message';
+
+export function monitorSession(token: string) {
+  const controller = new AbortController();
+  let pending = false;
+  const check = () => {
+    if (document.visibilityState !== 'visible' || !navigator.onLine || pending ||
+        useAuthStore.getState().token !== token || controller.signal.aborted) return;
+    pending = true;
+    void checkCurrentSession(controller.signal).catch(() => {
+      // The HTTP interceptor signs out on 401. A temporary connection error is retried.
+    }).finally(() => { pending = false; });
+  };
+  const interval = window.setInterval(check, 5_000);
+  document.addEventListener('visibilitychange', check);
+  window.addEventListener('focus', check);
+  window.addEventListener('online', check);
+  return () => {
+    controller.abort();
+    window.clearInterval(interval);
+    document.removeEventListener('visibilitychange', check);
+    window.removeEventListener('focus', check);
+    window.removeEventListener('online', check);
+  };
+}
 
 export const useAuthStore = create<AuthState>((set, get) => {
   let initializing: Promise<void> | null = null;
@@ -45,16 +71,19 @@ export const useAuthStore = create<AuthState>((set, get) => {
     });
   };
 
-  const logout = () => {
+  const logout = (message?: string) => {
     const { token, user } = get();
     setApiToken(null);
     if (window.localStorage.getItem(AUTH_TOKEN_STORAGE_KEY) === token) {
       window.localStorage.removeItem(AUTH_TOKEN_STORAGE_KEY);
     }
     queryClient.clear();
-    set({ ...signedOut, status: 'unauthenticated' });
+    set({ ...signedOut, status: 'unauthenticated', error: message ?? null });
     // The desktop stores and asynchronous file operations are bound to one account per page.
-    if (user) window.location.reload();
+    if (user) {
+      if (message) window.sessionStorage.setItem(SIGN_OUT_MESSAGE, message);
+      window.location.reload();
+    }
   };
 
   setUnauthorizedHandler(logout);
@@ -92,7 +121,9 @@ export const useAuthStore = create<AuthState>((set, get) => {
         set({ setupBlocked: false });
         const token = window.localStorage.getItem(AUTH_TOKEN_STORAGE_KEY);
         if (!token) {
-          set({ ...signedOut, status: 'unauthenticated' });
+          const message = window.sessionStorage.getItem(SIGN_OUT_MESSAGE);
+          window.sessionStorage.removeItem(SIGN_OUT_MESSAGE);
+          set({ ...signedOut, status: 'unauthenticated', error: message });
           return;
         }
         setApiToken(token);

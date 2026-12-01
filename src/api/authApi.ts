@@ -40,3 +40,7 @@ export async function fetchCurrentSession(): Promise<AuthSessionResponse> {
   const { data } = await apiClient.get<AuthSessionResponse>('/api/auth/me');
   return data;
 }
+
+export async function checkCurrentSession(signal: AbortSignal) {
+  await apiClient.get('/api/auth/session', { signal, timeout: 4_500 });
+}

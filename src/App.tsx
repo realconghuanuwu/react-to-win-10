@@ -6,7 +6,7 @@ import { Desktop } from './components/Desktop/Desktop';
 import { Taskbar } from './components/Taskbar/Taskbar';
 import { WindowManager } from './components/Window/WindowManager';
 import { SystemOverlays } from './components/System/SystemOverlays';
-import { useAuthStore } from './store/useAuthStore';
+import { monitorSession, useAuthStore } from './store/useAuthStore';
 import { refreshAccountProgress, startAccountProgress } from './store/useAccountProgress';
 import { useDesktopStore } from './store/useDesktopStore';
 import { useFileSystemStore } from './store/useFileSystemStore';
@@ -29,6 +29,7 @@ interface NavigatorWithUsb extends Navigator {
 export function App() {
   const authStatus = useAuthStore((s) => s.status);
   const authUser = useAuthStore((s) => s.user);
+  const token = useAuthStore((s) => s.token);
   const accountId = authUser?.id;
   const allowedApps = useAuthStore((s) => s.allowedApps);
   const initializeAuth = useAuthStore((s) => s.initialize);
@@ -39,6 +40,10 @@ export function App() {
   useEffect(() => {
     void initializeAuth();
   }, [initializeAuth]);
+
+  useEffect(() => {
+    if (authStatus === 'authenticated' && token) return monitorSession(token);
+  }, [authStatus, token]);
 
   useEffect(() => {
     if (authStatus === 'authenticated' && authUser) {

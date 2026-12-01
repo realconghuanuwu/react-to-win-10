@@ -472,6 +472,17 @@ export function findNextFreeSlot(
   return { col: 0, row: 0 };
 }
 
+const appLaunchObservers = new Set<(appId: string) => void>();
+
+export function watchAppLaunches(observer: (appId: string) => void) {
+  appLaunchObservers.add(observer);
+  return () => { appLaunchObservers.delete(observer); };
+}
+
+function recordAppLaunch(appId: string) {
+  for (const observer of appLaunchObservers) observer(appId);
+}
+
 export const useDesktopStore = create<DesktopState>((set, get) => ({
   apps: [],
   isHydrated: false,
@@ -973,6 +984,7 @@ export const useDesktopStore = create<DesktopState>((set, get) => ({
     set((state) => {
       const app = state.apps.find((item) => item.id === 'settings');
       if (!app) return state;
+      recordAppLaunch(app.id);
       const displayTitle = state.shortcutLabels[app.id] ?? app.name;
       const nextZ = state.topZIndex + 1;
       const existing = state.windows.find(
@@ -1204,6 +1216,7 @@ export const useDesktopStore = create<DesktopState>((set, get) => ({
     set((state) => {
       const app = state.apps.find((item) => item.id === id);
       if (!app) return state;
+      recordAppLaunch(app.id);
 
       const displayTitle = state.shortcutLabels[app.id] ?? app.name;
       const nextZ = state.topZIndex + 1;
@@ -1269,6 +1282,7 @@ export const useDesktopStore = create<DesktopState>((set, get) => ({
     set((state) => {
       const app = state.apps.find((item) => item.id === appId);
       if (!app) return state;
+      recordAppLaunch(app.id);
 
       const nextZ = state.topZIndex + 1;
       const existing = state.windows.find(
@@ -1321,6 +1335,7 @@ export const useDesktopStore = create<DesktopState>((set, get) => ({
     set((state) => {
       const app = state.apps.find((item) => item.id === 'media-player');
       if (!app) return state;
+      recordAppLaunch(app.id);
 
       const nextZ = state.topZIndex + 1;
       const existing = state.windows.find(
@@ -1373,6 +1388,7 @@ export const useDesktopStore = create<DesktopState>((set, get) => ({
     set((state) => {
       const app = state.apps.find((item) => item.id === 'notepad');
       if (!app) return state;
+      recordAppLaunch(app.id);
 
       const nextZ = state.topZIndex + 1;
       const existing = state.windows.find(
@@ -1425,6 +1441,7 @@ export const useDesktopStore = create<DesktopState>((set, get) => ({
     set((state) => {
       const app = state.apps.find((item) => item.id === 'paint');
       if (!app) return state;
+      recordAppLaunch(app.id);
 
       const nextZ = state.topZIndex + 1;
       const existing = state.windows.find(
@@ -1477,6 +1494,7 @@ export const useDesktopStore = create<DesktopState>((set, get) => ({
     set((state) => {
       const app = state.apps.find((item) => item.id === 'photos');
       if (!app) return state;
+      recordAppLaunch(app.id);
 
       const nextZ = state.topZIndex + 1;
       const existing = state.windows.find(
@@ -1529,6 +1547,7 @@ export const useDesktopStore = create<DesktopState>((set, get) => ({
     set((state) => {
       const app = state.apps.find((item) => item.id === 'terminal');
       if (!app) return state;
+      recordAppLaunch(app.id);
 
       const nextZ = state.topZIndex + 1;
       const existing = state.windows.find(
@@ -1587,6 +1606,7 @@ export const useDesktopStore = create<DesktopState>((set, get) => ({
       if (matching.length === 0) {
         const app = state.apps.find((item) => item.id === id);
         if (!app) return state;
+        recordAppLaunch(app.id);
         const displayTitle = state.shortcutLabels[app.id] ?? app.name;
         const nextZ = state.topZIndex + 1;
         const layout = createInitialWindowLayout(

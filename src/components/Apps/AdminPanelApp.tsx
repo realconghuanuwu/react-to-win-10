@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Button, Dialog, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle } from '@fluentui/react-components';
 import {
   createAdminRole,
   createAdminUser,
@@ -8,6 +9,7 @@ import {
   fetchAdminApps,
   fetchAdminRoles,
   fetchAdminUsers,
+  revokeAdminUserSessions,
   updateAdminRole,
   updateAdminUser,
   type AdminRole,
@@ -16,8 +18,9 @@ import {
 import { extractAxiosErrorMessage } from '../../api/http';
 import { queryKeys } from '../../api/queryClient';
 import { useAuthStore } from '../../store/useAuthStore';
+import { AdminActivityTab } from './AdminActivityTab';
 
-type Tab = 'users' | 'roles';
+type Tab = 'users' | 'roles' | 'activity';
 
 export function AdminPanelApp() {
   const currentUser = useAuthStore((s) => s.user);
@@ -27,6 +30,7 @@ export function AdminPanelApp() {
   const [tab, setTab] = useState<Tab>('users');
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [revokeTarget, setRevokeTarget] = useState<AdminUser | null>(null);
 
   // Create User form
   const [newUsername, setNewUsername] = useState('');
@@ -106,11 +110,29 @@ export function AdminPanelApp() {
       updateAdminUser(id, payload),
     onSuccess: async () => {
       setError(null);
-      await queryClient.invalidateQueries({ queryKey: queryKeys.adminUsers });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.adminUsers }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.adminActivity }),
+      ]);
     },
     onError: async (err) => {
       setNotice(null);
       setError(await extractAxiosErrorMessage(err, 'Failed to update user'));
+    },
+  });
+
+  const revokeSessionsMutation = useMutation({
+    mutationFn: (user: AdminUser) => revokeAdminUserSessions(user.id),
+    onSuccess: async (_data, user) => {
+      setRevokeTarget(null);
+      setError(null);
+      setNotice(`Signed out ${user.username} on all devices.`);
+      await queryClient.invalidateQueries({ queryKey: queryKeys.adminActivity });
+    },
+    onError: async (err) => {
+      setRevokeTarget(null);
+      setNotice(null);
+      setError(await extractAxiosErrorMessage(err, 'Could not revoke sessions'));
     },
   });
 
@@ -186,6 +208,10 @@ export function AdminPanelApp() {
   const handleRefresh = () => {
     setError(null);
     setNotice(null);
+    if (tab === 'activity') {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.adminActivity });
+      return;
+    }
     void Promise.all([appsQuery.refetch(), rolesQuery.refetch(), usersQuery.refetch()]);
   };
 
@@ -247,14 +273,14 @@ export function AdminPanelApp() {
   return (
     <div className="flex-1 flex flex-col bg-[#1b1b1b] text-white overflow-hidden select-none">
       {/* Top Header & Tabs */}
-      <div className="flex items-center justify-between px-4 py-2.5 bg-[#252525] border-b border-[#383838]">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 bg-[#252525] border-b border-[#383838]">
         <div>
           <div className="text-[14px] font-semibold">Security &amp; RBAC Administration</div>
           <div className="text-[11px] text-white/60">
             Signed in as <span className="text-[#4cc2ff]">{currentUser.username}</span> (sadmin)
           </div>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={() => setTab('users')}
@@ -279,6 +305,16 @@ export function AdminPanelApp() {
           </button>
           <button
             type="button"
+            aria-pressed={tab === 'activity'}
+            onClick={() => setTab('activity')}
+            className={`px-3 py-1.5 text-[12px] border focus-visible:outline-2 focus-visible:outline-[#69bfff] ${
+              tab === 'activity' ? 'bg-[#0069bd] border-[#0078d7] text-white' : 'bg-[#2d2d2d] border-[#454545] text-white/80 hover:bg-[#383838]'
+            }`}
+          >
+            Activity Logs
+          </button>
+          <button
+            type="button"
             onClick={handleRefresh}
             className="px-2.5 py-1.5 text-[12px] bg-[#2d2d2d] border border-[#454545] hover:bg-[#383838]"
           >
@@ -286,6 +322,26 @@ export function AdminPanelApp() {
           </button>
         </div>
       </div>
+
+      <Dialog modalType="alert" open={revokeTarget !== null} onOpenChange={(_event, data) => {
+        if (!data.open && !revokeSessionsMutation.isPending) setRevokeTarget(null);
+      }}>
+        <DialogSurface>
+          <DialogBody>
+            <DialogTitle>Revoke sessions for {revokeTarget?.username}?</DialogTitle>
+            <DialogContent>
+              This signs the user out on every device. They can sign in again with their current password.
+            </DialogContent>
+            <DialogActions>
+              <Button autoFocus disabled={revokeSessionsMutation.isPending} onClick={() => setRevokeTarget(null)}>Cancel</Button>
+              <Button appearance="primary" disabled={revokeSessionsMutation.isPending}
+                onClick={() => { if (revokeTarget) revokeSessionsMutation.mutate(revokeTarget); }}>
+                {revokeSessionsMutation.isPending ? 'Revoking…' : 'Revoke sessions'}
+              </Button>
+            </DialogActions>
+          </DialogBody>
+        </DialogSurface>
+      </Dialog>
 
       {(error || notice) && (
         <div
@@ -299,7 +355,7 @@ export function AdminPanelApp() {
         </div>
       )}
 
-      {loading ? (
+      {tab === 'activity' ? <AdminActivityTab /> : loading ? (
         <div className="flex-1 flex items-center justify-center text-white/65 text-sm">
           Loading security configuration...
         </div>
@@ -378,7 +434,15 @@ export function AdminPanelApp() {
                     </span>
                   </div>
                   {user.userType !== 'sadmin' && (
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      {user.isActive && (
+                        <button type="button" disabled={isMutating || revokeSessionsMutation.isPending}
+                          aria-label={`Revoke sessions for ${user.username}`}
+                          onClick={() => setRevokeTarget(user)}
+                          className="px-2.5 py-1 text-[11.5px] bg-[#303030] hover:bg-[#3d3d3d] disabled:opacity-60 border border-[#4a4a4a] focus-visible:outline-2 focus-visible:outline-[#69bfff]">
+                          Revoke sessions
+                        </button>
+                      )}
                       <button
                         type="button"
                         disabled={isMutating}

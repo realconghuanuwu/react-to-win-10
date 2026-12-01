@@ -14,7 +14,7 @@ export const ytApiClient = axios.create({
   baseURL: apiBase,
 });
 
-let unauthorizedHandler: (() => void) | null = null;
+let unauthorizedHandler: ((message?: string) => void) | null = null;
 let authToken: string | null = null;
 
 export function setApiToken(token: string | null) {
@@ -25,7 +25,7 @@ export function getApiToken() {
   return authToken;
 }
 
-export function setUnauthorizedHandler(handler: (() => void) | null): void {
+export function setUnauthorizedHandler(handler: ((message?: string) => void) | null): void {
   unauthorizedHandler = handler;
 }
 
@@ -45,7 +45,8 @@ function attachAuthInterceptors(client: AxiosInstance): void {
         const isLoginAttempt =
           url.includes('/api/auth/login') || url.includes('/api/auth/signup');
         if (!isLoginAttempt && authToken && error.config?.headers.Authorization === `Bearer ${authToken}`) {
-          unauthorizedHandler?.();
+          const revoked = error.response.data?.code === 'SESSION_REVOKED';
+          unauthorizedHandler?.(revoked ? 'Your session was revoked. Sign in again.' : undefined);
         }
       }
       return Promise.reject(error);

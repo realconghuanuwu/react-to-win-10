@@ -26,6 +26,35 @@ export interface AdminUser {
   roles: Array<{ id: number; name: string }>;
 }
 
+export type ActivityType = 'sign_in' | 'app_opened' | 'sessions_revoked' | 'account_disabled' | 'account_enabled';
+
+export interface ActivityLog {
+  id: string;
+  username: string;
+  occurredAt: string;
+  event: ActivityType;
+  appId: string | null;
+  targetUsername: string | null;
+}
+
+export interface ActivityFilters {
+  username?: string;
+  event?: ActivityType;
+  from?: string;
+  to?: string;
+}
+
+export async function fetchAdminActivity(filters: ActivityFilters, cursor: string | null, signal: AbortSignal) {
+  const { data } = await apiClient.get<{ logs: ActivityLog[]; nextCursor: string | null }>('/api/admin/activity', {
+    params: { ...filters, cursor: cursor ?? undefined }, signal,
+  });
+  return data;
+}
+
+export async function revokeAdminUserSessions(id: string) {
+  await apiClient.post(`/api/admin/users/${id}/revoke-sessions`);
+}
+
 export async function fetchAdminApps(): Promise<AdminAppCatalogItem[]> {
   const { data } = await apiClient.get<{ apps: AdminAppCatalogItem[] }>('/api/admin/apps');
   return data.apps;

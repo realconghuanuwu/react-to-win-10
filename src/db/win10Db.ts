@@ -20,7 +20,10 @@ export const DESKTOP_LAYOUT_KEY = 'desktop_layout_v1';
 export const TASKBAR_SETTINGS_KEY = 'taskbar_settings_v1';
 export const PERSONALIZATION_SETTINGS_KEY = 'personalization_settings_v1';
 
-type ProgressChange = { kind: 'desktop'; patch: DesktopSettings } | { kind: 'piano'; run: PianoRun };
+type ProgressChange =
+  | { kind: 'desktop'; patch: DesktopSettings }
+  | { kind: 'piano'; run: PianoRun }
+  | { kind: 'app_opened'; appId: string; occurredAt: number };
 export type ProgressEntry = ProgressChange & { id: string; createdAt: number };
 export interface ProgressCache {
   desktop?: DesktopSettings;

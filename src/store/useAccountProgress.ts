@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { isAxiosError } from 'axios';
+import { apiClient } from '../api/http';
 import {
   fetchDesktopProgress, fetchPianoHistory, fetchPianoProgress, saveDesktopProgress, savePianoRun,
   type DesktopSettings, type PianoHistoryPage, type PianoRun,
@@ -7,6 +8,7 @@ import {
 import { getAccountDb, type ProgressCache, type ProgressEntry } from '../db/win10Db';
 import { applyDesktopSettings, watchDesktopSettings } from './desktopProgressSettings';
 import { useAuthStore } from './useAuthStore';
+import { watchAppLaunches } from './useDesktopStore';
 import type { PlayerProfileStats } from '../modules/magic-tiles/types';
 import { emptyStats } from '../modules/magic-tiles/storage/localStorageAdapter';
 
@@ -134,16 +136,38 @@ export function startAccountProgress(accountId: string) {
     if (active()) useAccountProgress.setState({ piano, history, pendingRuns });
   }
 
+  async function syncActivity(entries: ProgressEntry[]) {
+    for (const entry of entries) {
+      if (entry.kind !== 'app_opened') continue;
+      if (!active()) return;
+      try {
+        await apiClient.post('/api/activity/app-open', {
+          id: entry.id, appId: entry.appId, occurredAt: entry.occurredAt,
+        }, { signal, timeout: 12_000 });
+      } catch (err) {
+        const status = isAxiosError(err) ? err.response?.status : undefined;
+        if (status !== 400 && status !== 403) throw err;
+      }
+      if (active()) await db!.delete('progress_outbox', entry.id);
+    }
+  }
+
   async function syncOnce(fresh: boolean) {
     if (!active()) return;
     db ??= await getAccountDb();
     if (!db) throw new Error('Account storage is unavailable.');
     await Promise.all([...unsaved.values()].map(persist));
-    const entries = await outbox();
+    const queued = await outbox();
+    const cutoff = Date.now() - 72 * 60 * 60 * 1000;
+    const expired = queued.filter((entry) => entry.kind === 'app_opened' && entry.occurredAt <= cutoff);
+    await Promise.all(expired.map((entry) => db!.delete('progress_outbox', entry.id)));
+    const expiredIds = new Set(expired.map((entry) => entry.id));
+    const entries = expiredIds.size === 0 ? queued : queued.filter((entry) => !expiredIds.has(entry.id));
     showPending(entries);
     if (!active()) return;
     if (!hasRole()) {
       useAccountProgress.setState({ status: 'disabled' });
+      if (navigator.onLine) await syncActivity(entries).catch(() => undefined);
       return;
     }
     if (!navigator.onLine) {
@@ -151,7 +175,10 @@ export function startAccountProgress(accountId: string) {
       return;
     }
 
-    const results = await Promise.allSettled([syncDesktop(entries, fresh), syncPiano(entries, fresh)]);
+    const [desktopResult, pianoResult] = await Promise.allSettled([
+      syncDesktop(entries, fresh), syncPiano(entries, fresh), syncActivity(entries),
+    ]);
+    const results = [desktopResult, pianoResult];
     const pending = await outbox();
     if (!active()) return;
     showPending(pending);
@@ -161,7 +188,8 @@ export function startAccountProgress(accountId: string) {
       void useAuthStore.getState().refreshSession();
     }
     useAccountProgress.setState({
-      status: failed ? (navigator.onLine ? 'error' : 'offline') : pending.length > 0 ? 'pending' : 'synced',
+      status: failed ? (navigator.onLine ? 'error' : 'offline') :
+        pending.some((entry) => entry.kind !== 'app_opened') ? 'pending' : 'synced',
     });
   }
 
@@ -206,9 +234,11 @@ export function startAccountProgress(accountId: string) {
     if (entry.kind === 'piano') {
       useAccountProgress.setState((state) => ({ pendingRuns: [...state.pendingRuns, entry.run] }));
     }
-    useAccountProgress.setState({ status: navigator.onLine ? 'pending' : 'offline' });
+    if (entry.kind !== 'app_opened') {
+      useAccountProgress.setState({ status: navigator.onLine ? 'pending' : 'offline' });
+    }
     void persist(entry).catch(() => {
-      if (active()) useAccountProgress.setState({ status: 'error' });
+      if (active() && entry.kind !== 'app_opened') useAccountProgress.setState({ status: 'error' });
     });
     schedule(false, 350);
   }
@@ -243,6 +273,11 @@ export function startAccountProgress(accountId: string) {
   const unsubscribe = watchDesktopSettings((patch) => {
     if (ready) queue({ id: crypto.randomUUID(), createdAt: Date.now(), kind: 'desktop', patch });
   });
+  const unsubscribeLaunches = watchAppLaunches((appId) => {
+    if (!ready) return;
+    const occurredAt = Date.now();
+    queue({ kind: 'app_opened', id: crypto.randomUUID(), appId, occurredAt, createdAt: occurredAt });
+  });
   const interval = window.setInterval(visibilityChange, 30_000);
   document.addEventListener('visibilitychange', visibilityChange);
   window.addEventListener('online', refresh);
@@ -255,6 +290,7 @@ export function startAccountProgress(accountId: string) {
       controller.abort();
       if (syncActions === actions) syncActions = undefined;
       unsubscribe();
+      unsubscribeLaunches();
       window.clearInterval(interval);
       window.clearTimeout(timer);
       document.removeEventListener('visibilitychange', visibilityChange);
