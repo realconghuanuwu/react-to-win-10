@@ -36,6 +36,7 @@ export function MagicTilesGame({
   storageAdapter: customStorageAdapter,
   storageKeyPrefix = 'magic_tiles_v1',
   samplesBaseUrl = '/assets/piano-mp3',
+  outputVolume = 1,
   className = '',
   autoPreviewOnOpen = false,
   allowDebugMode = false,
@@ -95,7 +96,10 @@ export function MagicTilesGame({
   const username = player?.username || 'Player';
 
   useEffect(() => {
-    synthRef.current?.setVolume(volume);
+    synthRef.current?.setVolume(volume * outputVolume);
+  }, [volume, outputVolume]);
+
+  useEffect(() => {
     storage.saveVolume(volume);
   }, [storage, volume]);
 

@@ -10,7 +10,7 @@ import type { BackgroundFit, BackgroundType } from '../../db/types';
 import {
   WIN10_SOUNDS,
   playSound,
-  playVolumeChangeChime,
+  playVolumeSliderChime,
   type Win10SoundCategory,
 } from '../../utils/soundManager';
 import { TaskbarSettingsPanel } from './TaskbarSettingsApp';
@@ -757,11 +757,9 @@ export function PersonalizationSettingsApp() {
                   max={100}
                   value={isSystemMuted ? 0 : systemVolume}
                   aria-label="Master volume"
-                  onChange={(e) => {
-                    setSystemVolume(Number(e.target.value));
-                    playVolumeChangeChime();
-                  }}
-                  onPointerUp={() => playSound('background')}
+                  onChange={(e) => setSystemVolume(Number(e.target.value))}
+                  onPointerUp={playVolumeSliderChime}
+                  onKeyUp={playVolumeSliderChime}
                   style={{ accentColor: personalization.accentColor }}
                   className="flex-1 cursor-pointer"
                 />

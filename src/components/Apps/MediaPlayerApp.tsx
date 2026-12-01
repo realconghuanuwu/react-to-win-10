@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type SyntheticEvent } from 'react';
 import { getMediaBlob } from '../../db/win10Db';
 import { useDesktopStore } from '../../store/useDesktopStore';
 import { formatStorageBytes, useFileSystemStore } from '../../store/useFileSystemStore';
+import { getDesktopAppVolume } from '../../utils/desktopAppVolume';
 
 interface MediaPlayerAppProps {
   windowId: string;
@@ -12,6 +13,28 @@ export function MediaPlayerApp({ windowId }: MediaPlayerAppProps) {
   const mediaPlayerFileId = useDesktopStore((state) => state.mediaPlayerFileId);
   const mediaPlayerOpenNonce = useDesktopStore((state) => state.mediaPlayerOpenNonce);
   const setWindowTitle = useDesktopStore((state) => state.setWindowTitle);
+  const outputVolume = useDesktopStore((state) => getDesktopAppVolume(state, 'media-player'));
+  const localVolume = useRef(1);
+  const localMuted = useRef(false);
+
+  const syncMediaVolume = useCallback((media: HTMLMediaElement | null) => {
+    if (!media) return;
+    media.volume = localVolume.current * outputVolume;
+    media.muted = localMuted.current || outputVolume === 0;
+  }, [outputVolume]);
+
+  function handleMediaVolumeChange({ currentTarget: media }: SyntheticEvent<HTMLMediaElement>) {
+    if (outputVolume === 0) {
+      syncMediaVolume(media);
+      return;
+    }
+    localMuted.current = media.muted;
+    if (Math.abs(media.volume - localVolume.current * outputVolume) < 0.000001) return;
+
+    // Native controls report the scaled volume. Keep the player's own level relative to the mixer.
+    localVolume.current = Math.min(1, media.volume / outputVolume);
+    if (media.volume > outputVolume) media.volume = outputVolume;
+  }
 
   const [objectUrl, setObjectUrl] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -70,10 +93,12 @@ export function MediaPlayerApp({ windowId }: MediaPlayerAppProps) {
           <div className="flex flex-col items-center gap-4 w-full max-w-md p-6 bg-[#1a1a1a] border border-white/10">
             <img src="/assets/icons/media-file.svg" alt="" className="w-16 h-16 object-contain" />
             <div className="text-[14px] font-medium text-center truncate w-full">{file.name}</div>
-            <audio src={objectUrl} controls autoPlay className="w-full" />
+            <audio ref={syncMediaVolume} onVolumeChange={handleMediaVolumeChange} src={objectUrl} controls autoPlay className="w-full" />
           </div>
         ) : (
           <video
+            ref={syncMediaVolume}
+            onVolumeChange={handleMediaVolumeChange}
             src={objectUrl}
             controls
             autoPlay

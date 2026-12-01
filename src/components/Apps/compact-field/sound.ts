@@ -1,7 +1,12 @@
+import { useDesktopStore } from '../../../store/useDesktopStore';
+import { getDesktopAppVolume } from '../../../utils/desktopAppVolume';
+
 export type SoundTankId = 't34' | 'tiger1';
 
 export function createTankSound(tankId: SoundTankId) {
   let ctx: AudioContext | null = null;
+  let output: GainNode | null = null;
+  let unsubscribeVolume: (() => void) | undefined;
   const buffers = new Map<string, AudioBuffer>();
   let loadingPromise: Promise<void> | null = null;
   let engineSource: AudioBufferSourceNode | null = null;
@@ -22,6 +27,14 @@ export function createTankSound(tankId: SoundTankId) {
       const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       if (!AudioCtx) return null;
       ctx = new AudioCtx();
+      const master = ctx.createGain();
+      const updateVolume = (state: ReturnType<typeof useDesktopStore.getState>) => {
+        master.gain.value = getDesktopAppVolume(state, 'compact-field');
+      };
+      updateVolume(useDesktopStore.getState());
+      unsubscribeVolume = useDesktopStore.subscribe(updateVolume);
+      master.connect(ctx.destination);
+      output = master;
     }
     if (ctx.state === 'suspended') {
       void ctx.resume();
@@ -49,7 +62,7 @@ export function createTankSound(tankId: SoundTankId) {
   }
 
   function startEngineLoop() {
-    if (disposed || !ctx || engineSource) return;
+    if (disposed || !ctx || !output || engineSource) return;
     const engineBuf = buffers.get('engine');
     if (!engineBuf) return;
     engineGain = ctx.createGain();
@@ -58,13 +71,13 @@ export function createTankSound(tankId: SoundTankId) {
     engineSource.buffer = engineBuf;
     engineSource.loop = true;
     engineSource.connect(engineGain);
-    engineGain.connect(ctx.destination);
+    engineGain.connect(output);
     engineSource.start();
   }
 
   function playOneShot(key: string, volume: number, delaySec = 0) {
     const audio = ensureContext();
-    if (!audio) return;
+    if (!audio || !output) return;
     const buf = buffers.get(key);
     if (!buf) return;
     const src = audio.createBufferSource();
@@ -72,7 +85,7 @@ export function createTankSound(tankId: SoundTankId) {
     const gain = audio.createGain();
     gain.gain.value = volume;
     src.connect(gain);
-    gain.connect(audio.destination);
+    gain.connect(output);
     src.start(audio.currentTime + delaySec);
   }
 
@@ -110,6 +123,7 @@ export function createTankSound(tankId: SoundTankId) {
 
     dispose() {
       disposed = true;
+      unsubscribeVolume?.();
       try {
         engineSource?.stop();
         void ctx?.close();
@@ -118,6 +132,7 @@ export function createTankSound(tankId: SoundTankId) {
       }
       buffers.clear();
       ctx = null;
+      output = null;
       engineSource = null;
       engineGain = null;
     },

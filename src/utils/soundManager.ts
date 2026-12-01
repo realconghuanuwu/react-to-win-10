@@ -397,3 +397,13 @@ export function playVolumeChangeChime(): void {
   lastVolumeChimeAt = now;
   playSound('background');
 }
+
+const VOLUME_SLIDER_KEYS = new Set([
+  'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown',
+]);
+
+export function playVolumeSliderChime(event: { key: string } | { button: number; isPrimary: boolean }): void {
+  if ('key' in event ? VOLUME_SLIDER_KEYS.has(event.key) : event.isPrimary && event.button === 0) {
+    playVolumeChangeChime();
+  }
+}

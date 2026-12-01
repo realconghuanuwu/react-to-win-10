@@ -32,7 +32,14 @@ export class MidiPianoSynth {
   setVolume(vol: number) {
     this.volume = Math.max(0, Math.min(1, vol));
     if (this.masterGain && this.ctx) {
-      this.masterGain.gain.setTargetAtTime(this.volume * 1.6, this.ctx.currentTime, 0.02);
+      const now = this.ctx.currentTime;
+      const gain = this.masterGain.gain;
+      if (this.volume === 0) {
+        gain.cancelScheduledValues(now);
+        gain.setValueAtTime(0, now);
+      } else {
+        gain.setTargetAtTime(this.volume * 1.6, now, 0.02);
+      }
     }
   }
 

@@ -224,6 +224,8 @@ export interface MagicTilesGameProps {
   storageKeyPrefix?: string;
   /** Base URL for piano MP3 samples (e.g. '/assets/piano-mp3'). */
   samplesBaseUrl?: string;
+  /** Host volume multiplier (0–1), applied in addition to the in-game volume. */
+  outputVolume?: number;
   /** Optional extra class name for the outer wrapper. */
   className?: string;
   /** Start a preview of the initial song when the game opens. */

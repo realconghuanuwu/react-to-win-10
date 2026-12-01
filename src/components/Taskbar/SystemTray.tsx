@@ -6,7 +6,7 @@ import {
   Tooltip,
 } from '@fluentui/react-components';
 import { useDesktopStore } from '../../store/useDesktopStore';
-import { playSound, playVolumeChangeChime } from '../../utils/soundManager';
+import { playSound, playVolumeChangeChime, playVolumeSliderChime } from '../../utils/soundManager';
 import { ActionCenter } from './ActionCenter';
 import {
   Win10ChevronUpIcon,
@@ -606,11 +606,9 @@ export function SystemTray() {
                     max={100}
                     value={effectiveVolume}
                     aria-label="Master volume"
-                    onChange={(e) => {
-                      setSystemVolume(Number(e.target.value));
-                      playVolumeChangeChime();
-                    }}
-                    onPointerUp={() => playSound('background')}
+                    onChange={(e) => setSystemVolume(Number(e.target.value))}
+                    onPointerUp={playVolumeSliderChime}
+                    onKeyUp={playVolumeSliderChime}
                     className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
                   />
                   <div

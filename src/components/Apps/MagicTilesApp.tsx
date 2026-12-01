@@ -7,12 +7,15 @@ import {
   type PvpMatchStart,
 } from '../../modules/magic-tiles';
 import { useAuthStore } from '../../store/useAuthStore';
+import { useDesktopStore } from '../../store/useDesktopStore';
+import { getDesktopAppVolume } from '../../utils/desktopAppVolume';
 
 const GUEST_NAME_STORAGE_KEY = 'win10_pvp_guest_name';
 const pvpSongIds = new Set(DEFAULT_MAGIC_TILES_SONGS.map((song) => song.id));
 
 export function MagicTilesApp() {
   const authUser = useAuthStore((s) => s.user);
+  const outputVolume = useDesktopStore((state) => getDesktopAppVolume(state, 'magic-tiles'));
   const isGuest = authUser?.userType === 'guest';
   const [guestName, setGuestName] = useState<string>(() => {
     if (typeof window === 'undefined') return 'Guest';
@@ -78,6 +81,7 @@ export function MagicTilesApp() {
       pvpAdapter={pvpAdapter}
       samplesBaseUrl="/assets/piano-mp3"
       storageKeyPrefix="win10_magic_tiles_v3"
+      outputVolume={outputVolume}
       autoPreviewOnOpen
       allowDebugMode={authUser?.userType === 'sadmin'}
     />
