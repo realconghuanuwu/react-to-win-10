@@ -254,9 +254,18 @@ export function useCompactFieldWebRtc(callbacks: CompactFieldWebRtcCallbacks) {
     pendingIceRef.current.clear();
   }, []);
 
+  const getUsableDataChannel = useCallback((targetPeerId: string, channels: Map<string, RTCDataChannel>) => {
+    const dc = channels.get(targetPeerId);
+    const iceState = pcsRef.current.get(targetPeerId)?.iceConnectionState;
+    // The data channel can stay open during an ICE outage.
+    if (dc?.readyState === 'open' && (iceState === 'connected' || iceState === 'completed')) {
+      return dc;
+    }
+  }, []);
+
   const sendReliableToPeer = useCallback((targetPeerId: string, msg: ReliableMessage) => {
-    const dc = reliableDcsRef.current.get(targetPeerId);
-    if (dc?.readyState === 'open') {
+    const dc = getUsableDataChannel(targetPeerId, reliableDcsRef.current);
+    if (dc) {
       dc.send(JSON.stringify(msg));
       return;
     }
@@ -264,15 +273,15 @@ export function useCompactFieldWebRtc(callbacks: CompactFieldWebRtcCallbacks) {
     if (code && peerId) {
       void sendRtcRelay(code, { fromPeerId: peerId, targetPeerId, message: msg }).catch(() => undefined);
     }
-  }, []);
+  }, [getUsableDataChannel]);
 
   const broadcastReliable = useCallback((msg: ReliableMessage, excludePeerId?: string) => {
     const raw = JSON.stringify(msg);
     let needsRelay = false;
     for (const p of peersRef.current) {
       if (p.peerId === roomRef.current.peerId || p.peerId === excludePeerId) continue;
-      const dc = reliableDcsRef.current.get(p.peerId);
-      if (dc?.readyState === 'open') {
+      const dc = getUsableDataChannel(p.peerId, reliableDcsRef.current);
+      if (dc) {
         dc.send(raw);
       } else {
         needsRelay = true;
@@ -282,13 +291,12 @@ export function useCompactFieldWebRtc(callbacks: CompactFieldWebRtcCallbacks) {
     if (needsRelay && code && peerId) {
       for (const p of peersRef.current) {
         if (p.peerId === peerId || p.peerId === excludePeerId) continue;
-        const dc = reliableDcsRef.current.get(p.peerId);
-        if (!dc || dc.readyState !== 'open') {
+        if (!getUsableDataChannel(p.peerId, reliableDcsRef.current)) {
           void sendRtcRelay(code, { fromPeerId: peerId, targetPeerId: p.peerId, message: msg }).catch(() => undefined);
         }
       }
     }
-  }, []);
+  }, [getUsableDataChannel]);
 
   const syncNewOrReconnectedPeerInMatch = useCallback((remotePeerId: string) => {
     if (!roomRef.current.isHost || statusRef.current !== 'playing') return;
@@ -920,8 +928,8 @@ export function useCompactFieldWebRtc(callbacks: CompactFieldWebRtcCallbacks) {
     const relayTargets: string[] = [];
     for (const p of peersRef.current) {
       if (p.peerId === roomRef.current.peerId) continue;
-      const dc = stateDcsRef.current.get(p.peerId);
-      if (dc?.readyState === 'open') {
+      const dc = getUsableDataChannel(p.peerId, stateDcsRef.current);
+      if (dc) {
         if (dc.bufferedAmount < 65536) {
           dc.send(raw);
         }
@@ -948,14 +956,14 @@ export function useCompactFieldWebRtc(callbacks: CompactFieldWebRtcCallbacks) {
         relayStateInFlightRef.current = false;
       });
     }
-  }, []);
+  }, [getUsableDataChannel]);
 
   const sendClientInput = useCallback((input: RemoteClientInput) => {
     const { code, peerId, isHost: host, hostPeerId: targetHost } = roomRef.current;
     if (host || !peerId || !targetHost) return;
     const msg: UnreliableMessage = { type: 'client_input', peerId, input };
-    const dc = stateDcsRef.current.get(targetHost);
-    if (dc?.readyState === 'open') {
+    const dc = getUsableDataChannel(targetHost, stateDcsRef.current);
+    if (dc) {
       if (dc.bufferedAmount < 65536) {
         dc.send(JSON.stringify(msg));
       }
@@ -971,7 +979,7 @@ export function useCompactFieldWebRtc(callbacks: CompactFieldWebRtcCallbacks) {
           relayInputInFlightRef.current = false;
         });
     }
-  }, []);
+  }, [getUsableDataChannel]);
 
   const sendShotFired = useCallback((packet: ShotFiredPacket) => {
     if (roomRef.current.isHost) broadcastReliable(packet);
