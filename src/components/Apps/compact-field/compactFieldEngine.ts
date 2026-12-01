@@ -201,8 +201,21 @@ export function createCompactField({
   let networkRound = 1;
   let clientFireSeq = 0;
   let clientRepairSeq = 0;
+  let clientInputSeq = 0;
   let worldStateTimer = 0;
   let clientInputTimer = 0;
+  let optimisticFireUntil = 0;
+  let reconOffsetX = 0;
+  let reconOffsetZ = 0;
+  let reconOffsetYaw = 0;
+  let lastSentThrottle = 0;
+  let lastSentSteer = 0;
+  let lastSentFireSeq = 0;
+  let lastSentRepairSeq = 0;
+  let lastSentCoaxHeld = false;
+  let lastSentEngineOn = true;
+  let lastSentWeapon: WeaponSlot = 'cannon';
+  const predictedHistory: Array<{ seq: number; x: number; z: number; yaw: number }> = [];
   let pendingFullSync: FullSyncPacket | null = initialFullSync;
 
   const controller = new AbortController();
@@ -324,6 +337,7 @@ export function createCompactField({
   let slots: BattleSlot[] = initialSlots ? initialSlots.map((s) => ({ ...s })) : [];
   const remoteInputs = new Map<string, RemoteClientInput>();
   const remoteRuntime = new Map<string, {
+    lastInputSeq: number;
     lastFireSeq: number;
     lastRepairSeq: number;
     coaxCooldown: number;
@@ -781,6 +795,61 @@ export function createCompactField({
     }
   }
 
+  function flushClientInput(force = false) {
+    if (networkRole !== 'client' || !onClientInput || !player) return;
+    const inputActive = isActive() && !document.hidden;
+    const winner = domination.getTickets().winner;
+    const canDrive = inputActive && engineOn && fuelLevel > 0 && repairTotal === 0 && !winner && player.alive;
+    const throttle = canDrive ? Number(isPressed('KeyW')) - Number(isPressed('KeyS')) : 0;
+    const steer = canDrive ? Number(isPressed('KeyA')) - Number(isPressed('KeyD')) : 0;
+    const fireCoaxHeld = inputActive && fireHeld && activeWeapon === 'coax' && !winner && player.alive;
+
+    const controlsChanged =
+      throttle !== lastSentThrottle ||
+      steer !== lastSentSteer ||
+      clientFireSeq !== lastSentFireSeq ||
+      clientRepairSeq !== lastSentRepairSeq ||
+      fireCoaxHeld !== lastSentCoaxHeld ||
+      engineOn !== lastSentEngineOn ||
+      activeWeapon !== lastSentWeapon;
+
+    if (!force && !controlsChanged && clientInputTimer < 0.033) return;
+    clientInputTimer = force || controlsChanged ? 0 : Math.min(0.033, clientInputTimer - 0.033);
+
+    const seq = ++clientInputSeq;
+    predictedHistory.push({
+      seq,
+      x: player.pose.x,
+      z: player.pose.z,
+      yaw: player.pose.yaw,
+    });
+    if (predictedHistory.length > 120) {
+      predictedHistory.shift();
+    }
+
+    lastSentThrottle = throttle;
+    lastSentSteer = steer;
+    lastSentFireSeq = clientFireSeq;
+    lastSentRepairSeq = clientRepairSeq;
+    lastSentCoaxHeld = fireCoaxHeld;
+    lastSentEngineOn = engineOn;
+    lastSentWeapon = activeWeapon;
+
+    onClientInput({
+      seq,
+      throttle,
+      steer,
+      aimX: aimPoint.x,
+      aimY: aimPoint.y,
+      aimZ: aimPoint.z,
+      fireSeq: clientFireSeq,
+      fireCoaxHeld,
+      activeWeapon,
+      repairSeq: clientRepairSeq,
+      engineOn,
+    });
+  }
+
   function fireCannon(): boolean {
     if (!player || !player.alive || player.reloadLeft > 0 || !isActive() || document.hidden) return false;
     if (domination.getTickets().winner) return false;
@@ -792,6 +861,8 @@ export function createCompactField({
     recoilPitchKick = 0.016;
     if (networkRole === 'client') {
       clientFireSeq++;
+      optimisticFireUntil = performance.now() + 600;
+      flushClientInput(true);
     }
 
     emitTankShot(player, origin, direction, player.spec.muzzleSpeed, player.spec.damage, false);
@@ -881,6 +952,7 @@ export function createCompactField({
     let runtime = remoteRuntime.get(peerId);
     if (!runtime) {
       runtime = {
+        lastInputSeq: 0,
         lastFireSeq: 0,
         lastRepairSeq: 0,
         coaxCooldown: 0,
@@ -894,6 +966,9 @@ export function createCompactField({
     }
 
     const input = remoteInputs.get(peerId);
+    if (input?.seq !== undefined && input.seq > runtime.lastInputSeq) {
+      runtime.lastInputSeq = input.seq;
+    }
     runtime.coaxCooldown = Math.max(0, runtime.coaxCooldown - dt);
     runtime.coaxHeat = Math.max(0, runtime.coaxHeat - dt * (runtime.coaxOverheated ? 0.24 : 0.28));
     if (runtime.coaxOverheated && runtime.coaxHeat <= 0.25) runtime.coaxOverheated = false;
@@ -938,7 +1013,7 @@ export function createCompactField({
     const throttle = canDrive && input ? THREE.MathUtils.clamp(input.throttle, -1, 1) : 0;
     const steer = canDrive && input ? THREE.MathUtils.clamp(input.steer, -1, 1) : 0;
 
-    tank.step(dt, throttle, steer, 0, -tank.barrel.rotation.z, battlefield.queryColliders, tanks);
+    tank.step(dt, throttle, steer, 0, -tank.barrel.rotation.z, queryCollidersWithWrecks, tanks);
 
     if (input) {
       const targetPt = new THREE.Vector3(input.aimX, input.aimY, input.aimZ);
@@ -1004,10 +1079,6 @@ export function createCompactField({
         aimYaw = Math.atan2(Math.sin(aimYaw + yawDelta * aimFactor), Math.cos(aimYaw + yawDelta * aimFactor));
         aimPitch = THREE.MathUtils.lerp(aimPitch, targetAimPitch, aimFactor);
 
-        for (const t of tanks) {
-          t.stepRemoteVisual(dt, t === player && t.alive);
-        }
-
         if (player.alive && !winner) {
           if (repairTotal > 0) {
             repairRemaining = Math.max(0, repairRemaining - dt);
@@ -1016,6 +1087,43 @@ export function createCompactField({
               repairLabel = '';
             }
           }
+
+          const canDrive = inputActive && engineOn && fuelLevel > 0 && repairTotal === 0;
+          const throttle = canDrive ? Number(isPressed('KeyW')) - Number(isPressed('KeyS')) : 0;
+          const steer = canDrive ? Number(isPressed('KeyA')) - Number(isPressed('KeyD')) : 0;
+
+          if (engineOn && fuelLevel > 0) {
+            fuelLevel = Math.max(0, fuelLevel - (0.00025 + Math.abs(throttle) * 0.0009) * dt);
+          }
+
+          // Local client-side prediction for instant, smooth tank & camera movement
+          const prevHullYaw = player.pose.yaw;
+          const speed = player.step(dt, throttle, steer, 0, -player.barrel.rotation.z, queryCollidersWithWrecks, tanks);
+          const hullDeltaYaw = player.pose.yaw - prevHullYaw;
+
+          if (locksOn) {
+            targetAimYaw += hullDeltaYaw;
+            aimYaw += hullDeltaYaw;
+          }
+
+          if (Math.abs(reconOffsetX) > 1e-4 || Math.abs(reconOffsetZ) > 1e-4 || Math.abs(reconOffsetYaw) > 1e-4) {
+            const corrFactor = 1 - Math.exp(-12 * dt);
+            const stepX = reconOffsetX * corrFactor;
+            const stepZ = reconOffsetZ * corrFactor;
+            const stepYaw = reconOffsetYaw * corrFactor;
+            player.pose.x += stepX;
+            player.pose.z += stepZ;
+            player.pose.yaw = Math.atan2(Math.sin(player.pose.yaw + stepYaw), Math.cos(player.pose.yaw + stepYaw));
+            reconOffsetX -= stepX;
+            reconOffsetZ -= stepZ;
+            reconOffsetYaw -= stepYaw;
+            player.syncTransform();
+          }
+
+          for (const t of tanks) {
+            if (t !== player) t.stepRemoteVisual(dt, false);
+          }
+
           frameCamera(1 - Math.exp(-16 * dt), dt);
           camera.updateMatrixWorld();
           evaluateAimPoint(enemyRoots);
@@ -1034,7 +1142,6 @@ export function createCompactField({
             sound.setCoaxFiring(false);
           }
 
-          const speed = (player.leftSpeed + player.rightSpeed) * 0.5;
           currentSpeedKmh = speed * 3.6 * 3;
           const moveRatio = engineOn
             ? Math.max(Math.abs(player.leftSpeed), Math.abs(player.rightSpeed)) / player.spec.drive.topSpeed
@@ -1046,6 +1153,13 @@ export function createCompactField({
           }
           prevReloadLeft = player.reloadLeft;
         } else {
+          predictedHistory.length = 0;
+          reconOffsetX = 0;
+          reconOffsetZ = 0;
+          reconOffsetYaw = 0;
+          for (const t of tanks) {
+            t.stepRemoteVisual(dt, false);
+          }
           repairTotal = 0;
           repairRemaining = 0;
           repairLabel = '';
@@ -1079,27 +1193,7 @@ export function createCompactField({
         );
 
         clientInputTimer += dt;
-        if (clientInputTimer >= 0.033 && onClientInput) {
-          clientInputTimer = 0;
-          const canDrive = inputActive && engineOn && fuelLevel > 0 && repairTotal === 0 && !winner && player.alive;
-          const throttle = canDrive ? Number(isPressed('KeyW')) - Number(isPressed('KeyS')) : 0;
-          const steer = canDrive ? Number(isPressed('KeyA')) - Number(isPressed('KeyD')) : 0;
-          if (engineOn && fuelLevel > 0 && player.alive) {
-            fuelLevel = Math.max(0, fuelLevel - (0.00025 + Math.abs(throttle) * 0.0009) * dt);
-          }
-          onClientInput({
-            throttle,
-            steer,
-            aimX: aimPoint.x,
-            aimY: aimPoint.y,
-            aimZ: aimPoint.z,
-            fireSeq: clientFireSeq,
-            fireCoaxHeld: inputActive && fireHeld && activeWeapon === 'coax' && !winner && player.alive,
-            activeWeapon,
-            repairSeq: clientRepairSeq,
-            engineOn,
-          });
-        }
+        flushClientInput(false);
       } else {
         frameCamera(1, 0);
         camera.updateMatrixWorld();
@@ -1115,7 +1209,7 @@ export function createCompactField({
           activePopups.splice(i, 1);
         }
       }
-      battlefield.update(now * 0.001, dt, undefined, camera.position, zoomed);
+      battlefield.update(now * 0.001, dt, player.alive ? [player] : undefined, camera.position, zoomed);
       if (player.alive) updateBarrelReadout(enemyRoots);
       renderer.render(scene, camera);
 
@@ -1362,11 +1456,16 @@ export function createCompactField({
 
     if (networkRole === 'host' && dt > 0) {
       worldStateTimer += dt;
-      if (worldStateTimer >= 0.05) {
-        worldStateTimer = 0;
+      if (worldStateTimer >= 0.033) {
+        worldStateTimer = Math.min(0.033, worldStateTimer - 0.033);
+        const ackInputSeqs: Record<string, number> = {};
+        for (const [peerId, rt] of remoteRuntime.entries()) {
+          if (rt.lastInputSeq > 0) ackInputSeqs[peerId] = rt.lastInputSeq;
+        }
         onHostWorldState?.({
           type: 'world_state',
           seq: ++worldSeq,
+          ackInputSeqs,
           tanks: tanks.map((t) => t.exportSnapshot()),
           domination: domination.snapshot(),
         });
@@ -1540,6 +1639,10 @@ export function createCompactField({
   function applyFullSyncInternal(packet: FullSyncPacket, resetCameraYaw: boolean) {
     networkRound = packet.round;
     lastAppliedWorldSeq = Math.max(lastAppliedWorldSeq, packet.seq);
+    predictedHistory.length = 0;
+    reconOffsetX = 0;
+    reconOffsetZ = 0;
+    reconOffsetYaw = 0;
     slots = packet.slots.map((s) => ({ ...s }));
     syncTankControllersFromSlots();
 
@@ -1646,6 +1749,7 @@ export function createCompactField({
       if (!player || !player.alive || !isActive()) return;
       if (networkRole === 'client') {
         clientRepairSeq++;
+        flushClientInput(true);
       }
       if (repairTotal > 0) {
         repairTotal = 0;
@@ -1827,9 +1931,63 @@ export function createCompactField({
       if (networkRole !== 'client' || tanks.length === 0) return;
       if (packet.seq <= lastAppliedWorldSeq) return;
       lastAppliedWorldSeq = packet.seq;
+      const ackSeq = localPeerId ? (packet.ackInputSeqs?.[localPeerId] ?? 0) : 0;
+      const preserveReload = performance.now() < optimisticFireUntil;
+
       for (const tSnap of packet.tanks) {
         const tank = tanks.find((t) => t.id === tSnap.id);
-        if (tank) tank.applyNetworkSnapshot(tSnap, false);
+        if (!tank) continue;
+        if (tank === player && tank.alive && tSnap.alive) {
+          tank.applyNetworkSnapshot(tSnap, false, { skipPose: true, preserveReload });
+          if (ackSeq > 0) {
+            let matchedIdx = -1;
+            for (let i = 0; i < predictedHistory.length; i++) {
+              if (predictedHistory[i].seq === ackSeq) {
+                matchedIdx = i;
+                break;
+              }
+            }
+            if (matchedIdx >= 0) {
+              const pred = predictedHistory[matchedIdx];
+              predictedHistory.splice(0, matchedIdx + 1);
+              const errX = tSnap.x - pred.x;
+              const errZ = tSnap.z - pred.z;
+              const errYaw = Math.atan2(Math.sin(tSnap.yaw - pred.yaw), Math.cos(tSnap.yaw - pred.yaw));
+              const errDist = Math.hypot(errX, errZ);
+              if (errDist > 6) {
+                tank.applyNetworkSnapshot(tSnap, true, { preserveReload });
+                predictedHistory.length = 0;
+                reconOffsetX = 0;
+                reconOffsetZ = 0;
+                reconOffsetYaw = 0;
+              } else if (errDist > 0.08 || Math.abs(errYaw) > 0.02) {
+                reconOffsetX = errX;
+                reconOffsetZ = errZ;
+                reconOffsetYaw = errYaw;
+              } else {
+                reconOffsetX = 0;
+                reconOffsetZ = 0;
+                reconOffsetYaw = 0;
+              }
+            } else {
+              // Discard stale history entries older than ackSeq
+              while (predictedHistory.length > 0 && predictedHistory[0].seq <= ackSeq) {
+                predictedHistory.shift();
+              }
+            }
+          }
+        } else {
+          const wasAlive = tank.alive;
+          tank.applyNetworkSnapshot(tSnap, false, {
+            preserveReload: tank === player ? preserveReload : false,
+          });
+          if (tank === player && !wasAlive && tSnap.alive) {
+            predictedHistory.length = 0;
+            reconOffsetX = 0;
+            reconOffsetZ = 0;
+            reconOffsetYaw = 0;
+          }
+        }
       }
       domination.applySnapshot(packet.domination);
     },
@@ -1903,11 +2061,17 @@ export function createCompactField({
     },
     applyClientInput(peerId: string, input: RemoteClientInput) {
       if (networkRole !== 'host') return;
+      const prev = remoteInputs.get(peerId);
+      if (prev?.seq !== undefined && input.seq !== undefined && input.seq <= prev.seq) return;
       remoteInputs.set(peerId, input);
     },
     promoteToHost(newHostPeerId: string, activePeerIds: ReadonlySet<string>): BattleSlot[] {
       localPeerId = newHostPeerId;
       networkRole = 'host';
+      predictedHistory.length = 0;
+      reconOffsetX = 0;
+      reconOffsetZ = 0;
+      reconOffsetYaw = 0;
       for (const slot of slots) {
         if (slot.controller === 'human' && slot.peerId && !activePeerIds.has(slot.peerId)) {
           const label = slot.faction === 'soviet' ? `T-34 Bot #${slot.slotIndex + 1}` : `Tiger I Bot #${slot.slotIndex + 1}`;

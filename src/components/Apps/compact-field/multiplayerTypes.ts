@@ -16,6 +16,7 @@ export interface BattleSlot {
 }
 
 export interface RemoteClientInput {
+  seq?: number;
   throttle: number;
   steer: number;
   aimX: number;
@@ -31,6 +32,7 @@ export interface RemoteClientInput {
 export interface WorldStatePacket {
   type: 'world_state';
   seq: number;
+  ackInputSeqs?: Record<string, number>;
   tanks: TankNetSnapshot[];
   domination: DominationSnapshot;
 }

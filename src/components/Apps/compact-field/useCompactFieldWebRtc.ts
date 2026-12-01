@@ -186,14 +186,18 @@ export function useCompactFieldWebRtc(callbacks: CompactFieldWebRtcCallbacks) {
   const reliableDcsRef = useRef<Map<string, RTCDataChannel>>(new Map());
   const stateDcsRef = useRef<Map<string, RTCDataChannel>>(new Map());
   const pendingIceRef = useRef<Map<string, RTCIceCandidateInit[]>>(new Map());
+  const signalQueueRef = useRef<Map<string, Promise<void>>>(new Map());
   const relayPeersRef = useRef<Set<string>>(new Set());
   const fallbackTimersRef = useRef<Map<string, number>>(new Map());
   const syncedPeersInMatchRef = useRef<Set<string>>(new Set());
   const sseRef = useRef<EventSource | null>(null);
   const peersRef = useRef<RtcPeerInfo[]>([]);
+  const pingsRef = useRef<Record<string, number>>({});
   const statusRef = useRef<RtcRoomStatus>('lobby');
   const lastRelayStateAtRef = useRef(0);
   const lastRelayInputAtRef = useRef(0);
+  const relayStateInFlightRef = useRef(false);
+  const relayInputInFlightRef = useRef(false);
   const roomRef = useRef<{
     code: string | null;
     peerId: string | null;
@@ -219,6 +223,7 @@ export function useCompactFieldWebRtc(callbacks: CompactFieldWebRtcCallbacks) {
     reliableDcsRef.current.delete(remotePeerId);
     stateDcsRef.current.delete(remotePeerId);
     pendingIceRef.current.delete(remotePeerId);
+    signalQueueRef.current.delete(remotePeerId);
     relayPeersRef.current.delete(remotePeerId);
     const timer = fallbackTimersRef.current.get(remotePeerId);
     if (timer !== undefined) {
@@ -237,6 +242,9 @@ export function useCompactFieldWebRtc(callbacks: CompactFieldWebRtcCallbacks) {
     fallbackTimersRef.current.clear();
     relayPeersRef.current.clear();
     syncedPeersInMatchRef.current.clear();
+    signalQueueRef.current.clear();
+    relayStateInFlightRef.current = false;
+    relayInputInFlightRef.current = false;
     for (const dc of reliableDcsRef.current.values()) dc.close();
     reliableDcsRef.current.clear();
     for (const dc of stateDcsRef.current.values()) dc.close();
@@ -312,13 +320,8 @@ export function useCompactFieldWebRtc(callbacks: CompactFieldWebRtcCallbacks) {
     }
   }, [broadcastReliable, sendReliableToPeer]);
 
-  const handleWireMessage = useCallback((raw: string, fromPeerId: string) => {
-    let msg: AnyWireMessage;
-    try {
-      msg = JSON.parse(raw) as AnyWireMessage;
-    } catch {
-      return;
-    }
+  const handleWireObject = useCallback((msg: AnyWireMessage, fromPeerId: string) => {
+    if (!msg || typeof msg !== 'object' || !('type' in msg)) return;
     const fromHost = !roomRef.current.isHost && fromPeerId === roomRef.current.hostPeerId;
 
     switch (msg.type) {
@@ -340,15 +343,15 @@ export function useCompactFieldWebRtc(callbacks: CompactFieldWebRtcCallbacks) {
       case 'pong':
         if (roomRef.current.isHost) {
           const rtt = Math.max(1, Math.round(performance.now() - msg.ts));
-          setPings((prev) => {
-            const next = { ...prev, [fromPeerId]: rtt, [roomRef.current.peerId!]: 0 };
-            cbRef.current.onPingsUpdated(next);
-            return next;
-          });
+          const nextPings = { ...pingsRef.current, [fromPeerId]: rtt, [roomRef.current.peerId!]: 0 };
+          pingsRef.current = nextPings;
+          setPings(nextPings);
+          cbRef.current.onPingsUpdated(nextPings);
         }
         break;
       case 'pings_sync':
         if (fromHost) {
+          pingsRef.current = msg.pings;
           setPings(msg.pings);
           cbRef.current.onPingsUpdated(msg.pings);
         }
@@ -400,6 +403,16 @@ export function useCompactFieldWebRtc(callbacks: CompactFieldWebRtcCallbacks) {
     }
   }, [markPeerConnected, sendReliableToPeer, syncNewOrReconnectedPeerInMatch]);
 
+  const handleWireMessage = useCallback((raw: string, fromPeerId: string) => {
+    let msg: AnyWireMessage;
+    try {
+      msg = JSON.parse(raw) as AnyWireMessage;
+    } catch {
+      return;
+    }
+    handleWireObject(msg, fromPeerId);
+  }, [handleWireObject]);
+
   const wireDataChannel = useCallback((remotePeerId: string, dc: RTCDataChannel) => {
     const isStateChannel = dc.label === 'cf-state';
     if (isStateChannel) {
@@ -410,6 +423,12 @@ export function useCompactFieldWebRtc(callbacks: CompactFieldWebRtcCallbacks) {
 
     const handleOpen = () => {
       if (isStateChannel) return;
+      const timer = fallbackTimersRef.current.get(remotePeerId);
+      if (timer !== undefined) {
+        window.clearTimeout(timer);
+        fallbackTimersRef.current.delete(remotePeerId);
+      }
+      relayPeersRef.current.delete(remotePeerId);
       markPeerConnected(remotePeerId, true);
       if (roomRef.current.peerId) {
         dc.send(JSON.stringify({ type: 'peer_ready', peerId: roomRef.current.peerId } satisfies ReliableMessage));
@@ -481,7 +500,14 @@ export function useCompactFieldWebRtc(callbacks: CompactFieldWebRtcCallbacks) {
     };
 
     pc.oniceconnectionstatechange = () => {
-      if (pc.iceConnectionState === 'failed' || pc.iceConnectionState === 'disconnected') {
+      if (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') {
+        relayPeersRef.current.delete(remotePeerId);
+        const timer = fallbackTimersRef.current.get(remotePeerId);
+        if (timer !== undefined) {
+          window.clearTimeout(timer);
+          fallbackTimersRef.current.delete(remotePeerId);
+        }
+      } else if (pc.iceConnectionState === 'failed' || pc.iceConnectionState === 'disconnected') {
         activateRelayFallback(remotePeerId);
       }
     };
@@ -533,6 +559,7 @@ export function useCompactFieldWebRtc(callbacks: CompactFieldWebRtcCallbacks) {
     setIsHost(false);
     setPeers([]);
     setConnectedMap({});
+    pingsRef.current = {};
     setPings({});
     if (code && peerId) {
       await leaveRtcRoom(code, peerId).catch(() => undefined);
@@ -557,10 +584,7 @@ export function useCompactFieldWebRtc(callbacks: CompactFieldWebRtcCallbacks) {
           dc.send(JSON.stringify({ type: 'ping', ts: now } satisfies ReliableMessage));
         }
       }
-      setPings((prev) => {
-        broadcastReliable({ type: 'pings_sync', pings: prev });
-        return prev;
-      });
+      broadcastReliable({ type: 'pings_sync', pings: pingsRef.current });
     }, 2000);
     return () => window.clearInterval(timer);
   }, [broadcastReliable, isHost, roomCode]);
@@ -688,40 +712,48 @@ export function useCompactFieldWebRtc(callbacks: CompactFieldWebRtcCallbacks) {
         relayPeersRef.current.add(data.fromPeerId);
         markPeerConnected(data.fromPeerId, true);
       }
-      handleWireMessage(JSON.stringify(data.message), data.fromPeerId);
+      if (typeof data.message === 'string') {
+        handleWireMessage(data.message, data.fromPeerId);
+      } else {
+        handleWireObject(data.message as AnyWireMessage, data.fromPeerId);
+      }
     });
 
-    es.addEventListener('signal', async (ev) => {
+    es.addEventListener('signal', (ev) => {
       const data = JSON.parse((ev as MessageEvent).data) as {
         fromPeerId: string;
         type: 'offer' | 'answer' | 'ice';
         payload: unknown;
       };
-      const pc = createPeerConnection(data.fromPeerId, false);
-      if (data.type === 'offer') {
-        await pc.setRemoteDescription(new RTCSessionDescription(data.payload as RTCSessionDescriptionInit));
-        await flushPendingIce(data.fromPeerId, pc);
-        const answer = await pc.createAnswer();
-        await pc.setLocalDescription(answer);
-        await sendRtcSignal(code, {
-          fromPeerId: peerId,
-          targetPeerId: data.fromPeerId,
-          type: 'answer',
-          payload: answer,
-        });
-      } else if (data.type === 'answer') {
-        await pc.setRemoteDescription(new RTCSessionDescription(data.payload as RTCSessionDescriptionInit));
-        await flushPendingIce(data.fromPeerId, pc);
-      } else if (data.type === 'ice') {
-        const cand = data.payload as RTCIceCandidateInit;
-        if (!pc.remoteDescription) {
-          const list = pendingIceRef.current.get(data.fromPeerId) ?? [];
-          list.push(cand);
-          pendingIceRef.current.set(data.fromPeerId, list);
-        } else {
-          await pc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => undefined);
+      const prevTask = signalQueueRef.current.get(data.fromPeerId) ?? Promise.resolve();
+      const nextTask = prevTask.then(async () => {
+        const pc = createPeerConnection(data.fromPeerId, false);
+        if (data.type === 'offer') {
+          await pc.setRemoteDescription(new RTCSessionDescription(data.payload as RTCSessionDescriptionInit));
+          await flushPendingIce(data.fromPeerId, pc);
+          const answer = await pc.createAnswer();
+          await pc.setLocalDescription(answer);
+          await sendRtcSignal(code, {
+            fromPeerId: peerId,
+            targetPeerId: data.fromPeerId,
+            type: 'answer',
+            payload: answer,
+          });
+        } else if (data.type === 'answer') {
+          await pc.setRemoteDescription(new RTCSessionDescription(data.payload as RTCSessionDescriptionInit));
+          await flushPendingIce(data.fromPeerId, pc);
+        } else if (data.type === 'ice') {
+          const cand = data.payload as RTCIceCandidateInit;
+          if (!pc.remoteDescription) {
+            const list = pendingIceRef.current.get(data.fromPeerId) ?? [];
+            list.push(cand);
+            pendingIceRef.current.set(data.fromPeerId, list);
+          } else {
+            await pc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => undefined);
+          }
         }
-      }
+      }).catch(() => undefined);
+      signalQueueRef.current.set(data.fromPeerId, nextTask);
     });
   }, [
     broadcastReliable,
@@ -730,6 +762,7 @@ export function useCompactFieldWebRtc(callbacks: CompactFieldWebRtcCallbacks) {
     createPeerConnection,
     flushPendingIce,
     handleWireMessage,
+    handleWireObject,
     leaveRoom,
     markPeerConnected,
   ]);
@@ -882,27 +915,36 @@ export function useCompactFieldWebRtc(callbacks: CompactFieldWebRtcCallbacks) {
   const sendWorldState = useCallback((packet: WorldStatePacket) => {
     if (!roomRef.current.isHost) return;
     const raw = JSON.stringify(packet);
-    let needsRelay = false;
+    const relayTargets: string[] = [];
     for (const p of peersRef.current) {
       if (p.peerId === roomRef.current.peerId) continue;
       const dc = stateDcsRef.current.get(p.peerId);
       if (dc?.readyState === 'open') {
-        dc.send(raw);
+        if (dc.bufferedAmount < 65536) {
+          dc.send(raw);
+        }
       } else {
-        needsRelay = true;
+        relayTargets.push(p.peerId);
       }
     }
     const now = performance.now();
     const { code, peerId } = roomRef.current;
-    if (needsRelay && code && peerId && now - lastRelayStateAtRef.current >= 100) {
+    if (
+      relayTargets.length > 0 &&
+      code &&
+      peerId &&
+      !relayStateInFlightRef.current &&
+      now - lastRelayStateAtRef.current >= 65
+    ) {
       lastRelayStateAtRef.current = now;
-      for (const p of peersRef.current) {
-        if (p.peerId === peerId) continue;
-        const dc = stateDcsRef.current.get(p.peerId);
-        if (!dc || dc.readyState !== 'open') {
-          void sendRtcRelay(code, { fromPeerId: peerId, targetPeerId: p.peerId, message: packet }).catch(() => undefined);
-        }
-      }
+      relayStateInFlightRef.current = true;
+      void Promise.allSettled(
+        relayTargets.map((targetPeerId) =>
+          sendRtcRelay(code, { fromPeerId: peerId, targetPeerId, message: packet }),
+        ),
+      ).finally(() => {
+        relayStateInFlightRef.current = false;
+      });
     }
   }, []);
 
@@ -912,13 +954,20 @@ export function useCompactFieldWebRtc(callbacks: CompactFieldWebRtcCallbacks) {
     const msg: UnreliableMessage = { type: 'client_input', peerId, input };
     const dc = stateDcsRef.current.get(targetHost);
     if (dc?.readyState === 'open') {
-      dc.send(JSON.stringify(msg));
+      if (dc.bufferedAmount < 65536) {
+        dc.send(JSON.stringify(msg));
+      }
       return;
     }
     const now = performance.now();
-    if (code && now - lastRelayInputAtRef.current >= 80) {
+    if (code && !relayInputInFlightRef.current && now - lastRelayInputAtRef.current >= 50) {
       lastRelayInputAtRef.current = now;
-      void sendRtcRelay(code, { fromPeerId: peerId, targetPeerId: targetHost, message: msg }).catch(() => undefined);
+      relayInputInFlightRef.current = true;
+      void sendRtcRelay(code, { fromPeerId: peerId, targetPeerId: targetHost, message: msg })
+        .catch(() => undefined)
+        .finally(() => {
+          relayInputInFlightRef.current = false;
+        });
     }
   }, []);
 

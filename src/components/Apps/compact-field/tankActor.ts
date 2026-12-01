@@ -187,6 +187,7 @@ export class TankActor {
     leftSpeed: number;
     rightSpeed: number;
   } | null = null;
+  private netTargetAge = 0;
   private readonly normalVec = new THREE.Vector3();
   private readonly upVec = new THREE.Vector3(0, 1, 0);
   private readonly tiltQuat = new THREE.Quaternion();
@@ -414,10 +415,16 @@ export class TankActor {
     };
   }
 
-  applyNetworkSnapshot(snap: TankNetSnapshot, immediate = false) {
+  applyNetworkSnapshot(
+    snap: TankNetSnapshot,
+    immediate = false,
+    opts?: { skipPose?: boolean; preserveReload?: boolean },
+  ) {
     const wasAlive = this.alive;
     this.hp = snap.hp;
-    this.reloadLeft = snap.reloadLeft;
+    if (!opts?.preserveReload || snap.reloadLeft > 0) {
+      this.reloadLeft = snap.reloadLeft;
+    }
     this.alive = snap.alive;
     this.respawnTimer = snap.respawnTimer;
     this.kills = snap.kills;
@@ -426,22 +433,34 @@ export class TankActor {
     this.engineDamaged = snap.engineDamaged;
     this.leftTrackDamaged = snap.leftTrackDamaged;
     this.rightTrackDamaged = snap.rightTrackDamaged;
-    this.leftSpeed = snap.leftSpeed;
-    this.rightSpeed = snap.rightSpeed;
     this.root.visible = this.alive;
 
     const jumpDistSq = (snap.x - this.pose.x) ** 2 + (snap.z - this.pose.z) ** 2;
-    if (immediate || (!wasAlive && snap.alive) || jumpDistSq > 144) {
+    const respawned = !wasAlive && snap.alive;
+    if (immediate || respawned || (!opts?.skipPose && jumpDistSq > 144)) {
+      this.leftSpeed = snap.leftSpeed;
+      this.rightSpeed = snap.rightSpeed;
       this.pose.x = snap.x;
       this.pose.z = snap.z;
       this.pose.yaw = snap.yaw;
       this.turret.rotation.y = snap.turretYaw;
       this.barrel.rotation.z = -THREE.MathUtils.clamp(snap.barrelPitch, this.minPitch, this.maxPitch);
       this.netTarget = null;
+      this.netTargetAge = 0;
       this.syncTransform();
       return;
     }
 
+    if (opts?.skipPose) {
+      // Local predicted player handles its own pose/speeds; clear stale interpolation target
+      this.netTarget = null;
+      this.netTargetAge = 0;
+      return;
+    }
+
+    this.leftSpeed = snap.leftSpeed;
+    this.rightSpeed = snap.rightSpeed;
+    this.netTargetAge = 0;
     this.netTarget = {
       x: snap.x,
       z: snap.z,
@@ -463,7 +482,23 @@ export class TankActor {
     this.applyBarrelRecoilOffset();
 
     if (this.netTarget) {
-      const blend = dt > 0 ? 1 - Math.exp(-16 * dt) : 1;
+      // Dead-reckon target between host snapshots so movement glides at full frame rate
+      if (dt > 0 && this.netTargetAge < 0.16) {
+        const extDt = Math.min(dt, 0.16 - this.netTargetAge);
+        driveTank(
+          this.netTarget,
+          this.netTarget.leftSpeed,
+          this.netTarget.rightSpeed,
+          extDt,
+          this.spec.drive.halfTrackWidth,
+        );
+        const limit = MAP_HALF - 2.5;
+        this.netTarget.x = THREE.MathUtils.clamp(this.netTarget.x, -limit, limit);
+        this.netTarget.z = THREE.MathUtils.clamp(this.netTarget.z, -limit, limit);
+      }
+      this.netTargetAge += dt;
+
+      const blend = dt > 0 ? 1 - Math.exp(-15 * dt) : 1;
       this.pose.x = THREE.MathUtils.lerp(this.pose.x, this.netTarget.x, blend);
       this.pose.z = THREE.MathUtils.lerp(this.pose.z, this.netTarget.z, blend);
       const yawDiff = Math.atan2(
