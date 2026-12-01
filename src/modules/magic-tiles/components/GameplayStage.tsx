@@ -59,6 +59,7 @@ const HOLD_CREST_RADIUS = 14;
 const MAX_MISSES = 3;
 const LEAD_IN_SEC = 1.45;
 const START_INPUT_GRACE_SEC = 0.45;
+const HIT_WINDOW_SEC = 0.34;
 const MIN_APPROACH_BOOST = 145;
 const NOTE_APPROACH_EASE_SEC = 0.11;
 
@@ -292,7 +293,7 @@ export function GameplayStage({
   );
 
   const registerMiss = useCallback(
-    (lane: number, reason: string) => {
+    (lane: number) => {
       const st = gameRef.current;
       if (st.phase !== 'playing') return;
       st.misses += 1;
@@ -303,7 +304,7 @@ export function GameplayStage({
       spawnFeedback('MISS', lane);
 
       if (st.misses >= MAX_MISSES) {
-        endRun(false, reason);
+        endRun(false, '3 misses!');
       } else {
         synth.playFail();
         if (isPvpMatch) {
@@ -345,20 +346,12 @@ export function GameplayStage({
       // Grace period right after tapping START so stray double-clicks don't penalize
       if (tNow < START_INPUT_GRACE_SEC) return;
 
-      const nextExpected = st.tiles.find((t) => !t.hit && !t.missed);
-      if (!nextExpected) {
-        return;
-      }
+      const candidate = st.tiles.find((t) => !t.hit && !t.missed);
+      if (!candidate) return;
 
-      const candidate =
-        nextExpected.lane === lane &&
-        tNow >= nextExpected.time - 1.15 &&
-        tNow <= nextExpected.time + 0.34
-          ? nextExpected
-          : undefined;
-
-      // Ignore stray/misclicked taps; misses are only counted when a note passes its deadline unhit
-      if (!candidate) {
+      const delta = Math.abs(tNow - candidate.time);
+      if (candidate.lane !== lane || delta > HIT_WINDOW_SEC) {
+        registerMiss(lane);
         return;
       }
 
@@ -378,7 +371,6 @@ export function GameplayStage({
         );
       }
 
-      const delta = Math.abs(tNow - candidate.time);
       let pts = 1;
       let label = 'GOOD';
       if (delta <= 0.11) {
@@ -415,7 +407,7 @@ export function GameplayStage({
         });
       }
     },
-    [flashLane, isPvpMatch, phase, spawnFeedback, spawnRipple, synth, triggerReadyStart],
+    [flashLane, isPvpMatch, phase, registerMiss, spawnFeedback, spawnRipple, synth, triggerReadyStart],
   );
 
   const handleLaneRelease = useCallback((lane: number) => {
@@ -545,7 +537,7 @@ export function GameplayStage({
           !tile.hit &&
           !tile.missed &&
           tNow >= tile.time &&
-          tNow <= tile.time + 0.34
+          tNow <= tile.time + HIT_WINDOW_SEC
         ) {
           handleLanePressRef.current(tile.lane);
           if (tile.isHold) {
@@ -612,9 +604,9 @@ export function GameplayStage({
           }
         }
 
-        if (!tile.hit && !tile.missed && tNow > tile.time + 0.34) {
+        if (!tile.hit && !tile.missed && tNow > tile.time + HIT_WINDOW_SEC) {
           tile.missed = true;
-          registerMiss(tile.lane, 'Missed 3 tiles!');
+          registerMiss(tile.lane);
           if (st.phase !== 'playing') return;
         }
 
@@ -886,12 +878,12 @@ export function GameplayStage({
                     style={position}
                   >
                     <div
-                      className={`w-full h-full rounded-md transition-[opacity,transform] duration-150 ${
+                      className={`w-full h-full rounded-md transition-[opacity,transform] ${
                         tile.missed
-                          ? 'bg-rose-600/90 border border-rose-200 shadow-[0_0_18px_rgba(244,63,94,0.7)]'
+                          ? 'duration-150 bg-rose-600/90 border border-rose-200 shadow-[0_0_18px_rgba(244,63,94,0.7)]'
                           : isDoneTile
-                            ? 'mt-tap-tile opacity-0 scale-95'
-                            : 'mt-tap-tile'
+                            ? 'mt-tap-tile duration-110 opacity-0 scale-95'
+                            : 'mt-tap-tile duration-150'
                       }`}
                     />
                   </div>
