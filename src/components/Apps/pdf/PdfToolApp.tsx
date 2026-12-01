@@ -332,6 +332,7 @@ export default function PdfToolApp() {
 
   return (
     <div
+      data-custom-scrollbar
       className={'pdf-tool' + (isDropTarget ? ' pdf-drop-active' : '')}
       onDragEnter={(event) => {
         if (!event.dataTransfer.types.includes('Files')) return;

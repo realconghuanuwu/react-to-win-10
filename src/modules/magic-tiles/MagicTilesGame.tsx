@@ -276,6 +276,7 @@ export function MagicTilesGame({
   return (
     <LazyMotion features={domAnimation}>
       <div
+        data-custom-scrollbar
         className={`mt-root flex-1 min-h-0 h-full w-full flex items-center justify-center bg-[#060214] sm:p-2.5 overflow-hidden relative ${className}`}
         onClickCapture={resumeAudio}
         onKeyDownCapture={resumeAudio}

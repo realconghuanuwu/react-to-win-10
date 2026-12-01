@@ -304,7 +304,7 @@ export default function CodeStudioApp() {
   }
 
   return (
-    <div className="code-studio">
+    <div className="code-studio" data-custom-scrollbar>
       <header className="code-studio-toolbar">
         <span className="code-studio-project"><FolderRegular aria-hidden /> Node Playground</span>
         {preview && (

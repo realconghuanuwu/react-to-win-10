@@ -130,7 +130,7 @@ export function TaskbarSearch({ placement, iconClass, onFocusChange }: TaskbarSe
   };
 
   const panel = focused && (
-    <section id={resultsId} aria-label="Search results"
+    <section id={resultsId} aria-label="Search results" data-custom-scrollbar
       className={`taskbar-search-panel ${iconMode ? '' : placement === 'above' ? 'taskbar-search-above' : 'taskbar-search-below'}`}>
       <header className="taskbar-search-header">
         <div role="group" aria-label="Filter search results" className="taskbar-search-filters">

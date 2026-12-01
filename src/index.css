@@ -17,6 +17,85 @@
   [data-portal-node="true"] {
     background-color: transparent !important;
   }
+
+  /* Classic Windows scrollbar. Miniapp roots can opt out for their whole subtree. */
+  @media (forced-colors: none) {
+    :where(:not(.win10-scroll, .win10-dark-scroll, .no-scrollbar, [data-custom-scrollbar], [data-custom-scrollbar] *)) {
+      @supports selector(::-webkit-scrollbar) {
+        &::-webkit-scrollbar {
+          width: 16px;
+          height: 16px;
+        }
+
+        &::-webkit-scrollbar-track,
+        &::-webkit-scrollbar-corner {
+          background: #f5f5f5;
+        }
+
+        &::-webkit-scrollbar-thumb {
+          min-width: 32px;
+          min-height: 32px;
+          border: 3px solid #f5f5f5;
+          border-radius: 9999px;
+          background: #696969;
+          background-clip: padding-box;
+        }
+
+        &::-webkit-scrollbar-thumb:hover {
+          background-color: #505050;
+        }
+
+        &::-webkit-scrollbar-button {
+          display: none;
+        }
+
+        &::-webkit-scrollbar-button:single-button {
+          display: block;
+          width: 16px;
+          height: 16px;
+          background-color: #f5f5f5;
+          background-position: center;
+          background-repeat: no-repeat;
+          --scrollbar-arrow: #696969;
+        }
+
+        &::-webkit-scrollbar-button:single-button:hover {
+          background-color: #e5e5e5;
+          --scrollbar-arrow: #404040;
+        }
+
+        &::-webkit-scrollbar-button:single-button:vertical:decrement {
+          background-image: conic-gradient(from 135deg at 50% 0, var(--scrollbar-arrow) 90deg, transparent 0);
+          background-size: 8px 5px;
+        }
+
+        &::-webkit-scrollbar-button:single-button:vertical:increment {
+          background-image: conic-gradient(from 315deg at 50% 100%, var(--scrollbar-arrow) 90deg, transparent 0);
+          background-size: 8px 5px;
+        }
+
+        &::-webkit-scrollbar-button:single-button:horizontal:decrement {
+          background-image: conic-gradient(from 45deg at 0 50%, var(--scrollbar-arrow) 90deg, transparent 0);
+          background-size: 5px 8px;
+        }
+
+        &::-webkit-scrollbar-button:single-button:horizontal:increment {
+          background-image: conic-gradient(from 225deg at 100% 50%, var(--scrollbar-arrow) 90deg, transparent 0);
+          background-size: 5px 8px;
+        }
+      }
+
+      @supports not selector(::-webkit-scrollbar) {
+        scrollbar-color: #696969 #f5f5f5;
+      }
+    }
+
+    @supports not selector(::-webkit-scrollbar) {
+      :where(.no-scrollbar, [data-custom-scrollbar]) {
+        scrollbar-color: auto;
+      }
+    }
+  }
 }
 
 /* Windows 10 thin dark overlay scrollbar for Start Menu */

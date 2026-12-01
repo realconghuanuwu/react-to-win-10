@@ -456,6 +456,7 @@ export function OfficeApp({ mode, windowId }: OfficeAppProps) {
         )}
         <div
           ref={containerRef}
+          data-custom-scrollbar
           className={`flex-1 min-w-0 min-h-0 h-full relative overflow-hidden ${mode === 'excel' ? 'bg-white excel-univer-host' : 'bg-[#e6e6e6] word-univer-host'}`}
         />
       </div>

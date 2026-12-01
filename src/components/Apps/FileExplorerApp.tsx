@@ -780,7 +780,7 @@ export function FileExplorerApp({ windowId, initialFolderId }: FileExplorerAppPr
       </div>
 
       {/* Ribbon Toolbar */}
-      <div className="flex items-center gap-1 overflow-x-auto whitespace-nowrap px-2 py-1.5 bg-[#202020] border-b border-[#333333] shrink-0">
+      <div className="win10-dark-scroll flex items-center gap-1 overflow-x-auto whitespace-nowrap px-2 py-1.5 bg-[#202020] border-b border-[#333333] shrink-0">
         {currentFolderId === 'recycle-bin' ? (
           <>
             <button
