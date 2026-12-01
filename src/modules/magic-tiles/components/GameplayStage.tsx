@@ -882,7 +882,7 @@ export function GameplayStage({
                         tile.missed
                           ? 'duration-150 bg-rose-600/90 border border-rose-200 shadow-[0_0_18px_rgba(244,63,94,0.7)]'
                           : isDoneTile
-                            ? 'mt-tap-tile duration-110 opacity-0 scale-95'
+                            ? 'mt-tap-tile duration-50 opacity-0 scale-95'
                             : 'mt-tap-tile duration-150'
                       }`}
                     />
