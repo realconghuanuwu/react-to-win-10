@@ -1,19 +1,22 @@
 import * as THREE from 'three';
-import type { TankActor } from './tankActor';
-import { getTerrainHeight, MAP_HALF, type Faction, type ObstacleCollider } from './worldMap';
+import type { ArmorZone, TankActor } from './tankActor';
+import { getTerrainHeight, intersectSegmentVerticalCylinder, MAP_HALF, type Faction, type ObstacleCollider } from './worldMap';
 
 const MUZZLE_SPEED = 95;
-const GRAVITY = 1.8;
-const MAX_FLIGHT_TIME = 3.0;
+const GRAVITY = 4.2;
+const MAX_FLIGHT_TIME = 3.2;
 const IMPACT_TIME = 0.55;
-const FLASH_TIME = 0.13;
+const FLASH_TIME = 0.14;
 
 export interface ShotHitEvent {
   attackerId: string;
   attackerFaction: Faction;
   victim: TankActor;
   killed: boolean;
+  damage: number;
+  zone: ArmorZone;
   impactPoint: THREE.Vector3;
+  isTracer: boolean;
 }
 
 export function createRangeShots(scene: THREE.Scene) {
@@ -29,9 +32,11 @@ export function createRangeShots(scene: THREE.Scene) {
   const shots: Array<{
     origin: THREE.Vector3;
     velocity: THREE.Vector3;
+    gravity: number;
     ownerId: string;
     ownerFaction: Faction;
     damage: number;
+    isTracer: boolean;
     trail: THREE.Mesh;
     flash: THREE.Mesh;
     impact: THREE.Mesh<THREE.RingGeometry, THREE.MeshBasicMaterial>;
@@ -82,25 +87,35 @@ export function createRangeShots(scene: THREE.Scene) {
       ownerId = 'player',
       ownerFaction: Faction = 'soviet',
       damage = 110,
+      isTracer = false,
     ) {
       const velocity = direction.clone().normalize().multiplyScalar(muzzleSpeed);
       const trail = new THREE.Mesh(sphere, tracer);
       trail.position.copy(origin);
-      trail.scale.set(0.04, 0.42, 0.04);
+      if (isTracer) {
+        trail.scale.set(0.022, 0.34, 0.022);
+      } else {
+        trail.scale.set(0.048, 0.46, 0.048);
+      }
       trail.quaternion.setFromUnitVectors(up, direction);
       const flash = new THREE.Mesh(sphere, flare);
       flash.position.copy(origin);
-      flash.scale.setScalar(0.18);
+      flash.scale.setScalar(isTracer ? 0.07 : 0.24);
       const impact = new THREE.Mesh(ring, dust.clone());
       impact.rotation.x = -Math.PI / 2;
       impact.visible = false;
       scene.add(trail, flash, impact);
+      if (!isTracer) {
+        spawnBlast(origin, 0.55, 0.24);
+      }
       shots.push({
         origin: origin.clone(),
         velocity,
+        gravity: isTracer ? GRAVITY * 0.45 : GRAVITY,
         ownerId,
         ownerFaction,
         damage,
+        isTracer,
         trail,
         flash,
         impact,
@@ -114,8 +129,19 @@ export function createRangeShots(scene: THREE.Scene) {
     update(
       dt: number,
       tanks: ReadonlyArray<TankActor>,
-      colliders: ReadonlyArray<ObstacleCollider>,
+      colliders:
+        | ReadonlyArray<ObstacleCollider>
+        | ((x: number, z: number, radius: number, out?: ObstacleCollider[]) => ObstacleCollider[]),
       onHit?: (hit: ShotHitEvent) => void,
+      onGroundImpact?: (pos: THREE.Vector3, isTracer: boolean) => void,
+      testSoftObstacle?: (
+        ax: number,
+        ay: number,
+        az: number,
+        bx: number,
+        by: number,
+        bz: number,
+      ) => { t: number; point: THREE.Vector3; onHit: () => void } | null,
     ) {
       const hadActivity = shots.length > 0 || blasts.length > 0;
 
@@ -129,18 +155,26 @@ export function createRangeShots(scene: THREE.Scene) {
           const t = shot.age;
           const prevPos = shot.trail.position.clone();
           const nx = shot.origin.x + shot.velocity.x * t;
-          const ny = shot.origin.y + shot.velocity.y * t - 0.5 * GRAVITY * t * t;
+          const ny = shot.origin.y + shot.velocity.y * t - 0.5 * shot.gravity * t * t;
           const nz = shot.origin.z + shot.velocity.z * t;
           shot.trail.position.set(nx, ny, nz);
-          tangent.set(shot.velocity.x, shot.velocity.y - GRAVITY * t, shot.velocity.z).normalize();
+          tangent.set(shot.velocity.x, shot.velocity.y - shot.gravity * t, shot.velocity.z).normalize();
           shot.trail.quaternion.setFromUnitVectors(up, tangent);
 
           // Check hit against enemy tanks along segment [prevPos -> newPos]
           let hitTank: TankActor | null = null;
+          let hitZone: ArmorZone = 'side';
+          let hitTrackSide: 'left' | 'right' | undefined;
+          let hitMult = 1;
+          let hitWorldPt: THREE.Vector3 | null = null;
+          let tankT = Infinity;
+
+          const newPos = shot.trail.position;
           const segDx = nx - prevPos.x;
           const segDy = ny - prevPos.y;
           const segDz = nz - prevPos.z;
           const segLenSq = segDx * segDx + segDy * segDy + segDz * segDz;
+          const segLen = Math.sqrt(segLenSq);
 
           for (const tank of tanks) {
             if (!tank.alive || tank.faction === shot.ownerFaction) continue;
@@ -153,23 +187,73 @@ export function createRangeShots(scene: THREE.Scene) {
             const cy = prevPos.y + segDy * proj;
             const cz = prevPos.z + segDz * proj;
             const distSq = (cx - tank.pose.x) ** 2 + (cy - ty) ** 2 + (cz - tank.pose.z) ** 2;
-            const hitR = tank.spec.hitRadius + 0.25;
-            if (distSq <= hitR * hitR) {
-              hitTank = tank;
-              break;
+            const broadR = tank.spec.hitRadius * 1.85;
+            if (distSq <= broadR * broadR) {
+              const boxHit = tank.testSegmentHit(prevPos, newPos);
+              if (boxHit) {
+                const candidateT = segLen > 1e-5 ? prevPos.distanceTo(boxHit.worldPoint) / segLen : 0;
+                if (candidateT < tankT) {
+                  tankT = candidateT;
+                  hitTank = tank;
+                  hitZone = boxHit.zone;
+                  hitTrackSide = boxHit.trackSide;
+                  hitMult = boxHit.multiplier;
+                  hitWorldPt = boxHit.worldPoint;
+                }
+              }
             }
           }
 
-          if (hitTank) {
-            const impactPoint = shot.trail.position.clone();
-            const killed = hitTank.applyDamage(shot.damage);
-            spawnBlast(impactPoint, killed ? 1.9 : 0.75, killed ? 0.75 : 0.35);
+          // Check static obstacles & wrecks along segment [prevPos -> newPos]
+          let obsT = Infinity;
+          const midX = (prevPos.x + nx) * 0.5;
+          const midZ = (prevPos.z + nz) * 0.5;
+          const queryR = Math.hypot(segDx, segDz) * 0.5 + 2.5;
+          const nearbyObs = typeof colliders === 'function'
+            ? colliders(midX, midZ, queryR)
+            : colliders;
+          for (const obs of nearbyObs) {
+            const baseH = getTerrainHeight(obs.x, obs.z);
+            const hitT = intersectSegmentVerticalCylinder(
+              prevPos.x,
+              prevPos.y,
+              prevPos.z,
+              nx,
+              ny,
+              nz,
+              obs.x,
+              baseH,
+              obs.z,
+              obs.radius,
+              obs.height,
+            );
+            if (hitT !== null && hitT < obsT) {
+              obsT = hitT;
+            }
+          }
+
+          // Check soft obstacles (trees, utility poles) along segment [prevPos -> newPos]
+          const softHit = testSoftObstacle?.(prevPos.x, prevPos.y, prevPos.z, nx, ny, nz) ?? null;
+          const softT = softHit ? softHit.t : Infinity;
+
+          if (hitTank && tankT <= obsT && tankT <= softT) {
+            const impactPoint = hitWorldPt ?? shot.trail.position.clone();
+            const dealtDamage = shot.isTracer ? 0 : Math.max(1, Math.round(shot.damage * hitMult));
+            const killed = dealtDamage > 0 ? hitTank.applyDamage(dealtDamage, hitZone, hitTrackSide) : false;
+            spawnBlast(
+              impactPoint,
+              killed ? 1.95 : shot.isTracer ? 0.28 : 0.85,
+              killed ? 0.75 : shot.isTracer ? 0.18 : 0.36,
+            );
             onHit?.({
               attackerId: shot.ownerId,
               attackerFaction: shot.ownerFaction,
               victim: hitTank,
               killed,
+              damage: dealtDamage,
+              zone: hitZone,
               impactPoint,
+              isTracer: shot.isTracer,
             });
             shot.impacted = true;
             shot.trail.visible = false;
@@ -178,24 +262,52 @@ export function createRangeShots(scene: THREE.Scene) {
             continue;
           }
 
-          // Check obstacle & terrain hit
-          let hitObs = false;
-          for (const obs of colliders) {
-            if (obs.radius < 0.55) continue;
-            if ((nx - obs.x) ** 2 + (nz - obs.z) ** 2 <= obs.radius ** 2) {
-              const baseH = getTerrainHeight(obs.x, obs.z);
-              if (ny <= baseH + obs.height) {
-                hitObs = true;
-                break;
-              }
-            }
+          if (softHit && softT <= obsT) {
+            softHit.onHit();
+            spawnBlast(
+              softHit.point,
+              shot.isTracer ? 0.24 : 0.68,
+              shot.isTracer ? 0.16 : 0.28,
+            );
+            onGroundImpact?.(softHit.point, shot.isTracer);
+            shot.impacted = true;
+            shot.trail.visible = false;
+            shot.impact.visible = false;
+            shot.impactAge = IMPACT_TIME;
+            continue;
+          }
+
+          if (obsT <= 1) {
+            const obsPoint = new THREE.Vector3(
+              prevPos.x + segDx * obsT,
+              prevPos.y + segDy * obsT,
+              prevPos.z + segDz * obsT,
+            );
+            spawnBlast(
+              obsPoint,
+              shot.isTracer ? 0.24 : 0.72,
+              shot.isTracer ? 0.16 : 0.3,
+            );
+            onGroundImpact?.(obsPoint, shot.isTracer);
+            shot.impacted = true;
+            shot.trail.visible = false;
+            shot.impact.visible = false;
+            shot.impactAge = IMPACT_TIME;
+            continue;
           }
 
           const groundY = getTerrainHeight(nx, nz);
           const outOfBounds = Math.abs(nx) > MAP_HALF + 20 || Math.abs(nz) > MAP_HALF + 20;
-          if (hitObs || ny <= groundY + 0.03 || t >= MAX_FLIGHT_TIME || outOfBounds) {
+          if (ny <= groundY + 0.03 || t >= MAX_FLIGHT_TIME || outOfBounds) {
             shot.impacted = true;
             shot.trail.visible = false;
+            if (!outOfBounds && t < MAX_FLIGHT_TIME) {
+              const impactPos = new THREE.Vector3(nx, Math.max(ny, groundY), nz);
+              if (!shot.isTracer) {
+                spawnBlast(impactPos, 0.72, 0.3);
+              }
+              onGroundImpact?.(impactPos, shot.isTracer);
+            }
             if (ny <= groundY + 0.35 && !outOfBounds) {
               shot.impact.position.set(nx, groundY + 0.06, nz);
               shot.impact.visible = true;

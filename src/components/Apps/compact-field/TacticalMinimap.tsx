@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import type { MatchHudSnapshot } from './compactFieldEngine';
-import { CAPTURE_ZONES, DIRT_SEGMENTS, getRoadCenterX, MAP_HALF, type Faction } from './worldMap';
+import { CAPTURE_ZONES, COMPOUND_BUILDINGS, DIRT_SEGMENTS, getRoadCenterX, MAP_HALF, type Faction } from './worldMap';
 
 interface Props {
   hud: MatchHudSnapshot | null;
@@ -13,8 +13,70 @@ function worldToMap(v: number) {
   return ((v + MAP_HALF) / (MAP_HALF * 2)) * SIZE;
 }
 
+function buildStaticBackground(): HTMLCanvasElement {
+  const bg = document.createElement('canvas');
+  bg.width = SIZE;
+  bg.height = SIZE;
+  const ctx = bg.getContext('2d')!;
+
+  ctx.fillStyle = '#334029';
+  ctx.fillRect(0, 0, SIZE, SIZE);
+
+  ctx.fillStyle = '#5c523d';
+  ctx.fillRect(worldToMap(-68), worldToMap(-152), worldToMap(68) - worldToMap(-68), worldToMap(-56) - worldToMap(-152));
+  ctx.fillRect(worldToMap(-24), worldToMap(-38), worldToMap(24) - worldToMap(-24), worldToMap(12) - worldToMap(-38));
+  ctx.fillStyle = '#625d3f';
+  ctx.fillRect(worldToMap(-98), worldToMap(-54), worldToMap(-42) - worldToMap(-98), worldToMap(-6) - worldToMap(-54));
+
+  ctx.strokeStyle = 'rgba(130, 108, 78, 0.78)';
+  ctx.lineWidth = 2;
+  for (const [ax, az, bx, bz] of DIRT_SEGMENTS) {
+    ctx.beginPath();
+    ctx.moveTo(worldToMap(ax), worldToMap(az));
+    ctx.lineTo(worldToMap(bx), worldToMap(bz));
+    ctx.stroke();
+  }
+
+  ctx.strokeStyle = '#1f2224';
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  for (let z = -MAP_HALF; z <= MAP_HALF; z += 4) {
+    const mx = worldToMap(getRoadCenterX(z));
+    const mz = worldToMap(z);
+    if (z === -MAP_HALF) ctx.moveTo(mx, mz);
+    else ctx.lineTo(mx, mz);
+  }
+  ctx.stroke();
+
+  ctx.fillStyle = '#aeb3ac';
+  for (const b of COMPOUND_BUILDINGS) {
+    const bx = worldToMap(b.x);
+    const bz = worldToMap(b.z);
+    ctx.save();
+    ctx.translate(bx, bz);
+    ctx.rotate(-b.rotY);
+    ctx.fillRect(-2.5, -1.8, 5, 3.6);
+    ctx.restore();
+  }
+
+  ctx.strokeStyle = 'rgba(220, 232, 200, 0.16)';
+  ctx.lineWidth = 1;
+  const step = SIZE / 10;
+  for (let i = 1; i < 10; i++) {
+    const p = i * step;
+    ctx.beginPath();
+    ctx.moveTo(p, 0);
+    ctx.lineTo(p, SIZE);
+    ctx.moveTo(0, p);
+    ctx.lineTo(SIZE, p);
+    ctx.stroke();
+  }
+  return bg;
+}
+
 export function TacticalMinimap({ hud, playerFaction }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const bgRef = useRef<HTMLCanvasElement | null>(null);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -22,49 +84,10 @@ export function TacticalMinimap({ hud, playerFaction }: Props) {
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    // 1. Base map terrain background
-    ctx.fillStyle = '#334029';
-    ctx.fillRect(0, 0, SIZE, SIZE);
-
-    // Northern farmland patch
-    ctx.fillStyle = '#564c3a';
-    ctx.fillRect(worldToMap(-68), worldToMap(-152), worldToMap(68) - worldToMap(-68), worldToMap(-56) - worldToMap(-152));
-
-    // Dirt trails
-    ctx.strokeStyle = 'rgba(130, 108, 78, 0.7)';
-    ctx.lineWidth = 2;
-    for (const [ax, az, bx, bz] of DIRT_SEGMENTS) {
-      ctx.beginPath();
-      ctx.moveTo(worldToMap(ax), worldToMap(az));
-      ctx.lineTo(worldToMap(bx), worldToMap(bz));
-      ctx.stroke();
+    if (!bgRef.current) {
+      bgRef.current = buildStaticBackground();
     }
-
-    // Winding central asphalt road
-    ctx.strokeStyle = '#1f2224';
-    ctx.lineWidth = 4;
-    ctx.beginPath();
-    for (let z = -MAP_HALF; z <= MAP_HALF; z += 4) {
-      const mx = worldToMap(getRoadCenterX(z));
-      const mz = worldToMap(z);
-      if (z === -MAP_HALF) ctx.moveTo(mx, mz);
-      else ctx.lineTo(mx, mz);
-    }
-    ctx.stroke();
-
-    // 10x10 tactical grid
-    ctx.strokeStyle = 'rgba(220, 232, 200, 0.16)';
-    ctx.lineWidth = 1;
-    const step = SIZE / 10;
-    for (let i = 1; i < 10; i++) {
-      const p = i * step;
-      ctx.beginPath();
-      ctx.moveTo(p, 0);
-      ctx.lineTo(p, SIZE);
-      ctx.moveTo(0, p);
-      ctx.lineTo(SIZE, p);
-      ctx.stroke();
-    }
+    ctx.drawImage(bgRef.current, 0, 0);
 
     // Capture zones A, B, C, D
     const zoneStates = hud?.domination.zones ?? [];
