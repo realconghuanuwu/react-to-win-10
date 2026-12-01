@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import { usePvpWebRtc } from '../../hooks/usePvpWebRtc';
+import { useAccountImage } from '../../hooks/useAccountImage';
 import {
   DEFAULT_MAGIC_TILES_SONGS,
   MagicTilesGame,
@@ -17,6 +18,7 @@ import { PianoPlayerLeaderboard } from './PianoPlayerLeaderboard';
 const pvpSongIds = new Set(DEFAULT_MAGIC_TILES_SONGS.map((song) => song.id));
 
 export function MagicTilesApp() {
+  const { data: avatarUrl } = useAccountImage('avatar');
   const authUser = useAuthStore((s) => s.user);
   const outputVolume = useDesktopStore((state) => getDesktopAppVolume(state, 'magic-tiles'));
   const playerName = authUser?.username || 'Player';
@@ -65,7 +67,7 @@ export function MagicTilesApp() {
 
   return (
     <MagicTilesGame
-      player={{ username: playerName }}
+      player={{ username: playerName, avatarUrl: avatarUrl ?? undefined }}
       pvpAdapter={pvpAdapter}
       samplesBaseUrl="/assets/piano-mp3"
       progress={{

@@ -94,6 +94,7 @@ export type BackgroundType = 'picture' | 'solid';
 export type BackgroundFit = 'fill' | 'fit' | 'stretch' | 'tile' | 'center';
 
 export interface PersonalizationSettings {
+  useAccountWallpaper?: boolean;
   backgroundType: BackgroundType;
   wallpaper: string;
   customWallpapers: string[];

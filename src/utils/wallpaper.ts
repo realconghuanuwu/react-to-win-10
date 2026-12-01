@@ -10,6 +10,10 @@ export const DEFAULT_PERSONALIZATION_SETTINGS: PersonalizationSettings = {
   accentColor: '#0078d7',
 };
 
+export function getActiveWallpaper(settings: PersonalizationSettings, accountWallpaper?: string | null): string {
+  return settings.useAccountWallpaper !== false && accountWallpaper ? accountWallpaper : settings.wallpaper;
+}
+
 export function getWallpaperCssProps(
   backgroundType: BackgroundType,
   wallpaper: string,

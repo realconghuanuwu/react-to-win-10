@@ -14,7 +14,8 @@ import {
   playVolumeSliderChime,
   type Win10SoundCategory,
 } from '../../utils/soundManager';
-import { DEFAULT_PERSONALIZATION_SETTINGS, getWallpaperCssProps } from '../../utils/wallpaper';
+import { DEFAULT_PERSONALIZATION_SETTINGS, getActiveWallpaper, getWallpaperCssProps } from '../../utils/wallpaper';
+import { useAccountImage, useSaveAccountImage } from '../../hooks/useAccountImage';
 import { TaskbarSettingsPanel } from './TaskbarSettingsApp';
 
 const BUILT_IN_WALLPAPERS = [
@@ -229,37 +230,30 @@ export function PersonalizationSettingsApp() {
   const [soundCategory, setSoundCategory] = useState<Win10SoundCategory | 'all'>('all');
   const [updateStatus, setUpdateStatus] = useState<"You're up to date" | 'Checking for updates...' | 'All definitions current'>("You're up to date");
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const avatarInputRef = useRef<HTMLInputElement | null>(null);
+  const { data: avatarUrl } = useAccountImage('avatar', activeTab === 'Accounts');
+  const { data: accountWallpaper } = useAccountImage('wallpaper');
+  const avatarUpload = useSaveAccountImage('avatar');
+  const wallpaperUpload = useSaveAccountImage('wallpaper');
+  const currentWallpaper = getActiveWallpaper(personalization, accountWallpaper);
 
   const previewStyle = getWallpaperCssProps(
     personalization.backgroundType,
-    personalization.wallpaper,
+    currentWallpaper,
     personalization.backgroundFit,
     personalization.solidColor,
   );
 
   const allPictureChoices = [
+    ...(accountWallpaper ? [accountWallpaper] : []),
     ...BUILT_IN_WALLPAPERS.map((w) => w.src),
     ...personalization.customWallpapers,
   ];
 
   const handleBrowseFile = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      const result = typeof reader.result === 'string' ? reader.result : null;
-      if (!result) return;
-      updatePersonalization((prev) => ({
-        ...prev,
-        backgroundType: 'picture',
-        wallpaper: result,
-        customWallpapers: prev.customWallpapers.includes(result)
-          ? prev.customWallpapers
-          : [result, ...prev.customWallpapers].slice(0, 6),
-      }));
-    };
-    reader.readAsDataURL(file);
     e.target.value = '';
+    if (file) wallpaperUpload.mutate(file);
   };
 
   const qLower = searchQuery.trim().toLowerCase();
@@ -405,13 +399,18 @@ export function PersonalizationSettingsApp() {
                   <div className="text-[13.5px] text-white/95 mb-2">Choose your picture</div>
                   <div className="flex flex-wrap gap-2">
                     {allPictureChoices.map((src, idx) => {
-                      const isSelected = personalization.wallpaper === src;
+                      const isSelected = currentWallpaper === src;
+                      const isAccountImage = src === accountWallpaper;
                       return (
                         <button
                           key={`${idx}-${src.slice(0, 48)}`}
                           type="button"
-                          aria-label={`Wallpaper option ${idx + 1}`}
-                          onClick={() => updatePersonalization({ wallpaper: src })}
+                          aria-label={isAccountImage ? 'Saved account wallpaper' : `Wallpaper option ${idx + 1}`}
+                          aria-pressed={isSelected}
+                          disabled={wallpaperUpload.isPending}
+                          onClick={() => updatePersonalization(isAccountImage
+                            ? { useAccountWallpaper: true }
+                            : { wallpaper: src, useAccountWallpaper: false })}
                           style={isSelected ? { outline: `2px solid ${personalization.accentColor}`, outlineOffset: '1px' } : undefined}
                           className="w-[74px] h-[74px] overflow-hidden bg-[#1a1a1a] hover:opacity-90 cursor-default"
                         >
@@ -421,14 +420,36 @@ export function PersonalizationSettingsApp() {
                     })}
                   </div>
 
-                  <input ref={fileInputRef} type="file" accept="image/*" onChange={handleBrowseFile} className="hidden" />
+                  <input ref={fileInputRef} aria-label="Desktop wallpaper file" type="file" accept="image/*" onChange={handleBrowseFile} className="hidden" />
                   <button
                     type="button"
                     onClick={() => fileInputRef.current?.click()}
-                    className="mt-3 px-6 py-1.5 bg-[#333333] hover:bg-[#444444] active:bg-[#555555] text-[13px] text-white border border-white/10 cursor-default"
+                    disabled={wallpaperUpload.isPending}
+                    className="mt-3 px-6 py-1.5 bg-[#333333] hover:bg-[#444444] active:bg-[#555555] text-[13px] text-white border border-white/10 focus-visible:outline-2 focus-visible:outline-[#69bfff] disabled:opacity-60"
                   >
-                    Browse
+                    {wallpaperUpload.isPending ? 'Saving…' : 'Browse'}
                   </button>
+                  {currentWallpaper !== accountWallpaper && currentWallpaper.startsWith('data:image/') && (
+                    <button
+                      type="button"
+                      disabled={wallpaperUpload.isPending}
+                      onClick={() => {
+                        void fetch(currentWallpaper).then((response) => response.blob()).then((image) => {
+                          wallpaperUpload.mutate(image);
+                        }).catch(() => notify({
+                          source: 'Settings', title: 'Could not read this wallpaper', message: 'Choose the original image with Browse.', kind: 'error',
+                        }));
+                      }}
+                      className="ml-2 mt-3 px-3 py-1.5 bg-[#333333] hover:bg-[#444444] text-[13px] text-white border border-white/10 focus-visible:outline-2 focus-visible:outline-[#69bfff] disabled:opacity-60"
+                    >
+                      Save current picture
+                    </button>
+                  )}
+                  <p role="status" className="mt-2 text-[12px] text-white/75">
+                    {wallpaperUpload.error?.message ?? (wallpaperUpload.isSuccess
+                      ? 'Wallpaper saved to your account.'
+                      : 'Custom wallpapers are saved to your account as WebP, up to 3 MB.')}
+                  </p>
                 </div>
 
                 <div className="pt-1">
@@ -513,7 +534,7 @@ export function PersonalizationSettingsApp() {
               {PRESET_THEMES.map((theme) => {
                 const isActive =
                   personalization.backgroundType === 'picture' &&
-                  personalization.wallpaper === theme.wallpaper &&
+                  currentWallpaper === theme.wallpaper &&
                   personalization.accentColor === theme.accentColor;
                 return (
                   <button
@@ -523,6 +544,7 @@ export function PersonalizationSettingsApp() {
                       updatePersonalization({
                         backgroundType: 'picture',
                         wallpaper: theme.wallpaper,
+                        useAccountWallpaper: false,
                         accentColor: theme.accentColor,
                       })
                     }
@@ -540,7 +562,7 @@ export function PersonalizationSettingsApp() {
             </div>
             <button
               type="button"
-              onClick={() => updatePersonalization(DEFAULT_PERSONALIZATION_SETTINGS)}
+              onClick={() => updatePersonalization({ ...DEFAULT_PERSONALIZATION_SETTINGS, useAccountWallpaper: false })}
               className="px-4 py-1.5 bg-[#333333] hover:bg-[#444444] text-[13px] border border-white/15 cursor-default"
             >
               Reset theme to default
@@ -951,14 +973,42 @@ export function PersonalizationSettingsApp() {
           <div className="space-y-5 max-w-[540px]">
             <h1 className="text-[28px] font-light text-white tracking-tight">Accounts</h1>
             <div className="flex items-center gap-4 p-4 bg-[#181818] border border-white/10">
-              <div className="w-14 h-14 rounded-full bg-[#3a3a3a] border border-white/25 flex items-center justify-center text-[22px]">
-                {userName.charAt(0).toUpperCase()}
+              <div className="w-14 h-14 shrink-0 overflow-hidden rounded-full bg-[#3a3a3a] border border-white/25 flex items-center justify-center text-[22px]">
+                {avatarUrl ? <img src={avatarUrl} alt="" className="size-full object-cover" /> : userName.charAt(0).toUpperCase()}
               </div>
               <div>
                 <div className="text-[16px] font-medium">{userName}</div>
                 <div className="text-[12px] text-white/75">{accountUsername} · {isSadmin ? 'Administrator' : 'Account'}</div>
                 <p role="status" className="mt-1 text-[12px] text-white/75">{syncLabel}</p>
               </div>
+            </div>
+
+            <div className="space-y-2">
+              <input
+                ref={avatarInputRef}
+                aria-label="Profile picture file"
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={(event) => {
+                  const file = event.currentTarget.files?.[0];
+                  event.currentTarget.value = '';
+                  if (file) avatarUpload.mutate(file);
+                }}
+              />
+              <button
+                type="button"
+                disabled={avatarUpload.isPending}
+                onClick={() => avatarInputRef.current?.click()}
+                className="border border-white/10 bg-[#333333] px-4 py-1.5 text-[13px] text-white hover:bg-[#444444] focus-visible:outline-2 focus-visible:outline-[#69bfff] disabled:opacity-60"
+              >
+                {avatarUpload.isPending ? 'Saving…' : 'Change profile picture'}
+              </button>
+              <p role="status" className="text-[12px] text-white/75">
+                {avatarUpload.error?.message ?? (avatarUpload.isSuccess
+                  ? 'Profile picture saved to your account.'
+                  : 'Your profile picture is saved as WebP, up to 3 MB.')}
+              </p>
             </div>
 
             <div className="p-4 bg-[#181818] border border-white/10 space-y-3">

@@ -4,6 +4,7 @@ import { getTaskbarInsets, useDesktopStore } from '../../store/useDesktopStore';
 import { useFileSystemStore } from '../../store/useFileSystemStore';
 import { useNotificationStore } from '../../store/useNotificationStore';
 import { playSound } from '../../utils/soundManager';
+import { useAccountImage } from '../../hooks/useAccountImage';
 
 function isEditableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -266,6 +267,7 @@ function AltTabOverlay() {
 
 function LockScreenOverlay() {
   const isOpen = useDesktopStore((s) => s.isLockScreenOpen);
+  const { data: avatarUrl } = useAccountImage('avatar', isOpen);
   const personalization = useDesktopStore((s) => s.personalizationSettings);
   const userName = useDesktopStore((s) => s.userName);
   const lockPin = useDesktopStore((s) => s.lockPin);
@@ -409,8 +411,8 @@ function LockScreenOverlay() {
             onClick={(e) => e.stopPropagation()}
             className="relative z-10 flex flex-col items-center justify-center gap-3 max-w-[320px] w-full mx-auto"
           >
-            <div className="w-[144px] h-[144px] rounded-full bg-white/15 border border-white/30 flex items-center justify-center text-[56px] font-light shadow-2xl">
-              {userName.charAt(0).toUpperCase()}
+            <div className="w-[144px] h-[144px] overflow-hidden rounded-full bg-white/15 border border-white/30 flex items-center justify-center text-[56px] font-light shadow-2xl">
+              {avatarUrl ? <img src={avatarUrl} alt="" className="size-full object-cover" /> : userName.charAt(0).toUpperCase()}
             </div>
             <div className="text-[28px] font-light tracking-tight">{userName}</div>
 

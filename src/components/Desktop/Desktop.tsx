@@ -18,7 +18,8 @@ import {
 } from '../../store/useDesktopStore';
 import { resolveDesktopAppIcon } from '../../data/desktopApps';
 import { formatStorageBytes, useFileSystemStore, useRecycleBinHasItems } from '../../store/useFileSystemStore';
-import { getWallpaperCssProps } from '../../utils/wallpaper';
+import { getActiveWallpaper, getWallpaperCssProps } from '../../utils/wallpaper';
+import { useAccountImage } from '../../hooks/useAccountImage';
 import { handleFileClipboardShortcut } from '../../utils/fileClipboardShortcuts';
 import { openVirtualFile } from '../../utils/openVirtualFile';
 import { getFileTypeInfo } from '../../utils/fileTypes';
@@ -62,6 +63,7 @@ export function Desktop() {
   const iconSize = useDesktopStore((state) => state.iconSize);
   const showDesktopIcons = useDesktopStore((state) => state.showDesktopIcons);
   const personalization = useDesktopStore((state) => state.personalizationSettings);
+  const { data: accountWallpaper } = useAccountImage('wallpaper');
   const desktopPropertiesTargetId = useDesktopStore((state) => state.desktopPropertiesTargetId);
   const shortcutModalOpen = useDesktopStore((state) => state.shortcutModalOpen);
   const selectIcon = useDesktopStore((state) => state.selectIcon);
@@ -542,7 +544,7 @@ export function Desktop() {
 
   const wallpaperStyle = getWallpaperCssProps(
     personalization.backgroundType,
-    personalization.wallpaper,
+    getActiveWallpaper(personalization, accountWallpaper),
     personalization.backgroundFit,
     personalization.solidColor,
   );

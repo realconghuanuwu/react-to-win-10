@@ -3,6 +3,7 @@ import { resolveDesktopAppIcon, type DesktopAppItem } from '../../data/desktopAp
 import { useAuthStore } from '../../store/useAuthStore';
 import { getTaskbarThickness, useDesktopStore, type TileSize } from '../../store/useDesktopStore';
 import { useRecycleBinHasItems } from '../../store/useFileSystemStore';
+import { useAccountImage } from '../../hooks/useAccountImage';
 
 const RECENT_APP_IDS = ['terminal', 'calculator', 'explorer', 'store'];
 const ACCESSORIES_IDS = ['notepad', 'paint', 'snip', 'terminal'];
@@ -16,6 +17,7 @@ interface StartItemContextMenu {
 
 export function StartMenu() {
   const isStartMenuOpen = useDesktopStore((state) => state.isStartMenuOpen);
+  const { data: avatarUrl } = useAccountImage('avatar', isStartMenuOpen);
   const apps = useDesktopStore((state) => state.apps);
   const taskbarSettings = useDesktopStore((state) => state.taskbarSettings);
   const startMenuSettings = useDesktopStore((state) => state.startMenuSettings);
@@ -222,8 +224,8 @@ export function StartMenu() {
             className={railBtnClass}
           >
             <span className="w-[48px] flex items-center justify-center shrink-0">
-              <span className="w-6 h-6 rounded-full bg-[#3a3a3a] border border-white/25 flex items-center justify-center text-[11px] font-medium">
-                {userName.charAt(0).toUpperCase()}
+              <span className="w-6 h-6 overflow-hidden rounded-full bg-[#3a3a3a] border border-white/25 flex items-center justify-center text-[11px] font-medium">
+                {avatarUrl ? <img src={avatarUrl} alt="" className="size-full object-cover" /> : userName.charAt(0).toUpperCase()}
               </span>
             </span>
             {railExpanded && <span className="text-[12.5px] truncate">{userName}</span>}

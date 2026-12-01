@@ -3,6 +3,8 @@ import { DESKTOP_APPS } from '../../data/desktopApps';
 import { useDesktopStore } from '../../store/useDesktopStore';
 import { useFileSystemStore } from '../../store/useFileSystemStore';
 import { notify } from '../../store/useNotificationStore';
+import { useAccountImage } from '../../hooks/useAccountImage';
+import { getActiveWallpaper } from '../../utils/wallpaper';
 
 interface SnipAppProps {
   windowId: string;
@@ -22,7 +24,7 @@ async function loadImageEl(src: string): Promise<HTMLImageElement | null> {
   });
 }
 
-async function renderVirtualDesktopCanvas(): Promise<HTMLCanvasElement> {
+async function renderVirtualDesktopCanvas(accountWallpaper?: string | null): Promise<HTMLCanvasElement> {
   const vw = Math.max(800, window.innerWidth);
   const vh = Math.max(500, window.innerHeight);
   const canvas = document.createElement('canvas');
@@ -38,7 +40,7 @@ async function renderVirtualDesktopCanvas(): Promise<HTMLCanvasElement> {
   ctx.fillRect(0, 0, vw, vh);
 
   if (personalizationSettings.backgroundType === 'picture' && personalizationSettings.wallpaper) {
-    const bgImg = await loadImageEl(personalizationSettings.wallpaper);
+    const bgImg = await loadImageEl(getActiveWallpaper(personalizationSettings, accountWallpaper));
     if (bgImg) {
       const ratio = Math.max(vw / bgImg.width, vh / bgImg.height);
       const dw = bgImg.width * ratio;
@@ -103,6 +105,7 @@ async function renderVirtualDesktopCanvas(): Promise<HTMLCanvasElement> {
 }
 
 export function SnipApp({ windowId }: SnipAppProps) {
+  const { data: accountWallpaper } = useAccountImage('wallpaper');
   const importHostFiles = useFileSystemStore((state) => state.importHostFiles);
   const openPhotoFile = useDesktopStore((state) => state.openPhotoFile);
   const setWindowTitle = useDesktopStore((state) => state.setWindowTitle);
@@ -150,7 +153,7 @@ export function SnipApp({ windowId }: SnipAppProps) {
   };
 
   const startSnipCapture = async () => {
-    const shot = await renderVirtualDesktopCanvas();
+    const shot = await renderVirtualDesktopCanvas(accountWallpaper);
     desktopSnapshotRef.current = shot;
     setDesktopBackdropUrl(shot.toDataURL('image/png'));
     setDragBox(null);
