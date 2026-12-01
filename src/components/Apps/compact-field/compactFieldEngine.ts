@@ -89,6 +89,8 @@ export interface AimHudState {
 }
 
 export interface MatchHudSnapshot {
+  fps: number;
+  packetLoss: number;
   domination: DominationSnapshot;
   aim: AimHudState;
   player: {
@@ -327,6 +329,56 @@ export function createCompactField({
   let debugEnemyMode: DebugEnemyMode = mapMode === 'debug' ? 'idle' : 'ai';
   let debugElapsed = 0;
   let hudTimer = 0;
+  let currentFps = 60;
+  let fpsFrames = 0;
+  let fpsWindowStart = performance.now();
+
+  function createLossTracker() {
+    let baseSeq = 0;
+    let maxSeq = 0;
+    const seen = new Set<number>();
+    let lossPct = 0;
+    return {
+      record(seq: number) {
+        if (seq <= 0) return;
+        if (baseSeq === 0) {
+          baseSeq = seq;
+          maxSeq = seq;
+          seen.add(seq);
+          return;
+        }
+        if (seq < baseSeq) return;
+        seen.add(seq);
+        if (seq > maxSeq) maxSeq = seq;
+        const cutoff = maxSeq - 2;
+        if (cutoff - baseSeq + 1 >= 25) {
+          let received = 0;
+          for (const s of seen) {
+            if (s <= cutoff) {
+              received++;
+              seen.delete(s);
+            }
+          }
+          const expected = cutoff - baseSeq + 1;
+          const lost = Math.max(0, expected - received);
+          lossPct = Math.round((lost / expected) * 1000) / 10;
+          baseSeq = cutoff + 1;
+        }
+      },
+      getLoss() {
+        return lossPct;
+      },
+      reset() {
+        baseSeq = 0;
+        maxSeq = 0;
+        seen.clear();
+        lossPct = 0;
+      },
+    };
+  }
+
+  const clientLossTracker = createLossTracker();
+  const hostLossTrackers = new Map<string, ReturnType<typeof createLossTracker>>();
   let killSeq = 1;
   const killfeed: KillfeedEntry[] = [];
   const activePopups: Array<{ id: number; worldPos: THREE.Vector3; amount: number; zone: ArmorZone; killed: boolean; age: number }> = [];
@@ -506,9 +558,23 @@ export function createCompactField({
     currentSpeedKmh = 0;
   }
 
+  function getPacketLossPct(): number {
+    if (networkRole === 'client') return clientLossTracker.getLoss();
+    if (networkRole === 'host' && hostLossTrackers.size > 0) {
+      let maxLoss = 0;
+      for (const tracker of hostLossTrackers.values()) {
+        maxLoss = Math.max(maxLoss, tracker.getLoss());
+      }
+      return maxLoss;
+    }
+    return 0;
+  }
+
   function emitHud() {
     if (!player || !onMatchUpdate) return;
     onMatchUpdate({
+      fps: currentFps,
+      packetLoss: getPacketLossPct(),
       domination: domination.snapshot(),
       aim: {
         viewMode,
@@ -1053,6 +1119,13 @@ export function createCompactField({
     if (now - nextRenderAt >= renderIntervalMs) nextRenderAt = now;
     nextRenderAt += renderIntervalMs;
     renderer.render(scene, camera);
+    fpsFrames++;
+    const elapsedMs = now - fpsWindowStart;
+    if (elapsedMs >= 500) {
+      currentFps = Math.max(1, Math.round((fpsFrames * 1000) / elapsedMs));
+      fpsFrames = 0;
+      fpsWindowStart = now;
+    }
   }
 
   let previousFrame: number | undefined;
@@ -1650,6 +1723,7 @@ export function createCompactField({
   function applyFullSyncInternal(packet: FullSyncPacket, resetCameraYaw: boolean) {
     networkRound = packet.round;
     lastAppliedWorldSeq = Math.max(lastAppliedWorldSeq, packet.seq);
+    clientLossTracker.reset();
     predictedHistory.length = 0;
     reconOffsetX = 0;
     reconOffsetZ = 0;
@@ -1917,6 +1991,7 @@ export function createCompactField({
       slot.ping = 0;
       remoteInputs.delete(peerId);
       remoteRuntime.delete(peerId);
+      hostLossTrackers.delete(peerId);
 
       const tank = tanks.find((t) => t.id === slot.tankId);
       if (tank) {
@@ -1940,6 +2015,7 @@ export function createCompactField({
     },
     applyWorldState(packet: WorldStatePacket) {
       if (networkRole !== 'client' || tanks.length === 0) return;
+      clientLossTracker.record(packet.seq);
       if (packet.seq <= lastAppliedWorldSeq) return;
       lastAppliedWorldSeq = packet.seq;
       const ackSeq = localPeerId ? (packet.ackInputSeqs?.[localPeerId] ?? 0) : 0;
@@ -2072,6 +2148,14 @@ export function createCompactField({
     },
     applyClientInput(peerId: string, input: RemoteClientInput) {
       if (networkRole !== 'host') return;
+      if (input.seq !== undefined) {
+        let tracker = hostLossTrackers.get(peerId);
+        if (!tracker) {
+          tracker = createLossTracker();
+          hostLossTrackers.set(peerId, tracker);
+        }
+        tracker.record(input.seq);
+      }
       const prev = remoteInputs.get(peerId);
       if (prev?.seq !== undefined && input.seq !== undefined && input.seq <= prev.seq) return;
       remoteInputs.set(peerId, input);
@@ -2079,6 +2163,8 @@ export function createCompactField({
     promoteToHost(newHostPeerId: string, activePeerIds: ReadonlySet<string>): BattleSlot[] {
       localPeerId = newHostPeerId;
       networkRole = 'host';
+      clientLossTracker.reset();
+      hostLossTrackers.clear();
       predictedHistory.length = 0;
       reconOffsetX = 0;
       reconOffsetZ = 0;

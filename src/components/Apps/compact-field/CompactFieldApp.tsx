@@ -492,11 +492,51 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
           </ul>
         )}
 
-        {started && isMultiplayer && rtc.roomCode && (
-          <div className="mp-hud-pill" aria-label="Thông tin phòng trực tuyến">
-            <span>PHÒNG {rtc.roomCode}</span>
-            <b>{rtc.isHost ? 'HOST' : `${rtc.myPing}ms`}</b>
-            <span>{rtc.peers.length}/12 NGƯỜI</span>
+        {started && (
+          <div className="top-left-hud">
+            <div className="perf-hud-pill" aria-label="Thông số hiệu năng và mạng">
+              <span>
+                FPS{' '}
+                <b className={(hud?.fps ?? 60) >= 50 ? 'is-good' : (hud?.fps ?? 60) >= 30 ? 'is-warn' : 'is-bad'}>
+                  {hud?.fps ?? 0}
+                </b>
+              </span>
+              <span>
+                PING{' '}
+                <b
+                  className={
+                    !isMultiplayer || rtc.isHost || rtc.myPing <= 60
+                      ? 'is-good'
+                      : rtc.myPing <= 130
+                        ? 'is-warn'
+                        : 'is-bad'
+                  }
+                >
+                  {isMultiplayer ? (rtc.isHost ? 0 : rtc.myPing) : 0}ms
+                </b>
+              </span>
+              <span>
+                LOSS{' '}
+                <b
+                  className={
+                    (hud?.packetLoss ?? 0) === 0
+                      ? 'is-good'
+                      : (hud?.packetLoss ?? 0) <= 3
+                        ? 'is-warn'
+                        : 'is-bad'
+                  }
+                >
+                  {hud?.packetLoss ?? 0}%
+                </b>
+              </span>
+            </div>
+            {isMultiplayer && rtc.roomCode && (
+              <div className="mp-hud-pill" aria-label="Thông tin phòng trực tuyến">
+                <span>PHÒNG {rtc.roomCode}</span>
+                <b>{rtc.isHost ? 'HOST' : `${rtc.myPing}ms`}</b>
+                <span>{rtc.peers.length}/12 NGƯỜI</span>
+              </div>
+            )}
           </div>
         )}
 

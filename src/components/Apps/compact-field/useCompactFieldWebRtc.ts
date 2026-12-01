@@ -327,8 +327,11 @@ export function useCompactFieldWebRtc(callbacks: CompactFieldWebRtcCallbacks) {
     switch (msg.type) {
       case 'peer_ready':
         markPeerConnected(fromPeerId, true);
-        if (roomRef.current.isHost && statusRef.current === 'playing') {
-          syncNewOrReconnectedPeerInMatch(fromPeerId);
+        if (roomRef.current.isHost) {
+          sendReliableToPeer(fromPeerId, { type: 'ping', ts: performance.now() });
+          if (statusRef.current === 'playing') {
+            syncNewOrReconnectedPeerInMatch(fromPeerId);
+          }
         }
         break;
       case 'ping':
@@ -575,19 +578,18 @@ export function useCompactFieldWebRtc(callbacks: CompactFieldWebRtcCallbacks) {
   // Host ping heartbeat every 2s
   useEffect(() => {
     if (!roomCode || !isHost) return;
-    const timer = window.setInterval(() => {
+    const sendHeartbeat = () => {
       const now = performance.now();
       for (const p of peersRef.current) {
         if (p.peerId === roomRef.current.peerId) continue;
-        const dc = reliableDcsRef.current.get(p.peerId);
-        if (dc?.readyState === 'open') {
-          dc.send(JSON.stringify({ type: 'ping', ts: now } satisfies ReliableMessage));
-        }
+        sendReliableToPeer(p.peerId, { type: 'ping', ts: now });
       }
       broadcastReliable({ type: 'pings_sync', pings: pingsRef.current });
-    }, 2000);
+    };
+    sendHeartbeat();
+    const timer = window.setInterval(sendHeartbeat, 2000);
     return () => window.clearInterval(timer);
-  }, [broadcastReliable, isHost, roomCode]);
+  }, [broadcastReliable, isHost, roomCode, sendReliableToPeer]);
 
   const openSse = useCallback((code: string, peerId: string) => {
     sseRef.current?.close();
