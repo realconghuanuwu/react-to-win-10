@@ -51,16 +51,16 @@ export const TANK_SPECS: Record<TankId, TankSpec> = {
     label: 'T-34',
     url: 'assets/compact-field/tank-articulated.glb',
     scale: 1,
-    maxHp: 550,
-    damage: 110,
+    maxHp: 820,
+    damage: 155,
     hitRadius: 0.78,
     drive: {
-      topSpeed: 48 / 3.6 / WORLD_SCALE,
-      reverseSpeed: 18 / 3.6 / WORLD_SCALE,
-      turnSpeed: THREE.MathUtils.degToRad(46.93),
+      topSpeed: 56 / 3.6 / WORLD_SCALE,
+      reverseSpeed: 22 / 3.6 / WORLD_SCALE,
+      turnSpeed: THREE.MathUtils.degToRad(54),
       halfTrackWidth: 0.32,
     },
-    turretTurnSpeed: THREE.MathUtils.degToRad(88),
+    turretTurnSpeed: THREE.MathUtils.degToRad(92),
     barrelElevationSpeed: THREE.MathUtils.degToRad(58),
     reloadSeconds: 2.21,
     muzzleSpeed: 990 / 10,
@@ -108,12 +108,35 @@ function makeMarkerTexture(faction: Faction): THREE.CanvasTexture {
 
 const markerTextures: Partial<Record<Faction, THREE.CanvasTexture>> = {};
 
+export interface TankNetSnapshot {
+  id: string;
+  x: number;
+  z: number;
+  yaw: number;
+  turretYaw: number;
+  barrelPitch: number;
+  leftSpeed: number;
+  rightSpeed: number;
+  hp: number;
+  reloadLeft: number;
+  alive: boolean;
+  respawnTimer: number;
+  kills: number;
+  deaths: number;
+  assists: number;
+  engineDamaged: boolean;
+  leftTrackDamaged: boolean;
+  rightTrackDamaged: boolean;
+}
+
 export class TankActor {
   readonly id: string;
-  readonly name: string;
+  name: string;
   readonly faction: Faction;
   readonly spec: TankSpec;
-  readonly isPlayer: boolean;
+  isPlayer: boolean;
+  isHuman: boolean;
+  peerId: string | null = null;
   readonly spawnIndex: number;
   readonly hullHalfLength: number;
   readonly hullHalfWidth: number;
@@ -154,7 +177,16 @@ export class TankActor {
   }
 
   private readonly hitboxes: ArmorBox[] = [];
-  private readonly marker?: THREE.Sprite;
+  private readonly marker: THREE.Sprite;
+  private netTarget: {
+    x: number;
+    z: number;
+    yaw: number;
+    turretYaw: number;
+    barrelPitch: number;
+    leftSpeed: number;
+    rightSpeed: number;
+  } | null = null;
   private readonly normalVec = new THREE.Vector3();
   private readonly upVec = new THREE.Vector3(0, 1, 0);
   private readonly tiltQuat = new THREE.Quaternion();
@@ -179,6 +211,7 @@ export class TankActor {
     this.spec = spec;
     this.faction = spec.faction;
     this.isPlayer = isPlayer;
+    this.isHuman = isPlayer;
     this.spawnIndex = spawnIndex;
     this.hp = spec.maxHp;
 
@@ -268,12 +301,13 @@ export class TankActor {
     this.hullOffsetX = chassisCenter.x;
     this.hullOffsetZ = chassisCenter.z;
 
+    const isT34 = spec.id === 't34';
     // Local forward is -X, rear is +X, left/right are ±Z
     this.hitboxes.push(
-      // Thick front glacis
+      // Thick front glacis (T-34 sloped armor deflects more frontal damage)
       {
         zone: 'front',
-        multiplier: 0.55,
+        multiplier: isT34 ? 0.42 : 0.55,
         box: new THREE.Box3(
           new THREE.Vector3(hMin.x - 0.08, hMin.y + hSize.y * 0.12, hMin.z * 0.85),
           new THREE.Vector3(hMin.x + hSize.x * 0.30, hMin.y + hSize.y * 0.72, hMax.z * 0.85),
@@ -282,7 +316,7 @@ export class TankActor {
       // Vulnerable rear engine compartment
       {
         zone: 'engine',
-        multiplier: 1.5,
+        multiplier: isT34 ? 1.35 : 1.5,
         box: new THREE.Box3(
           new THREE.Vector3(hMax.x - hSize.x * 0.30, hMin.y + hSize.y * 0.12, hMin.z * 0.85),
           new THREE.Vector3(hMax.x + 0.08, hMin.y + hSize.y * 0.74, hMax.z * 0.85),
@@ -291,7 +325,7 @@ export class TankActor {
       // Left & right tracks
       {
         zone: 'tracks',
-        multiplier: 0.85,
+        multiplier: isT34 ? 0.75 : 0.85,
         box: new THREE.Box3(
           new THREE.Vector3(hMin.x - 0.04, hMin.y - 0.05, hMin.z - 0.06),
           new THREE.Vector3(hMax.x + 0.04, hMin.y + hSize.y * 0.42, hMin.z + hSize.z * 0.24),
@@ -299,7 +333,7 @@ export class TankActor {
       },
       {
         zone: 'tracks',
-        multiplier: 0.85,
+        multiplier: isT34 ? 0.75 : 0.85,
         box: new THREE.Box3(
           new THREE.Vector3(hMin.x - 0.04, hMin.y - 0.05, hMax.z - hSize.z * 0.24),
           new THREE.Vector3(hMax.x + 0.04, hMin.y + hSize.y * 0.42, hMax.z + 0.06),
@@ -308,7 +342,7 @@ export class TankActor {
       // Turret
       {
         zone: 'turret',
-        multiplier: 0.85,
+        multiplier: isT34 ? 0.68 : 0.85,
         box: new THREE.Box3(
           new THREE.Vector3(hCenter.x - hSize.x * 0.28, hMin.y + hSize.y * 0.62, hCenter.z - hSize.z * 0.36),
           new THREE.Vector3(hCenter.x + hSize.x * 0.28, hMax.y + 0.08, hCenter.z + hSize.z * 0.36),
@@ -317,7 +351,7 @@ export class TankActor {
       // Mid-hull sides
       {
         zone: 'side',
-        multiplier: 1.05,
+        multiplier: isT34 ? 0.88 : 1.05,
         box: new THREE.Box3(
           new THREE.Vector3(hMin.x + hSize.x * 0.26, hMin.y + hSize.y * 0.36, hMin.z - 0.04),
           new THREE.Vector3(hMax.x - hSize.x * 0.26, hMin.y + hSize.y * 0.74, hMax.z + 0.04),
@@ -325,23 +359,134 @@ export class TankActor {
       },
     );
 
-    if (!isPlayer) {
-      if (!markerTextures[this.faction]) {
-        markerTextures[this.faction] = makeMarkerTexture(this.faction);
-      }
-      const mat = new THREE.SpriteMaterial({
-        map: markerTextures[this.faction],
-        depthTest: false,
-        transparent: true,
-      });
-      this.marker = new THREE.Sprite(mat);
-      this.marker.raycast = () => {};
-      this.marker.position.set(0, 1.55, 0);
-      this.marker.scale.set(0.55, 0.55, 0.55);
-      this.root.add(this.marker);
+    if (!markerTextures[this.faction]) {
+      markerTextures[this.faction] = makeMarkerTexture(this.faction);
     }
+    const mat = new THREE.SpriteMaterial({
+      map: markerTextures[this.faction],
+      depthTest: false,
+      transparent: true,
+    });
+    this.marker = new THREE.Sprite(mat);
+    this.marker.raycast = () => {};
+    this.marker.position.set(0, 1.55, 0);
+    this.marker.scale.set(0.55, 0.55, 0.55);
+    this.marker.visible = false;
+    this.root.add(this.marker);
 
     this.spawn();
+  }
+
+  setMarkerVisible(visible: boolean) {
+    this.marker.visible = visible;
+  }
+
+  setController(opts: { name: string; isPlayer: boolean; isHuman: boolean; peerId: string | null }) {
+    this.name = opts.name;
+    this.isPlayer = opts.isPlayer;
+    this.isHuman = opts.isHuman;
+    this.peerId = opts.peerId;
+    if (opts.isPlayer) {
+      this.marker.visible = false;
+    }
+  }
+
+  exportSnapshot(): TankNetSnapshot {
+    return {
+      id: this.id,
+      x: Number(this.pose.x.toFixed(3)),
+      z: Number(this.pose.z.toFixed(3)),
+      yaw: Number(this.pose.yaw.toFixed(4)),
+      turretYaw: Number(this.turret.rotation.y.toFixed(4)),
+      barrelPitch: Number((-this.barrel.rotation.z).toFixed(4)),
+      leftSpeed: Number(this.leftSpeed.toFixed(3)),
+      rightSpeed: Number(this.rightSpeed.toFixed(3)),
+      hp: this.hp,
+      reloadLeft: Number(this.reloadLeft.toFixed(2)),
+      alive: this.alive,
+      respawnTimer: Number(this.respawnTimer.toFixed(2)),
+      kills: this.kills,
+      deaths: this.deaths,
+      assists: this.assists,
+      engineDamaged: this.engineDamaged,
+      leftTrackDamaged: this.leftTrackDamaged,
+      rightTrackDamaged: this.rightTrackDamaged,
+    };
+  }
+
+  applyNetworkSnapshot(snap: TankNetSnapshot, immediate = false) {
+    const wasAlive = this.alive;
+    this.hp = snap.hp;
+    this.reloadLeft = snap.reloadLeft;
+    this.alive = snap.alive;
+    this.respawnTimer = snap.respawnTimer;
+    this.kills = snap.kills;
+    this.deaths = snap.deaths;
+    this.assists = snap.assists;
+    this.engineDamaged = snap.engineDamaged;
+    this.leftTrackDamaged = snap.leftTrackDamaged;
+    this.rightTrackDamaged = snap.rightTrackDamaged;
+    this.leftSpeed = snap.leftSpeed;
+    this.rightSpeed = snap.rightSpeed;
+    this.root.visible = this.alive;
+
+    const jumpDistSq = (snap.x - this.pose.x) ** 2 + (snap.z - this.pose.z) ** 2;
+    if (immediate || (!wasAlive && snap.alive) || jumpDistSq > 144) {
+      this.pose.x = snap.x;
+      this.pose.z = snap.z;
+      this.pose.yaw = snap.yaw;
+      this.turret.rotation.y = snap.turretYaw;
+      this.barrel.rotation.z = -THREE.MathUtils.clamp(snap.barrelPitch, this.minPitch, this.maxPitch);
+      this.netTarget = null;
+      this.syncTransform();
+      return;
+    }
+
+    this.netTarget = {
+      x: snap.x,
+      z: snap.z,
+      yaw: snap.yaw,
+      turretYaw: snap.turretYaw,
+      barrelPitch: snap.barrelPitch,
+      leftSpeed: snap.leftSpeed,
+      rightSpeed: snap.rightSpeed,
+    };
+  }
+
+  stepRemoteVisual(dt: number, skipTurretAndBarrel = false) {
+    if (!this.alive) {
+      this.root.visible = false;
+      return;
+    }
+    this.root.visible = true;
+    this.recoil = Math.max(0, this.recoil - dt * 2.9);
+    this.applyBarrelRecoilOffset();
+
+    if (this.netTarget) {
+      const blend = dt > 0 ? 1 - Math.exp(-16 * dt) : 1;
+      this.pose.x = THREE.MathUtils.lerp(this.pose.x, this.netTarget.x, blend);
+      this.pose.z = THREE.MathUtils.lerp(this.pose.z, this.netTarget.z, blend);
+      const yawDiff = Math.atan2(
+        Math.sin(this.netTarget.yaw - this.pose.yaw),
+        Math.cos(this.netTarget.yaw - this.pose.yaw),
+      );
+      this.pose.yaw += yawDiff * blend;
+
+      if (!skipTurretAndBarrel) {
+        const turretDiff = Math.atan2(
+          Math.sin(this.netTarget.turretYaw - this.turret.rotation.y),
+          Math.cos(this.netTarget.turretYaw - this.turret.rotation.y),
+        );
+        this.turret.rotation.y += turretDiff * blend;
+        const targetRotZ = -THREE.MathUtils.clamp(this.netTarget.barrelPitch, this.minPitch, this.maxPitch);
+        this.barrel.rotation.z = THREE.MathUtils.lerp(this.barrel.rotation.z, targetRotZ, blend);
+      }
+    }
+
+    this.leftTrack.setEffectiveTimeScale(this.leftSpeed / this.referenceSpeed);
+    this.rightTrack.setEffectiveTimeScale(this.rightSpeed / this.referenceSpeed);
+    this.mixer.update(dt);
+    this.syncTransform();
   }
 
   setCustomSpawn(x: number, z: number, yaw: number) {

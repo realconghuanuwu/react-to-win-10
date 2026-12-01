@@ -1,7 +1,17 @@
 import * as THREE from 'three';
 import { GLTFLoader, type GLTF } from 'three/addons/loaders/GLTFLoader.js';
-import { computeAiCommand, resetAiState } from './aiController';
+import { clearAiBrain, computeAiCommand, resetAiState } from './aiController';
 import { createDominationSystem, type DominationSnapshot } from './domination';
+import type {
+  BattleSlot,
+  FullSyncPacket,
+  HitEventPacket,
+  NetworkRole,
+  RemoteClientInput,
+  ShotFiredPacket,
+  TreeKnockPacket,
+  WorldStatePacket,
+} from './multiplayerTypes';
 import { createRangeShots } from './rangeShots';
 import { createTankSound } from './sound';
 import { TANK_SPECS, TankActor, type ArmorZone, type TankId } from './tankActor';
@@ -11,6 +21,7 @@ import { getTerrainHeight, type Faction, type ObstacleCollider } from './worldMa
 
 export type { TankId } from './tankActor';
 export type { Faction } from './worldMap';
+export type { BattleSlot, FullSyncPacket, HitEventPacket, NetworkRole, RemoteClientInput, ShotFiredPacket, TreeKnockPacket, WorldStatePacket } from './multiplayerTypes';
 
 export type ViewMode = '3p' | '1p';
 export type WeaponSlot = 'cannon' | 'coax';
@@ -39,6 +50,7 @@ export interface ScoreboardEntry {
   name: string;
   faction: Faction;
   isPlayer: boolean;
+  isHuman: boolean;
   alive: boolean;
   kills: number;
   deaths: number;
@@ -114,12 +126,21 @@ interface FieldOptions {
   viewport: HTMLDivElement;
   faction: Faction;
   mapMode?: MapMode;
+  networkRole?: NetworkRole;
+  myPeerId?: string | null;
+  initialSlots?: BattleSlot[];
+  initialFullSync?: FullSyncPacket | null;
   isActive: () => boolean;
   isPressed: (key: string) => boolean;
   clearInput: () => void;
   onStatus: (status: 'ready' | 'model-error' | 'webgl-error') => void;
   onViewChange?: (viewMode: ViewMode, zoomed: boolean) => void;
   onMatchUpdate?: (snapshot: MatchHudSnapshot) => void;
+  onHostWorldState?: (packet: WorldStatePacket) => void;
+  onHostShotFired?: (packet: ShotFiredPacket) => void;
+  onHostHitEvent?: (packet: HitEventPacket) => void;
+  onHostTreeKnock?: (packet: TreeKnockPacket) => void;
+  onClientInput?: (input: RemoteClientInput) => void;
 }
 
 function disposeSceneResources(root: THREE.Object3D) {
@@ -149,12 +170,21 @@ export function createCompactField({
   viewport,
   faction,
   mapMode = 'domination',
+  networkRole: initialNetworkRole = 'offline',
+  myPeerId: initialPeerId = null,
+  initialSlots,
+  initialFullSync = null,
   isActive,
   isPressed,
   clearInput,
   onStatus,
   onViewChange,
   onMatchUpdate,
+  onHostWorldState,
+  onHostShotFired,
+  onHostHitEvent,
+  onHostTreeKnock,
+  onClientInput,
 }: FieldOptions) {
   let renderer: THREE.WebGLRenderer;
   try {
@@ -163,6 +193,17 @@ export function createCompactField({
     onStatus('webgl-error');
     return;
   }
+
+  let networkRole: NetworkRole = initialNetworkRole;
+  let localPeerId: string | null = initialPeerId;
+  let worldSeq = 0;
+  let lastAppliedWorldSeq = 0;
+  let networkRound = 1;
+  let clientFireSeq = 0;
+  let clientRepairSeq = 0;
+  let worldStateTimer = 0;
+  let clientInputTimer = 0;
+  let pendingFullSync: FullSyncPacket | null = initialFullSync;
 
   const controller = new AbortController();
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.25));
@@ -188,7 +229,11 @@ export function createCompactField({
   sun.shadow.bias = -0.0002;
   scene.add(sun, sun.target);
 
-  const battlefield = buildBattlefield(scene, controller.signal);
+  const battlefield = buildBattlefield(scene, controller.signal, (key, dx, dz) => {
+    if (networkRole === 'host') {
+      onHostTreeKnock?.({ type: 'tree_knock', key, dx, dz });
+    }
+  });
   const domination = createDominationSystem(scene);
   const shots = createRangeShots(scene);
   const wrecks = createTankWrecks(scene);
@@ -223,6 +268,19 @@ export function createCompactField({
   const rightVec = new THREE.Vector3();
   const upOffsetVec = new THREE.Vector3();
   const rayHitPoint = new THREE.Vector3();
+  const audioDirVec = new THREE.Vector3();
+  const audioRightVec = new THREE.Vector3();
+
+  function getSpatialAudio(worldPos: THREE.Vector3): { distance: number; pan: number } {
+    audioDirVec.copy(worldPos).sub(camera.position);
+    const distance = audioDirVec.length();
+    if (distance < 1.5) {
+      return { distance, pan: 0 };
+    }
+    audioRightVec.set(1, 0, 0).applyQuaternion(camera.quaternion);
+    const pan = THREE.MathUtils.clamp(audioDirVec.dot(audioRightVec) / Math.max(4, distance), -0.95, 0.95);
+    return { distance, pan };
+  }
 
   let activeWeapon: WeaponSlot = 'cannon';
   let fireHeld = false;
@@ -263,8 +321,73 @@ export function createCompactField({
   const tmpPopupProj = new THREE.Vector3();
 
   const tanks: TankActor[] = [];
+  let slots: BattleSlot[] = initialSlots ? initialSlots.map((s) => ({ ...s })) : [];
+  const remoteInputs = new Map<string, RemoteClientInput>();
+  const remoteRuntime = new Map<string, {
+    lastFireSeq: number;
+    lastRepairSeq: number;
+    coaxCooldown: number;
+    coaxHeat: number;
+    coaxOverheated: boolean;
+    repairTotal: number;
+    repairRemaining: number;
+    engineOn: boolean;
+  }>();
   let player: TankActor | undefined;
   let prevReloadLeft = 0;
+
+  function findSlotByTankId(tankId: string): BattleSlot | undefined {
+    return slots.find((s) => s.tankId === tankId);
+  }
+
+  function syncMarkerVisibility() {
+    const myFaction = player?.faction ?? faction;
+    for (const t of tanks) {
+      t.setMarkerVisible(!t.isPlayer && t.faction === myFaction);
+    }
+  }
+
+  function syncTankControllersFromSlots() {
+    for (const slot of slots) {
+      const tank = tanks.find((t) => t.id === slot.tankId);
+      if (!tank) continue;
+      const isMe = Boolean(localPeerId && slot.peerId === localPeerId);
+      tank.setController({
+        name: slot.name,
+        isPlayer: isMe,
+        isHuman: slot.controller === 'human',
+        peerId: slot.peerId,
+      });
+      if (isMe) {
+        player = tank;
+      }
+    }
+    syncMarkerVisibility();
+  }
+
+  function exportFullSync(round = networkRound): FullSyncPacket {
+    return {
+      type: 'full_sync',
+      seq: worldSeq,
+      round,
+      slots: slots.map((s) => ({ ...s })),
+      tanks: tanks.map((t) => t.exportSnapshot()),
+      domination: domination.snapshot(),
+      killfeed: [...killfeed],
+      knockedPlants: battlefield.getKnockedPlantKeys(),
+      wrecks: wrecks.exportWrecks(),
+    };
+  }
+
+  function pushKillfeedNotice(text: string, noticeFaction: Faction) {
+    killfeed.unshift({
+      id: killSeq++,
+      killer: text,
+      victim: 'Tham chiến',
+      killerFaction: noticeFaction,
+    });
+    if (killfeed.length > 4) killfeed.pop();
+  }
 
   function updateFov() {
     if (zoomed) {
@@ -426,17 +549,23 @@ export function createCompactField({
         yaw: t.pose.yaw,
       })),
       killfeed: [...killfeed],
-      scoreboard: tanks.map((t, idx) => ({
-        id: t.id,
-        name: t.name,
-        faction: t.faction,
-        isPlayer: t.isPlayer,
-        alive: t.alive,
-        kills: t.kills,
-        deaths: t.deaths,
-        assists: t.assists,
-        ping: t.isPlayer ? 18 : 24 + ((idx * 13) % 35),
-      })),
+      scoreboard: tanks.map((t, idx) => {
+        const slot = findSlotByTankId(t.id);
+        return {
+          id: t.id,
+          name: t.name,
+          faction: t.faction,
+          isPlayer: t.isPlayer,
+          isHuman: slot ? slot.controller === 'human' : t.isPlayer,
+          alive: t.alive,
+          kills: t.kills,
+          deaths: t.deaths,
+          assists: t.assists,
+          ping: slot
+            ? (slot.controller === 'human' ? slot.ping : 0)
+            : (t.isPlayer ? 18 : 24 + ((idx * 13) % 35)),
+        };
+      }),
       damagePopups: activePopups.flatMap((p) => {
         tmpPopupProj.copy(p.worldPos).project(camera);
         if (tmpPopupProj.z > 1) return [];
@@ -464,7 +593,8 @@ export function createCompactField({
       t.assists = 0;
       t.spawn();
     }
-    targetAimYaw = mapMode === 'debug' || faction === 'soviet' ? Math.PI : 0;
+    const myFaction = player.faction;
+    targetAimYaw = mapMode === 'debug' || myFaction === 'soviet' ? Math.PI : 0;
     targetAimPitch = -0.04;
     aimYaw = targetAimYaw;
     aimPitch = targetAimPitch;
@@ -622,6 +752,35 @@ export function createCompactField({
     }
   }
 
+  function emitTankShot(
+    shooter: TankActor,
+    origin: THREE.Vector3,
+    direction: THREE.Vector3,
+    muzzleSpeed: number,
+    damage: number,
+    isTracer: boolean,
+  ) {
+    const visualOnly = networkRole === 'client';
+    shots.fire(origin, direction, muzzleSpeed, shooter.id, shooter.faction, damage, isTracer, visualOnly);
+    if (networkRole === 'host') {
+      onHostShotFired?.({
+        type: 'shot_fired',
+        tankId: shooter.id,
+        faction: shooter.faction,
+        specId: shooter.spec.id,
+        ox: origin.x,
+        oy: origin.y,
+        oz: origin.z,
+        dx: direction.x,
+        dy: direction.y,
+        dz: direction.z,
+        muzzleSpeed,
+        damage,
+        isTracer,
+      });
+    }
+  }
+
   function fireCannon(): boolean {
     if (!player || !player.alive || player.reloadLeft > 0 || !isActive() || document.hidden) return false;
     if (domination.getTickets().winner) return false;
@@ -631,8 +790,11 @@ export function createCompactField({
     player.triggerRecoil(1);
     recoilShake = 1.0;
     recoilPitchKick = 0.016;
+    if (networkRole === 'client') {
+      clientFireSeq++;
+    }
 
-    shots.fire(origin, direction, player.spec.muzzleSpeed, player.id, player.faction, player.spec.damage, false);
+    emitTankShot(player, origin, direction, player.spec.muzzleSpeed, player.spec.damage, false);
     sound.playFire();
     emitHud();
     return true;
@@ -656,7 +818,7 @@ export function createCompactField({
     if (coaxHeat >= 1) coaxOverheated = true;
     recoilShake = Math.max(recoilShake, 0.12);
 
-    shots.fire(origin, shotDir, 138, player.id, player.faction, 0, true);
+    emitTankShot(player, origin, shotDir, 138, 0, true);
     sound.setCoaxFiring(true);
     return true;
   }
@@ -691,18 +853,279 @@ export function createCompactField({
     return list;
   };
 
+  function getRepairDuration(tank: TankActor): { duration: number; label: string } {
+    let duration = 0;
+    const parts: string[] = [];
+    if (tank.engineDamaged) {
+      duration += 8.0;
+      parts.push('Động cơ');
+    }
+    if (tank.leftTrackDamaged) {
+      duration += 3.5;
+      parts.push('Xích trái');
+    }
+    if (tank.rightTrackDamaged) {
+      duration += 3.5;
+      parts.push('Xích phải');
+    }
+    if (duration === 0 && tank.hp < tank.spec.maxHp) {
+      duration = 4.0;
+      parts.push('Thân xe');
+    }
+    return { duration, label: parts.join(' + ') };
+  }
+
+  function stepRemoteHumanTank(tank: TankActor, dt: number) {
+    const peerId = tank.peerId;
+    if (!peerId) return;
+    let runtime = remoteRuntime.get(peerId);
+    if (!runtime) {
+      runtime = {
+        lastFireSeq: 0,
+        lastRepairSeq: 0,
+        coaxCooldown: 0,
+        coaxHeat: 0,
+        coaxOverheated: false,
+        repairTotal: 0,
+        repairRemaining: 0,
+        engineOn: true,
+      };
+      remoteRuntime.set(peerId, runtime);
+    }
+
+    const input = remoteInputs.get(peerId);
+    runtime.coaxCooldown = Math.max(0, runtime.coaxCooldown - dt);
+    runtime.coaxHeat = Math.max(0, runtime.coaxHeat - dt * (runtime.coaxOverheated ? 0.24 : 0.28));
+    if (runtime.coaxOverheated && runtime.coaxHeat <= 0.25) runtime.coaxOverheated = false;
+
+    if (!tank.alive) {
+      runtime.repairTotal = 0;
+      runtime.repairRemaining = 0;
+      tank.step(dt, 0, 0, 0, 0, battlefield.queryColliders, tanks);
+      return;
+    }
+
+    if (input && input.repairSeq > runtime.lastRepairSeq) {
+      runtime.lastRepairSeq = input.repairSeq;
+      if (runtime.repairTotal > 0) {
+        runtime.repairTotal = 0;
+        runtime.repairRemaining = 0;
+      } else {
+        const { duration } = getRepairDuration(tank);
+        if (duration > 0) {
+          runtime.repairTotal = duration;
+          runtime.repairRemaining = duration;
+        }
+      }
+    }
+
+    if (runtime.repairTotal > 0) {
+      runtime.repairRemaining = Math.max(0, runtime.repairRemaining - dt);
+      if (runtime.repairRemaining === 0) {
+        tank.engineDamaged = false;
+        tank.leftTrackDamaged = false;
+        tank.rightTrackDamaged = false;
+        if (tank.hp < tank.spec.maxHp) {
+          tank.hp = Math.min(tank.spec.maxHp, tank.hp + Math.round(tank.spec.maxHp * 0.25));
+        }
+        runtime.repairTotal = 0;
+      }
+    }
+
+    const engineActive = input ? input.engineOn : runtime.engineOn;
+    runtime.engineOn = engineActive;
+    const canDrive = engineActive && runtime.repairTotal === 0;
+    const throttle = canDrive && input ? THREE.MathUtils.clamp(input.throttle, -1, 1) : 0;
+    const steer = canDrive && input ? THREE.MathUtils.clamp(input.steer, -1, 1) : 0;
+
+    tank.step(dt, throttle, steer, 0, -tank.barrel.rotation.z, battlefield.queryColliders, tanks);
+
+    if (input) {
+      const targetPt = new THREE.Vector3(input.aimX, input.aimY, input.aimZ);
+      tank.aimTurretAtWorldPoint(dt, targetPt);
+
+      if (input.fireSeq > runtime.lastFireSeq) {
+        runtime.lastFireSeq = input.fireSeq;
+        if (tank.reloadLeft <= 0 && !domination.getTickets().winner) {
+          const { origin, direction } = tank.getMuzzleWorld();
+          tank.reloadLeft = tank.spec.reloadSeconds;
+          tank.triggerRecoil(1);
+          emitTankShot(tank, origin, direction, tank.spec.muzzleSpeed, tank.spec.damage, false);
+          const sp = getSpatialAudio(origin);
+          sound.playFire(tank.spec.id, sp.distance, sp.pan);
+        }
+      } else if (input.fireCoaxHeld && !runtime.coaxOverheated && runtime.coaxCooldown <= 0 && !domination.getTickets().winner) {
+        const { origin, direction } = tank.getMuzzleWorld();
+        const spread = 0.0055;
+        const shotDir = direction
+          .clone()
+          .add(new THREE.Vector3((Math.random() - 0.5) * spread, (Math.random() - 0.5) * spread, (Math.random() - 0.5) * spread))
+          .normalize();
+        runtime.coaxCooldown = 0.095;
+        runtime.coaxHeat = Math.min(1, runtime.coaxHeat + 0.042);
+        if (runtime.coaxHeat >= 1) runtime.coaxOverheated = true;
+        emitTankShot(tank, origin, shotDir, 138, 0, true);
+      }
+    }
+  }
+
   let previousFrame: number | undefined;
   renderer.setAnimationLoop((now) => {
-    if (!player || !isActive() || document.hidden) {
+    if (!player) return;
+    if (networkRole === 'offline' && (!isActive() || document.hidden)) {
       if (previousFrame !== undefined) stop();
       previousFrame = undefined;
       return;
     }
+
+    const inputActive = isActive() && !document.hidden;
+    if (!inputActive && networkRole !== 'offline') {
+      fireHeld = false;
+      sound.setCoaxFiring(false);
+    }
+
     const dt = previousFrame === undefined ? 0 : Math.min((now - previousFrame) / 1000, 0.05);
     previousFrame = now;
 
     const winner = domination.getTickets().winner;
-    const enemyRoots = tanks.filter((t) => t.alive && t.faction !== faction).map((t) => t.root);
+    const myFaction = player.faction;
+    const enemyRoots = tanks.filter((t) => t.alive && t.faction !== myFaction).map((t) => t.root);
+
+    if (networkRole === 'client') {
+      if (dt > 0) {
+        coaxCooldown = Math.max(0, coaxCooldown - dt);
+        coaxHeat = Math.max(0, coaxHeat - dt * (coaxOverheated ? 0.24 : 0.28));
+        if (coaxOverheated && coaxHeat <= 0.25) coaxOverheated = false;
+        recoilShake = Math.max(0, recoilShake - dt * 5.2);
+        recoilPitchKick = THREE.MathUtils.damp(recoilPitchKick, 0, 12, dt);
+
+        const aimFactor = 1 - Math.exp(-38 * dt);
+        const yawDelta = Math.atan2(Math.sin(targetAimYaw - aimYaw), Math.cos(targetAimYaw - aimYaw));
+        aimYaw = Math.atan2(Math.sin(aimYaw + yawDelta * aimFactor), Math.cos(aimYaw + yawDelta * aimFactor));
+        aimPitch = THREE.MathUtils.lerp(aimPitch, targetAimPitch, aimFactor);
+
+        for (const t of tanks) {
+          t.stepRemoteVisual(dt, t === player && t.alive);
+        }
+
+        if (player.alive && !winner) {
+          if (repairTotal > 0) {
+            repairRemaining = Math.max(0, repairRemaining - dt);
+            if (repairRemaining === 0) {
+              repairTotal = 0;
+              repairLabel = '';
+            }
+          }
+          frameCamera(1 - Math.exp(-16 * dt), dt);
+          camera.updateMatrixWorld();
+          evaluateAimPoint(enemyRoots);
+          const prevTurretYaw = player.turret.rotation.y;
+          player.aimTurretAtWorldPoint(dt, aimPoint);
+          const turretTurnRatio = dt > 0
+            ? Math.min(1, Math.abs(player.turret.rotation.y - prevTurretYaw) / (player.spec.turretTurnSpeed * dt + 1e-5))
+            : 0;
+          sound.updateTurret(turretTurnRatio);
+
+          if (inputActive && fireHeld && activeWeapon === 'coax') {
+            if (!fireCoax() && coaxOverheated) {
+              sound.setCoaxFiring(false);
+            }
+          } else {
+            sound.setCoaxFiring(false);
+          }
+
+          const speed = (player.leftSpeed + player.rightSpeed) * 0.5;
+          currentSpeedKmh = speed * 3.6 * 3;
+          const moveRatio = engineOn
+            ? Math.max(Math.abs(player.leftSpeed), Math.abs(player.rightSpeed)) / player.spec.drive.topSpeed
+            : 0;
+          sound.updateEngine(engineOn ? Math.max(0.05, moveRatio) : 0);
+
+          if (prevReloadLeft > 0 && player.reloadLeft === 0) {
+            sound.playReload();
+          }
+          prevReloadLeft = player.reloadLeft;
+        } else {
+          repairTotal = 0;
+          repairRemaining = 0;
+          repairLabel = '';
+          if (zoomed || viewMode === '1p') {
+            zoomed = false;
+            viewMode = '3p';
+            updateFov();
+            onViewChange?.(viewMode, zoomed);
+          }
+          fireHeld = false;
+          sound.setCoaxFiring(false);
+          sound.updateTurret(0);
+          sound.updateEngine(0);
+          currentSpeedKmh = 0;
+          frameCamera(1 - Math.exp(-8 * dt), dt);
+          camera.updateMatrixWorld();
+        }
+
+        shots.update(
+          dt,
+          tanks,
+          queryCollidersWithWrecks,
+          undefined,
+          (pos, isTracer) => {
+            if (!isTracer) {
+              const sp = getSpatialAudio(pos);
+              sound.playGroundExplosion(sp.distance, sp.pan);
+            }
+          },
+          battlefield.testSoftObstacleSegment,
+        );
+
+        clientInputTimer += dt;
+        if (clientInputTimer >= 0.033 && onClientInput) {
+          clientInputTimer = 0;
+          const canDrive = inputActive && engineOn && fuelLevel > 0 && repairTotal === 0 && !winner && player.alive;
+          const throttle = canDrive ? Number(isPressed('KeyW')) - Number(isPressed('KeyS')) : 0;
+          const steer = canDrive ? Number(isPressed('KeyA')) - Number(isPressed('KeyD')) : 0;
+          if (engineOn && fuelLevel > 0 && player.alive) {
+            fuelLevel = Math.max(0, fuelLevel - (0.00025 + Math.abs(throttle) * 0.0009) * dt);
+          }
+          onClientInput({
+            throttle,
+            steer,
+            aimX: aimPoint.x,
+            aimY: aimPoint.y,
+            aimZ: aimPoint.z,
+            fireSeq: clientFireSeq,
+            fireCoaxHeld: inputActive && fireHeld && activeWeapon === 'coax' && !winner && player.alive,
+            activeWeapon,
+            repairSeq: clientRepairSeq,
+            engineOn,
+          });
+        }
+      } else {
+        frameCamera(1, 0);
+        camera.updateMatrixWorld();
+      }
+
+      syncSun();
+      wrecks.update(dt);
+      for (let i = activePopups.length - 1; i >= 0; i--) {
+        const p = activePopups[i];
+        p.age += dt;
+        p.worldPos.y += dt * 1.1;
+        if (p.age >= 1.05) {
+          activePopups.splice(i, 1);
+        }
+      }
+      battlefield.update(now * 0.001, dt, undefined, camera.position, zoomed);
+      if (player.alive) updateBarrelReadout(enemyRoots);
+      renderer.render(scene, camera);
+
+      hudTimer += dt;
+      if (hudTimer >= 0.05) {
+        hudTimer = 0;
+        emitHud();
+      }
+      return;
+    }
 
     if (!winner && dt > 0) {
       coaxCooldown = Math.max(0, coaxCooldown - dt);
@@ -734,7 +1157,7 @@ export function createCompactField({
           }
         }
 
-        const canDrive = engineOn && fuelLevel > 0 && repairTotal === 0;
+        const canDrive = inputActive && engineOn && fuelLevel > 0 && repairTotal === 0;
         const throttle = canDrive ? Number(isPressed('KeyW')) - Number(isPressed('KeyS')) : 0;
         const steer = canDrive ? Number(isPressed('KeyA')) - Number(isPressed('KeyD')) : 0;
 
@@ -762,7 +1185,7 @@ export function createCompactField({
           : 0;
         sound.updateTurret(turretTurnRatio);
 
-        if (fireHeld && activeWeapon === 'coax') {
+        if (inputActive && fireHeld && activeWeapon === 'coax') {
           if (!fireCoax() && coaxOverheated) {
             sound.setCoaxFiring(false);
           }
@@ -800,11 +1223,15 @@ export function createCompactField({
         camera.updateMatrixWorld();
       }
 
-      // 2. AI bots step (configurable in debug mode)
+      // 2. Remote Humans + AI bots step
       if (mapMode === 'debug') debugElapsed += dt;
       for (let botIdx = 0; botIdx < tanks.length; botIdx++) {
         const bot = tanks[botIdx];
         if (bot.isPlayer) continue;
+        if (networkRole === 'host' && bot.isHuman && bot.peerId) {
+          stepRemoteHumanTank(bot, dt);
+          continue;
+        }
         if (mapMode === 'debug' && debugEnemyMode === 'idle') {
           bot.step(dt, 0, 0, 0, 0, battlefield.queryColliders, tanks);
           continue;
@@ -820,8 +1247,9 @@ export function createCompactField({
           const { origin, direction } = bot.getMuzzleWorld();
           bot.reloadLeft = bot.spec.reloadSeconds;
           bot.triggerRecoil(0.9);
-          shots.fire(origin, direction, bot.spec.muzzleSpeed, bot.id, bot.faction, bot.spec.damage, false);
-          sound.playFire(bot.spec.id, origin.distanceTo(camera.position));
+          emitTankShot(bot, origin, direction, bot.spec.muzzleSpeed, bot.spec.damage, false);
+          const sp = getSpatialAudio(origin);
+          sound.playFire(bot.spec.id, sp.distance, sp.pan);
         }
       }
 
@@ -848,8 +1276,27 @@ export function createCompactField({
             });
             if (killfeed.length > 4) killfeed.pop();
           }
+          if (networkRole === 'host') {
+            onHostHitEvent?.({
+              type: 'hit_event',
+              attackerId: hit.attackerId,
+              attackerFaction: hit.attackerFaction,
+              attackerName: attacker?.name ?? hit.attackerFaction,
+              victimId: hit.victim.id,
+              victimName: hit.victim.name,
+              killed: hit.killed,
+              damage: hit.damage,
+              zone: hit.zone,
+              ix: hit.impactPoint.x,
+              iy: hit.impactPoint.y,
+              iz: hit.impactPoint.z,
+              isTracer: hit.isTracer,
+            });
+          }
           const involvedPlayer = hit.attackerId === player?.id || hit.victim.id === player?.id;
-          const soundDist = involvedPlayer ? 0 : hit.impactPoint.distanceTo(camera.position);
+          const sp = getSpatialAudio(hit.impactPoint);
+          const soundDist = involvedPlayer ? 0 : sp.distance;
+          const soundPan = hit.victim.id === player?.id ? 0 : sp.pan;
           if (hit.attackerId === player?.id) {
             hitSeq++;
             hitKilled = hit.killed;
@@ -867,17 +1314,18 @@ export function createCompactField({
             }
           }
           if (hit.killed) {
-            sound.playExplosion(involvedPlayer ? 0.8 : 0.72, soundDist);
+            sound.playExplosion(involvedPlayer ? 0.72 : 0.65, hit.victim.id === player?.id ? 0 : sp.distance, soundPan);
           } else {
             const hitVol = hit.isTracer
-              ? (hit.victim.id === player?.id ? 0.34 : 0.26)
-              : (hit.victim.id === player?.id ? 0.6 : 0.5);
-            sound.playHit(hitVol, hit.isTracer, soundDist);
+              ? (hit.victim.id === player?.id ? 0.34 : 0.24)
+              : (hit.victim.id === player?.id ? 0.56 : 0.45);
+            sound.playHit(hitVol, hit.isTracer, soundDist, soundPan);
           }
         },
         (pos, isTracer) => {
           if (!isTracer) {
-            sound.playGroundExplosion(pos.distanceTo(camera.position));
+            const sp = getSpatialAudio(pos);
+            sound.playGroundExplosion(sp.distance, sp.pan);
           }
         },
         battlefield.testSoftObstacleSegment,
@@ -911,6 +1359,19 @@ export function createCompactField({
     battlefield.update(now * 0.001, dt, tanks, camera.position, zoomed);
     if (player.alive) updateBarrelReadout(enemyRoots);
     renderer.render(scene, camera);
+
+    if (networkRole === 'host' && dt > 0) {
+      worldStateTimer += dt;
+      if (worldStateTimer >= 0.05) {
+        worldStateTimer = 0;
+        onHostWorldState?.({
+          type: 'world_state',
+          seq: ++worldSeq,
+          tanks: tanks.map((t) => t.exportSnapshot()),
+          domination: domination.snapshot(),
+        });
+      }
+    }
 
     hudTimer += dt;
     if (hudTimer >= 0.05) {
@@ -979,8 +1440,8 @@ export function createCompactField({
         tanks.push(actor);
         scene.add(actor.root);
       });
-    } else {
-      // Spawn 4 Soviet (T-34) + 4 Germany (Tiger I)
+    } else if (networkRole === 'offline') {
+      // Single Player: Spawn 4 Soviet (T-34) + 4 Germany (Tiger I)
       for (let i = 0; i < 4; i++) {
         const isSovietPlayer = faction === 'soviet' && i === 0;
         const sovietActor = new TankActor(
@@ -1008,10 +1469,102 @@ export function createCompactField({
         scene.add(germanyActor.root);
         if (isGermanyPlayer) player = germanyActor;
       }
+    } else {
+      // Multiplayer 6v6: Spawn 6 Soviet (T-34) + 6 Germany (Tiger I) = 12 slots
+      for (let i = 0; i < 6; i++) {
+        const sovietActor = new TankActor(
+          `soviet-${i}`,
+          `T-34 Bot #${i + 1}`,
+          TANK_SPECS.t34,
+          templates.t34,
+          false,
+          i,
+        );
+        tanks.push(sovietActor);
+        scene.add(sovietActor.root);
+
+        const germanyActor = new TankActor(
+          `germany-${i}`,
+          `Tiger I Bot #${i + 1}`,
+          TANK_SPECS.tiger1,
+          templates.tiger1,
+          false,
+          i,
+        );
+        tanks.push(germanyActor);
+        scene.add(germanyActor.root);
+      }
+
+      if (slots.length === 0) {
+        const defaultSlots: BattleSlot[] = [];
+        for (let i = 0; i < 6; i++) {
+          defaultSlots.push({
+            slotIndex: i,
+            tankId: `soviet-${i}`,
+            faction: 'soviet',
+            controller: 'ai',
+            peerId: null,
+            name: `T-34 Bot #${i + 1}`,
+            ping: 0,
+          });
+        }
+        for (let i = 0; i < 6; i++) {
+          defaultSlots.push({
+            slotIndex: i,
+            tankId: `germany-${i}`,
+            faction: 'germany',
+            controller: 'ai',
+            peerId: null,
+            name: `Tiger I Bot #${i + 1}`,
+            ping: 0,
+          });
+        }
+        slots = defaultSlots;
+      }
+
+      syncTankControllersFromSlots();
+      if (!player) {
+        player = tanks.find((t) => t.faction === faction) ?? tanks[0];
+      }
     }
 
     resetMatch();
+    syncMarkerVisibility();
+    if (networkRole === 'client' && pendingFullSync) {
+      applyFullSyncInternal(pendingFullSync, true);
+      pendingFullSync = null;
+    }
     onStatus('ready');
+  }
+
+  function applyFullSyncInternal(packet: FullSyncPacket, resetCameraYaw: boolean) {
+    networkRound = packet.round;
+    lastAppliedWorldSeq = Math.max(lastAppliedWorldSeq, packet.seq);
+    slots = packet.slots.map((s) => ({ ...s }));
+    syncTankControllersFromSlots();
+
+    for (const tSnap of packet.tanks) {
+      const tank = tanks.find((t) => t.id === tSnap.id);
+      if (tank) tank.applyNetworkSnapshot(tSnap, true);
+    }
+
+    domination.applySnapshot(packet.domination);
+    wrecks.importWrecks(packet.wrecks);
+    battlefield.applyKnockedPlantKeys(packet.knockedPlants);
+
+    killfeed.length = 0;
+    for (const k of packet.killfeed) {
+      killfeed.push({ ...k });
+    }
+
+    if (resetCameraYaw && player) {
+      targetAimYaw = player.faction === 'soviet' ? Math.PI : 0;
+      targetAimPitch = -0.04;
+      aimYaw = targetAimYaw;
+      aimPitch = targetAimPitch;
+      frameCamera(1, 0);
+    }
+    emitHud();
   }
 
   void initMatch().catch((error: unknown) => {
@@ -1091,6 +1644,9 @@ export function createCompactField({
     },
     toggleRepair() {
       if (!player || !player.alive || !isActive()) return;
+      if (networkRole === 'client') {
+        clientRepairSeq++;
+      }
       if (repairTotal > 0) {
         repairTotal = 0;
         repairRemaining = 0;
@@ -1098,28 +1654,11 @@ export function createCompactField({
         emitHud();
         return;
       }
-      let duration = 0;
-      const parts: string[] = [];
-      if (player.engineDamaged) {
-        duration += 8.0;
-        parts.push('Động cơ');
-      }
-      if (player.leftTrackDamaged) {
-        duration += 3.5;
-        parts.push('Xích trái');
-      }
-      if (player.rightTrackDamaged) {
-        duration += 3.5;
-        parts.push('Xích phải');
-      }
-      if (duration === 0 && player.hp < player.spec.maxHp) {
-        duration = 4.0;
-        parts.push('Thân xe');
-      }
+      const { duration, label } = getRepairDuration(player);
       if (duration <= 0) return;
       repairTotal = duration;
       repairRemaining = duration;
-      repairLabel = parts.join(' + ');
+      repairLabel = label;
       emitHud();
     },
     debugDamagePlayer(kind: 'hp' | 'engine' | 'leftTrack' | 'rightTrack' | 'kill') {
@@ -1199,6 +1738,198 @@ export function createCompactField({
       locksOn = !locksOn;
       emitHud();
       return locksOn;
+    },
+    setPeerId(peerId: string | null) {
+      localPeerId = peerId;
+      syncTankControllersFromSlots();
+    },
+    updateSlots(nextSlots: BattleSlot[], notice?: { text: string; faction: Faction }) {
+      slots = nextSlots.map((s) => ({ ...s }));
+      syncTankControllersFromSlots();
+      if (notice) {
+        pushKillfeedNotice(notice.text, notice.faction);
+      }
+      emitHud();
+    },
+    updatePings(pings: Record<string, number>) {
+      for (const slot of slots) {
+        if (slot.controller === 'human' && slot.peerId && pings[slot.peerId] !== undefined) {
+          slot.ping = pings[slot.peerId];
+        }
+      }
+    },
+    replaceAiSlotWithPlayer(peerId: string, name: string, team: Faction): { slot: BattleSlot; fullSync: FullSyncPacket } | null {
+      const existing = slots.find((s) => s.peerId === peerId);
+      if (existing) {
+        return { slot: existing, fullSync: exportFullSync() };
+      }
+      const targetSlot = slots.find((s) => s.faction === team && s.controller === 'ai');
+      if (!targetSlot) return null;
+
+      targetSlot.controller = 'human';
+      targetSlot.peerId = peerId;
+      targetSlot.name = name;
+      targetSlot.ping = 25;
+
+      const tank = tanks.find((t) => t.id === targetSlot.tankId);
+      if (tank) {
+        clearAiBrain(tank.id);
+        tank.setController({
+          name,
+          isPlayer: Boolean(localPeerId && peerId === localPeerId),
+          isHuman: true,
+          peerId,
+        });
+        tank.kills = 0;
+        tank.deaths = 0;
+        tank.assists = 0;
+        tank.spawn();
+        if (tank.isPlayer) player = tank;
+      }
+
+      pushKillfeedNotice(`${name} thay thế AI`, team);
+      emitHud();
+      return { slot: { ...targetSlot }, fullSync: exportFullSync() };
+    },
+    revertHumanSlotToAi(peerId: string): BattleSlot | null {
+      const slot = slots.find((s) => s.peerId === peerId);
+      if (!slot) return null;
+      const oldName = slot.name;
+      const label = slot.faction === 'soviet' ? `T-34 Bot #${slot.slotIndex + 1}` : `Tiger I Bot #${slot.slotIndex + 1}`;
+      slot.controller = 'ai';
+      slot.peerId = null;
+      slot.name = label;
+      slot.ping = 0;
+      remoteInputs.delete(peerId);
+      remoteRuntime.delete(peerId);
+
+      const tank = tanks.find((t) => t.id === slot.tankId);
+      if (tank) {
+        clearAiBrain(tank.id);
+        tank.setController({ name: label, isPlayer: false, isHuman: false, peerId: null });
+      }
+      pushKillfeedNotice(`${oldName} rời trận (AI thế chỗ)`, slot.faction);
+      emitHud();
+      return { ...slot };
+    },
+    exportFullSync(round = networkRound): FullSyncPacket {
+      return exportFullSync(round);
+    },
+    applyFullSync(packet: FullSyncPacket) {
+      if (tanks.length === 0) {
+        pendingFullSync = packet;
+        return;
+      }
+      const hadPlayer = Boolean(player && localPeerId && player.peerId === localPeerId);
+      applyFullSyncInternal(packet, !hadPlayer);
+    },
+    applyWorldState(packet: WorldStatePacket) {
+      if (networkRole !== 'client' || tanks.length === 0) return;
+      if (packet.seq <= lastAppliedWorldSeq) return;
+      lastAppliedWorldSeq = packet.seq;
+      for (const tSnap of packet.tanks) {
+        const tank = tanks.find((t) => t.id === tSnap.id);
+        if (tank) tank.applyNetworkSnapshot(tSnap, false);
+      }
+      domination.applySnapshot(packet.domination);
+    },
+    applyRemoteShot(packet: ShotFiredPacket) {
+      if (networkRole !== 'client' || tanks.length === 0) return;
+      // Local player already fired optimistically on trigger pull
+      if (player && packet.tankId === player.id) return;
+      const shooter = tanks.find((t) => t.id === packet.tankId);
+      if (shooter && !packet.isTracer) {
+        shooter.triggerRecoil(0.95);
+        shooter.reloadLeft = shooter.spec.reloadSeconds;
+      }
+      const origin = new THREE.Vector3(packet.ox, packet.oy, packet.oz);
+      const direction = new THREE.Vector3(packet.dx, packet.dy, packet.dz).normalize();
+      shots.fire(origin, direction, packet.muzzleSpeed, packet.tankId, packet.faction, packet.damage, packet.isTracer, true);
+      if (!packet.isTracer) {
+        const sp = getSpatialAudio(origin);
+        sound.playFire(packet.specId, sp.distance, sp.pan);
+      }
+    },
+    applyRemoteHit(packet: HitEventPacket) {
+      if (networkRole !== 'client' || tanks.length === 0) return;
+      const impactPoint = new THREE.Vector3(packet.ix, packet.iy, packet.iz);
+      if (packet.killed) {
+        const victim = tanks.find((t) => t.id === packet.victimId);
+        if (victim) {
+          victim.alive = false;
+          victim.root.visible = false;
+          wrecks.spawn(victim);
+        }
+        killfeed.unshift({
+          id: killSeq++,
+          killer: packet.attackerName,
+          victim: packet.victimName,
+          killerFaction: packet.attackerFaction,
+        });
+        if (killfeed.length > 4) killfeed.pop();
+      }
+      const involvedPlayer = packet.attackerId === player?.id || packet.victimId === player?.id;
+      const sp = getSpatialAudio(impactPoint);
+      const soundDist = involvedPlayer ? 0 : sp.distance;
+      const soundPan = packet.victimId === player?.id ? 0 : sp.pan;
+      if (packet.attackerId === player?.id) {
+        hitSeq++;
+        hitKilled = packet.killed;
+        hitTargetName = packet.victimName;
+        if (!packet.isTracer && packet.damage > 0) {
+          activePopups.push({
+            id: popupSeq++,
+            worldPos: impactPoint.clone().add(new THREE.Vector3(0, 0.9, 0)),
+            amount: packet.damage,
+            zone: packet.zone,
+            killed: packet.killed,
+            age: 0,
+          });
+          if (activePopups.length > 8) activePopups.shift();
+        }
+      }
+      if (packet.killed) {
+        sound.playExplosion(involvedPlayer ? 0.72 : 0.65, packet.victimId === player?.id ? 0 : sp.distance, soundPan);
+      } else {
+        const hitVol = packet.isTracer
+          ? (packet.victimId === player?.id ? 0.34 : 0.24)
+          : (packet.victimId === player?.id ? 0.56 : 0.45);
+        sound.playHit(hitVol, packet.isTracer, soundDist, soundPan);
+      }
+    },
+    applyRemoteTreeKnock(packet: TreeKnockPacket) {
+      if (networkRole !== 'client') return;
+      battlefield.knockPlantByKey(packet.key, packet.dx, packet.dz);
+    },
+    applyClientInput(peerId: string, input: RemoteClientInput) {
+      if (networkRole !== 'host') return;
+      remoteInputs.set(peerId, input);
+    },
+    promoteToHost(newHostPeerId: string, activePeerIds: ReadonlySet<string>): BattleSlot[] {
+      localPeerId = newHostPeerId;
+      networkRole = 'host';
+      for (const slot of slots) {
+        if (slot.controller === 'human' && slot.peerId && !activePeerIds.has(slot.peerId)) {
+          const label = slot.faction === 'soviet' ? `T-34 Bot #${slot.slotIndex + 1}` : `Tiger I Bot #${slot.slotIndex + 1}`;
+          slot.controller = 'ai';
+          slot.peerId = null;
+          slot.name = label;
+          slot.ping = 0;
+          const tank = tanks.find((t) => t.id === slot.tankId);
+          if (tank) clearAiBrain(tank.id);
+        }
+      }
+      remoteInputs.clear();
+      remoteRuntime.clear();
+      syncTankControllersFromSlots();
+      pushKillfeedNotice('Chuyển Host thành công', player?.faction ?? 'soviet');
+      emitHud();
+      return slots.map((s) => ({ ...s }));
+    },
+    resetMatchNetwork(): FullSyncPacket {
+      networkRound++;
+      resetMatch();
+      return exportFullSync(networkRound);
     },
     dispose() {
       controller.abort();

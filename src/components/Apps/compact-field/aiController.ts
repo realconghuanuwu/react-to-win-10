@@ -57,6 +57,11 @@ export function resetAiState(): void {
   tankKinematics.clear();
 }
 
+export function clearAiBrain(tankId: string): void {
+  botBrains.delete(tankId);
+  tankKinematics.delete(tankId);
+}
+
 function normalizeAngle(rad: number): number {
   return Math.atan2(Math.sin(rad), Math.cos(rad));
 }

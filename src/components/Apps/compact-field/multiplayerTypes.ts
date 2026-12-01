@@ -1,0 +1,99 @@
+import type { DominationSnapshot } from './domination';
+import type { ArmorZone, TankId, TankNetSnapshot } from './tankActor';
+import type { WreckSnapshot } from './tankWrecks';
+import type { Faction } from './worldMap';
+
+export type NetworkRole = 'offline' | 'host' | 'client';
+
+export interface BattleSlot {
+  slotIndex: number;
+  tankId: string;
+  faction: Faction;
+  controller: 'ai' | 'human';
+  peerId: string | null;
+  name: string;
+  ping: number;
+}
+
+export interface RemoteClientInput {
+  throttle: number;
+  steer: number;
+  aimX: number;
+  aimY: number;
+  aimZ: number;
+  fireSeq: number;
+  fireCoaxHeld: boolean;
+  activeWeapon: 'cannon' | 'coax';
+  repairSeq: number;
+  engineOn: boolean;
+}
+
+export interface WorldStatePacket {
+  type: 'world_state';
+  seq: number;
+  tanks: TankNetSnapshot[];
+  domination: DominationSnapshot;
+}
+
+export interface ShotFiredPacket {
+  type: 'shot_fired';
+  tankId: string;
+  faction: Faction;
+  specId: TankId;
+  ox: number;
+  oy: number;
+  oz: number;
+  dx: number;
+  dy: number;
+  dz: number;
+  muzzleSpeed: number;
+  damage: number;
+  isTracer: boolean;
+}
+
+export interface HitEventPacket {
+  type: 'hit_event';
+  attackerId: string;
+  attackerFaction: Faction;
+  attackerName: string;
+  victimId: string;
+  victimName: string;
+  killed: boolean;
+  damage: number;
+  zone: ArmorZone;
+  ix: number;
+  iy: number;
+  iz: number;
+  isTracer: boolean;
+}
+
+export interface TreeKnockPacket {
+  type: 'tree_knock';
+  key: number;
+  dx: number;
+  dz: number;
+}
+
+export interface FullSyncPacket {
+  type: 'full_sync';
+  seq: number;
+  round: number;
+  slots: BattleSlot[];
+  tanks: TankNetSnapshot[];
+  domination: DominationSnapshot;
+  killfeed: Array<{ id: number; killer: string; victim: string; killerFaction: Faction }>;
+  knockedPlants: number[];
+  wrecks: WreckSnapshot[];
+}
+
+export interface SlotReplacedPacket {
+  type: 'slot_replaced';
+  slots: BattleSlot[];
+  notice?: { text: string; faction: Faction };
+}
+
+export interface MatchResetPacket {
+  type: 'match_reset';
+  round: number;
+  fullSync: FullSyncPacket;
+}

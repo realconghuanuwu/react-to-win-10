@@ -91,16 +91,20 @@ export const CAPTURE_ZONES: readonly CaptureZoneDef[] = [
 
 export const SPAWN_POINTS: Record<Faction, ReadonlyArray<{ x: number; z: number; yaw: number }>> = {
   soviet: [
-    { x: -144, z: -18, yaw: Math.PI },
-    { x: -144, z: -6, yaw: Math.PI },
-    { x: -144, z: 6, yaw: Math.PI },
-    { x: -144, z: 18, yaw: Math.PI },
+    { x: -144, z: -22, yaw: Math.PI },
+    { x: -144, z: -11, yaw: Math.PI },
+    { x: -144, z: 0, yaw: Math.PI },
+    { x: -144, z: 11, yaw: Math.PI },
+    { x: -144, z: 22, yaw: Math.PI },
+    { x: -152, z: -6, yaw: Math.PI },
   ],
   germany: [
-    { x: 144, z: -18, yaw: 0 },
-    { x: 144, z: -6, yaw: 0 },
-    { x: 144, z: 6, yaw: 0 },
-    { x: 144, z: 18, yaw: 0 },
+    { x: 144, z: -22, yaw: 0 },
+    { x: 144, z: -11, yaw: 0 },
+    { x: 144, z: 0, yaw: 0 },
+    { x: 144, z: 11, yaw: 0 },
+    { x: 144, z: 22, yaw: 0 },
+    { x: 152, z: 6, yaw: 0 },
   ],
 };
 

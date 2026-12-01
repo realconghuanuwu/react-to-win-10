@@ -43,10 +43,14 @@ export function createTankSound(tankId: SoundTankId) {
   };
 
   function distanceAtten(distance: number, maxRange: number): number {
-    if (distance <= 6) return 1;
+    if (distance <= 5) return 1;
     if (distance >= maxRange) return 0;
-    const norm = 1 - (distance - 6) / (maxRange - 6);
-    return norm * norm;
+    const norm = 1 - (distance - 5) / (maxRange - 5);
+    return norm * norm * (0.35 + 0.65 * norm);
+  }
+
+  function clampPan(pan: number): number {
+    return Math.max(-0.95, Math.min(0.95, pan));
   }
 
   function ensureContext() {
@@ -56,12 +60,20 @@ export function createTankSound(tankId: SoundTankId) {
       if (!AudioCtx) return null;
       ctx = new AudioCtx();
       const master = ctx.createGain();
+      const compressor = ctx.createDynamicsCompressor();
+      compressor.threshold.value = -14;
+      compressor.knee.value = 12;
+      compressor.ratio.value = 4;
+      compressor.attack.value = 0.003;
+      compressor.release.value = 0.15;
+
       const updateVolume = (state: ReturnType<typeof useDesktopStore.getState>) => {
         master.gain.value = getDesktopAppVolume(state, 'compact-field');
       };
       updateVolume(useDesktopStore.getState());
       unsubscribeVolume = useDesktopStore.subscribe(updateVolume);
-      master.connect(ctx.destination);
+      master.connect(compressor);
+      compressor.connect(ctx.destination);
       output = master;
     }
     if (ctx.state === 'suspended') {
@@ -156,7 +168,14 @@ export function createTankSound(tankId: SoundTankId) {
     }
   }
 
-  function playOneShot(key: string, volume: number, delaySec = 0, playbackRate = 1) {
+  function playOneShot(
+    key: string,
+    volume: number,
+    delaySec = 0,
+    playbackRate = 1,
+    pan = 0,
+    distance = 0,
+  ) {
     if (volume <= 0.015) return;
     const audio = ensureContext();
     if (!audio || !output) return;
@@ -165,30 +184,59 @@ export function createTankSound(tankId: SoundTankId) {
     const src = audio.createBufferSource();
     src.buffer = buf;
     if (playbackRate !== 1) src.playbackRate.value = playbackRate;
+
     const gain = audio.createGain();
     gain.gain.value = volume;
-    src.connect(gain);
+
+    let head: AudioNode = src;
+    if (distance > 18) {
+      const filter = audio.createBiquadFilter();
+      filter.type = 'lowpass';
+      const distNorm = Math.min(1, (distance - 18) / 110);
+      filter.frequency.value = 16000 - distNorm * 13800;
+      head.connect(filter);
+      head = filter;
+    }
+
+    const clampedPan = clampPan(pan);
+    if (Math.abs(clampedPan) > 0.02 && typeof audio.createStereoPanner === 'function') {
+      const panner = audio.createStereoPanner();
+      panner.pan.value = clampedPan;
+      head.connect(panner);
+      panner.connect(gain);
+    } else {
+      head.connect(gain);
+    }
+
     gain.connect(output);
     src.start(audio.currentTime + delaySec);
   }
 
-  function playVariant(keys: readonly string[], volume: number, delaySec = 0, rateJitter = 0.06) {
+  function playVariant(
+    keys: readonly string[],
+    volume: number,
+    delaySec = 0,
+    rateJitter = 0.06,
+    pan = 0,
+    distance = 0,
+  ) {
     const key = keys[Math.floor(Math.random() * keys.length)];
     const rate = rateJitter > 0 ? 1 + (Math.random() - 0.5) * rateJitter : 1;
-    playOneShot(key, volume, delaySec, rate);
+    playOneShot(key, volume, delaySec, rate, pan, distance);
   }
 
   return {
-    playFire(shooterTankId: SoundTankId = tankId, distance = 0) {
-      const vol = 0.72 * distanceAtten(distance, 175);
+    playFire(shooterTankId: SoundTankId = tankId, distance = 0, pan = 0) {
+      const baseVol = distance <= 0.1 ? 0.52 : 0.56;
+      const vol = baseVol * distanceAtten(distance, 135);
       if (vol <= 0.015) return;
       const key = shooterTankId === 'tiger1' ? 'shotTiger1' : 'shotT34';
-      playOneShot(key, vol, 0, distance > 0 ? 0.96 + Math.random() * 0.08 : 1);
+      playOneShot(key, vol, 0, distance > 0 ? 0.96 + Math.random() * 0.08 : 1, pan, distance);
     },
 
     playReload() {
-      playOneShot('reloadInsert', 0.55, 0);
-      playOneShot('reloadClose', 0.65, 0.18);
+      playOneShot('reloadInsert', 0.48, 0);
+      playOneShot('reloadClose', 0.56, 0.18);
     },
 
     setCoaxFiring(active: boolean) {
@@ -202,31 +250,31 @@ export function createTankSound(tankId: SoundTankId) {
       }
     },
 
-    playHit(volume = 0.52, isTracer = false, distance = 0) {
-      const atten = distanceAtten(distance, isTracer ? 80 : 140);
+    playHit(volume = 0.46, isTracer = false, distance = 0, pan = 0) {
+      const atten = distanceAtten(distance, isTracer ? 75 : 125);
       const finalVol = volume * atten;
       if (finalVol <= 0.015) return;
       if (isTracer) {
         const now = performance.now();
         if (now - lastMgHitTime < 85) return;
         lastMgHitTime = now;
-        playVariant(['hitMg1', 'hitMg2'], finalVol, 0, 0.12);
+        playVariant(['hitMg1', 'hitMg2'], finalVol, 0, 0.12, pan, distance);
       } else {
-        playVariant(['hitAp1', 'hitAp2'], finalVol, 0, 0.08);
+        playVariant(['hitAp1', 'hitAp2'], finalVol, 0, 0.08, pan, distance);
       }
     },
 
-    playExplosion(volume = 0.78, distance = 0) {
-      const finalVol = volume * distanceAtten(distance, 190);
+    playExplosion(volume = 0.68, distance = 0, pan = 0) {
+      const finalVol = volume * distanceAtten(distance, 165);
       if (finalVol <= 0.015) return;
-      playVariant(['destroyed1', 'destroyed2'], finalVol, 0, 0.06);
-      playOneShot('ammoExplode', finalVol * 0.52, 0.05, 0.97 + Math.random() * 0.06);
+      playVariant(['destroyed1', 'destroyed2'], finalVol, 0, 0.06, pan, distance);
+      playOneShot('ammoExplode', finalVol * 0.48, 0.05, 0.97 + Math.random() * 0.06, pan, distance);
     },
 
-    playGroundExplosion(distance = 0) {
-      const finalVol = 0.48 * distanceAtten(distance, 145);
+    playGroundExplosion(distance = 0, pan = 0) {
+      const finalVol = 0.42 * distanceAtten(distance, 125);
       if (finalVol <= 0.015) return;
-      playVariant(['groundExplosion1', 'groundExplosion2'], finalVol, 0, 0.08);
+      playVariant(['groundExplosion1', 'groundExplosion2'], finalVol, 0, 0.08, pan, distance);
     },
 
     playEngineStart() {

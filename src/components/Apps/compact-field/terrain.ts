@@ -374,7 +374,7 @@ function buildRuralBuildings(colliders: ObstacleCollider[]): THREE.Group {
 function isClearZone(x: number, z: number): boolean {
   if (Math.abs(x - getRoadCenterX(z)) < ROAD_HALF_WIDTH + 3.2) return true;
   if (getDirtTrailDistance(x, z) < DIRT_HALF_WIDTH + 2.2) return true;
-  if (isFarmland(x, z)) return true;
+  if (isFarmland(x, z) || isWestStubbleField(x, z)) return true;
   for (const zone of CAPTURE_ZONES) {
     if (Math.hypot(x - zone.x, z - zone.z) < zone.radius + 3.5) return true;
   }
@@ -392,6 +392,70 @@ interface NormalizedMeshPart {
 
 type NormalizedAsset = NormalizedMeshPart[];
 
+function fixGeometryWinding(geo: THREE.BufferGeometry, flipAll: boolean) {
+  const index = geo.getIndex();
+  if (flipAll) {
+    if (index) {
+      const arr = index.array as Uint16Array | Uint32Array;
+      for (let i = 0; i + 2 < arr.length; i += 3) {
+        const tmp = arr[i + 1];
+        arr[i + 1] = arr[i + 2];
+        arr[i + 2] = tmp;
+      }
+      index.needsUpdate = true;
+    } else {
+      for (const attr of Object.values(geo.attributes)) {
+        const itemSize = attr.itemSize;
+        const arr = attr.array as Float32Array;
+        const count = attr.count;
+        for (let i = 0; i + 2 < count; i += 3) {
+          for (let k = 0; k < itemSize; k++) {
+            const idx1 = (i + 1) * itemSize + k;
+            const idx2 = (i + 2) * itemSize + k;
+            const tmp = arr[idx1];
+            arr[idx1] = arr[idx2];
+            arr[idx2] = tmp;
+          }
+        }
+        attr.needsUpdate = true;
+      }
+    }
+    geo.computeVertexNormals();
+    return;
+  }
+
+  // Fix per-triangle inverted winding (e.g. Tree3.glb) by comparing face winding to vertex normal
+  const posAttr = geo.getAttribute('position');
+  const normAttr = geo.getAttribute('normal');
+  if (!index || !posAttr || !normAttr) return;
+
+  const arr = index.array as Uint16Array | Uint32Array;
+  let fixed = false;
+  for (let i = 0; i + 2 < arr.length; i += 3) {
+    const i0 = arr[i];
+    const i1 = arr[i + 1];
+    const i2 = arr[i + 2];
+    const ax = posAttr.getX(i1) - posAttr.getX(i0);
+    const ay = posAttr.getY(i1) - posAttr.getY(i0);
+    const az = posAttr.getZ(i1) - posAttr.getZ(i0);
+    const bx = posAttr.getX(i2) - posAttr.getX(i0);
+    const by = posAttr.getY(i2) - posAttr.getY(i0);
+    const bz = posAttr.getZ(i2) - posAttr.getZ(i0);
+    const cx = ay * bz - az * by;
+    const cy = az * bx - ax * bz;
+    const cz = ax * by - ay * bx;
+    const dot = cx * normAttr.getX(i0) + cy * normAttr.getY(i0) + cz * normAttr.getZ(i0);
+    if (dot < 0) {
+      arr[i + 1] = i2;
+      arr[i + 2] = i1;
+      fixed = true;
+    }
+  }
+  if (fixed) {
+    index.needsUpdate = true;
+  }
+}
+
 async function loadNormalizedAsset(loader: GLTFLoader, url: string): Promise<NormalizedAsset | null> {
   try {
     const gltf = await loader.loadAsync(url);
@@ -407,8 +471,15 @@ async function loadNormalizedAsset(loader: GLTFLoader, url: string): Promise<Nor
     for (const mesh of meshes) {
       const geo = mesh.geometry.clone();
       geo.applyMatrix4(mesh.matrixWorld);
+      fixGeometryWinding(geo, mesh.matrixWorld.determinant() < 0);
       geo.computeBoundingBox();
       if (geo.boundingBox) totalBox.union(geo.boundingBox);
+
+      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      for (const m of mats) {
+        m.side = THREE.DoubleSide;
+      }
+
       parts.push({ geometry: geo, material: mesh.material });
     }
     const minY = Number.isFinite(totalBox.min.y) ? totalBox.min.y : 0;
@@ -446,6 +517,9 @@ export interface BattlefieldTerrain {
     camPos?: THREE.Vector3,
     zoomed?: boolean,
   ) => void;
+  knockPlantByKey: (key: number, dirX: number, dirZ: number) => void;
+  getKnockedPlantKeys: () => number[];
+  applyKnockedPlantKeys: (keys: ReadonlyArray<number>) => void;
   resetTrees: () => void;
   dispose: () => void;
 }
@@ -578,9 +652,13 @@ function buildWheatGeometry(): THREE.BufferGeometry {
 }
 
 // Per-species scale factor calibrated against GLB world heights (target 3.2-5.8u = 4-6x tank height)
-const TREE_SPECIES_SCALE = [0.95, 0.85, 0.95, 0.72, 1.0, 0.95] as const;
+const TREE_SPECIES_SCALE = [0.95, 0.85, 0.85, 0.72, 1.0, 0.95] as const;
 
-export function buildBattlefield(scene: THREE.Scene, signal: AbortSignal): BattlefieldTerrain {
+export function buildBattlefield(
+  scene: THREE.Scene,
+  signal: AbortSignal,
+  onPlantKnocked?: (key: number, dirX: number, dirZ: number) => void,
+): BattlefieldTerrain {
   const colliders: ObstacleCollider[] = [];
   const root = new THREE.Group();
   const terrainMesh = buildTerrainMesh();
@@ -599,6 +677,7 @@ export function buildBattlefield(scene: THREE.Scene, signal: AbortSignal): Battl
 
   const rand = seededRandom(481516);
   interface KnockablePlant {
+    key: number;
     x: number;
     z: number;
     y: number;
@@ -617,26 +696,35 @@ export function buildBattlefield(scene: THREE.Scene, signal: AbortSignal): Battl
     instIdx: number;
   }
 
+  let nextPlantKey = 0;
+  const allPlants: KnockablePlant[] = [];
+  const pendingKnockedKeys = new Set<number>();
+
   const treePlacements: KnockablePlant[] = [];
   const bushPlacements: KnockablePlant[] = [];
-  const polePlacements: KnockablePlant[] = utilityPoles.poles.map((p, idx) => ({
-    x: p.x,
-    z: p.z,
-    y: getTerrainHeight(p.x, p.z) - 0.05,
-    scale: 1,
-    rotY: p.yaw,
-    kind: 0,
-    kindTag: 'pole',
-    hitRadius: 0.28,
-    height: 3.2,
-    state: 'standing',
-    fallProgress: 0,
-    elapsedSinceHit: 0,
-    fallAxisX: 1,
-    fallAxisZ: 0,
-    meshes: [utilityPoles.poleInst, utilityPoles.armInst],
-    instIdx: idx,
-  }));
+  const polePlacements: KnockablePlant[] = utilityPoles.poles.map((p, idx) => {
+    const item: KnockablePlant = {
+      key: nextPlantKey++,
+      x: p.x,
+      z: p.z,
+      y: getTerrainHeight(p.x, p.z) - 0.05,
+      scale: 1,
+      rotY: p.yaw,
+      kind: 0,
+      kindTag: 'pole',
+      hitRadius: 0.28,
+      height: 3.2,
+      state: 'standing',
+      fallProgress: 0,
+      elapsedSinceHit: 0,
+      fallAxisX: 1,
+      fallAxisZ: 0,
+      meshes: [utilityPoles.poleInst, utilityPoles.armInst],
+      instIdx: idx,
+    };
+    allPlants.push(item);
+    return item;
+  });
   const rockPlacements: Array<{ x: number; z: number; scale: number; rotY: number; kind: number }> = [];
 
   const createPlant = (
@@ -648,24 +736,29 @@ export function buildBattlefield(scene: THREE.Scene, signal: AbortSignal): Battl
     hitRadius: number,
     kindTag: 'tree' | 'bush',
     height: number,
-  ): KnockablePlant => ({
-    x,
-    z,
-    y: getTerrainHeight(x, z) - 0.04,
-    scale,
-    rotY,
-    kind,
-    kindTag,
-    hitRadius,
-    height,
-    state: 'standing',
-    fallProgress: 0,
-    elapsedSinceHit: 0,
-    fallAxisX: 1,
-    fallAxisZ: 0,
-    meshes: [],
-    instIdx: -1,
-  });
+  ): KnockablePlant => {
+    const item: KnockablePlant = {
+      key: nextPlantKey++,
+      x,
+      z,
+      y: getTerrainHeight(x, z) - 0.04,
+      scale,
+      rotY,
+      kind,
+      kindTag,
+      hitRadius,
+      height,
+      state: 'standing',
+      fallProgress: 0,
+      elapsedSinceHit: 0,
+      fallAxisX: 1,
+      fallAxisZ: 0,
+      meshes: [],
+      instIdx: -1,
+    };
+    allPlants.push(item);
+    return item;
+  };
 
   const addTree = (x: number, z: number, scale: number, rotY: number, kind: number) => {
     treePlacements.push(createPlant(x, z, scale, rotY, kind, 0.34 * scale, 'tree', 4.6 * scale));
@@ -912,13 +1005,13 @@ export function buildBattlefield(scene: THREE.Scene, signal: AbortSignal): Battl
 
   const base = `${import.meta.env.BASE_URL}assets/compact-field/nature`;
   const loader = new GLTFLoader();
-  const treeUrls = ['Tree1.glb', 'Tree2.glb', 'Tree3.glb', 'Tree4.glb', 'BirchTree_1.glb', 'BirchTree_2.glb'];
+  const treeUrls = ['Tree1.glb', 'Tree2.glb', 'Tree2.glb', 'Tree4.glb', 'BirchTree_1.glb', 'BirchTree_2.glb'];
   const bushUrls = ['Bush1.glb', 'Bush2.glb', 'Bush3.glb'];
   const rockUrls = ['Rock1.glb', 'Rock2.glb', 'Rock3.glb'];
 
   const activePlants = new Set<KnockablePlant>();
 
-  const knockPlant = (plant: KnockablePlant, dirX: number, dirZ: number) => {
+  const knockPlant = (plant: KnockablePlant, dirX: number, dirZ: number, emit = true) => {
     if (plant.state !== 'standing' || plant.instIdx < 0) return;
     const d = Math.max(0.01, Math.hypot(dirX, dirZ));
     plant.fallAxisX = dirZ / d;
@@ -927,6 +1020,21 @@ export function buildBattlefield(scene: THREE.Scene, signal: AbortSignal): Battl
     plant.fallProgress = 0;
     plant.elapsedSinceHit = 0;
     activePlants.add(plant);
+    if (emit) {
+      onPlantKnocked?.(plant.key, dirX, dirZ);
+    }
+  };
+  const hidePlantImmediate = (plant: KnockablePlant) => {
+    if (plant.instIdx < 0) return;
+    plant.state = 'gone';
+    activePlants.delete(plant);
+    fallDummy.position.set(plant.x, plant.y, plant.z);
+    fallDummy.scale.setScalar(0);
+    fallDummy.updateMatrix();
+    for (const mesh of plant.meshes) {
+      mesh.setMatrixAt(plant.instIdx, fallDummy.matrix);
+      mesh.instanceMatrix.needsUpdate = true;
+    }
   };
   const fallDummy = new THREE.Object3D();
   const fallAxis = new THREE.Vector3();
@@ -989,6 +1097,15 @@ export function buildBattlefield(scene: THREE.Scene, signal: AbortSignal): Battl
 
     spawnChunkedKnockables(trees, treePlacements, true);
     spawnChunkedKnockables(bushes, bushPlacements, false);
+
+    if (pendingKnockedKeys.size > 0) {
+      for (const key of pendingKnockedKeys) {
+        const plant = allPlants[key];
+        if (plant && plant.instIdx >= 0) {
+          hidePlantImmediate(plant);
+        }
+      }
+    }
 
     for (let k = 0; k < rocks.length; k++) {
       const asset = rocks[k];
@@ -1147,7 +1264,36 @@ export function buildBattlefield(scene: THREE.Scene, signal: AbortSignal): Battl
         }
       }
     },
+    knockPlantByKey(key, dirX, dirZ) {
+      const plant = allPlants[key];
+      if (!plant) return;
+      if (plant.instIdx < 0) {
+        pendingKnockedKeys.add(key);
+        return;
+      }
+      knockPlant(plant, dirX, dirZ, false);
+    },
+    getKnockedPlantKeys() {
+      const keys: number[] = [];
+      for (const plant of allPlants) {
+        if (plant.state !== 'standing') keys.push(plant.key);
+      }
+      return keys;
+    },
+    applyKnockedPlantKeys(keys) {
+      pendingKnockedKeys.clear();
+      for (const key of keys) {
+        const plant = allPlants[key];
+        if (!plant) continue;
+        if (plant.instIdx < 0) {
+          pendingKnockedKeys.add(key);
+        } else {
+          hidePlantImmediate(plant);
+        }
+      }
+    },
     resetTrees() {
+      pendingKnockedKeys.clear();
       activePlants.clear();
       const dirtyMeshes = new Set<THREE.InstancedMesh>();
       const resetList = (items: KnockablePlant[]) => {

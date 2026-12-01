@@ -197,6 +197,24 @@ export function createDominationSystem(scene: THREE.Scene) {
       };
     },
 
+    applySnapshot(snap: DominationSnapshot) {
+      sovietTickets = snap.sovietTickets;
+      germanyTickets = snap.germanyTickets;
+      winner = snap.winner;
+      for (let i = 0; i < zones.length; i++) {
+        const incoming = snap.zones.find((z) => z.id === zones[i].id);
+        if (!incoming) continue;
+        zones[i].owner = incoming.owner;
+        zones[i].progress = incoming.progress;
+        zones[i].contested = incoming.contested;
+        const col = ownerColor(zones[i].owner);
+        visuals[i].ringMat.color.copy(col);
+        visuals[i].flagMat.color.copy(col);
+        const flagHeightRatio = Math.abs(zones[i].progress) / 100;
+        visuals[i].flag.position.y = visuals[i].y + 1.8 + flagHeightRatio * 2.0;
+      }
+    },
+
     reset() {
       sovietTickets = 1000;
       germanyTickets = 1000;

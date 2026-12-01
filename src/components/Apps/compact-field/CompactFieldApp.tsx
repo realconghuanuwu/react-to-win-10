@@ -3,14 +3,19 @@ import { useAuthStore } from '../../../store/useAuthStore';
 import { useDesktopStore } from '../../../store/useDesktopStore';
 import {
   createCompactField,
+  type BattleSlot,
   type DebugEnemyMode,
   type Faction,
+  type FullSyncPacket,
   type MapMode,
   type MatchHudSnapshot,
+  type NetworkRole,
   type ViewMode,
 } from './compactFieldEngine';
 import { DeltaForceReticle } from './DeltaForceReticle';
+import { MultiplayerPanel } from './MultiplayerPanel';
 import { TacticalMinimap } from './TacticalMinimap';
+import { useCompactFieldWebRtc } from './useCompactFieldWebRtc';
 import './compactField.css';
 
 const DRIVE_KEYS = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD']);
@@ -32,13 +37,13 @@ const FACTION_CARDS: ReadonlyArray<{
     id: 'soviet',
     title: 'SOVIET',
     tank: 'T-34 (57mm ZiS-4)',
-    specs: '56 km/h · Nạp đạn 2.21s · HP 550 · Căn cứ Tây',
+    specs: '56 km/h · Nạp đạn 2.21s · HP 820 · DMG 155 · Căn cứ Tây',
   },
   {
     id: 'germany',
     title: 'GERMANY',
     tank: 'Tiger I (8,8cm Kw.K. 43)',
-    specs: '40 km/h · Nạp đạn 7.48s · HP 1150 · Căn cứ Đông',
+    specs: '40 km/h · Nạp đạn 7.48s · HP 1150 · DMG 240 · Căn cứ Đông',
   },
 ];
 
@@ -71,6 +76,7 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
 
   const [menuScreen, setMenuScreen] = useState<MenuScreen>('main');
   const [mapMode, setMapMode] = useState<MapMode>('domination');
+  const [isMultiplayer, setIsMultiplayer] = useState(false);
   const [debugConsoleOpen, setDebugConsoleOpen] = useState(false);
   const [debugEnemyMode, setDebugEnemyMode] = useState<DebugEnemyMode>('idle');
   const [mouseSensitivity, setMouseSensitivity] = useState<number>(loadMouseSensitivity);
@@ -78,12 +84,110 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
   const [started, setStarted] = useState(false);
   const [paused, setPaused] = useState(false);
   const [showScoreboard, setShowScoreboard] = useState(false);
+  const [showLargeMap, setShowLargeMap] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [viewMode, setViewMode] = useState<ViewMode>('3p');
   const [zoomed, setZoomed] = useState(false);
   const [status, setStatus] = useState<keyof typeof STATUS>('loading');
   const [hud, setHud] = useState<MatchHudSnapshot | null>(null);
   const [attempt, setAttempt] = useState(0);
+
+  const mpSessionRef = useRef<{
+    networkRole: NetworkRole;
+    peerId: string | null;
+    slots: BattleSlot[];
+    fullSync: FullSyncPacket | null;
+  }>({
+    networkRole: 'offline',
+    peerId: null,
+    slots: [],
+    fullSync: null,
+  });
+
+  const rtc = useCompactFieldWebRtc({
+    onMatchStarted: ({ slots, myFaction, isHost, myPeerId }) => {
+      mpSessionRef.current = {
+        networkRole: isHost ? 'host' : 'client',
+        peerId: myPeerId,
+        slots,
+        fullSync: null,
+      };
+      setFaction(myFaction);
+      setMapMode('domination');
+      setDebugEnemyMode('ai');
+      setDebugConsoleOpen(false);
+      debugConsoleOpenRef.current = false;
+      setIsMultiplayer(true);
+      setPaused(false);
+      setStatus('loading');
+      setHud(null);
+      setStarted(true);
+      lockPointer(viewport.current);
+    },
+    onPeerJoinedInMatch: (peer) => {
+      const engine = game.current;
+      if (!engine) return null;
+      const alreadyIn = engine.exportFullSync().slots.some((s) => s.peerId === peer.peerId);
+      const res = engine.replaceAiSlotWithPlayer(peer.peerId, peer.username, peer.team);
+      if (!res) return null;
+      return { slot: res.slot, fullSync: res.fullSync, replaced: !alreadyIn };
+    },
+    onPeerLeftInMatch: (peerId) => {
+      const engine = game.current;
+      if (!engine) return null;
+      const reverted = engine.revertHumanSlotToAi(peerId);
+      if (!reverted) return null;
+      return engine.exportFullSync().slots;
+    },
+    onFullSync: (packet) => {
+      if (game.current) {
+        game.current.applyFullSync(packet);
+      } else {
+        mpSessionRef.current.fullSync = packet;
+      }
+    },
+    onSlotReplaced: (packet) => {
+      game.current?.updateSlots(packet.slots, packet.notice);
+    },
+    onWorldState: (packet) => {
+      game.current?.applyWorldState(packet);
+    },
+    onShotFired: (packet) => {
+      game.current?.applyRemoteShot(packet);
+    },
+    onHitEvent: (packet) => {
+      game.current?.applyRemoteHit(packet);
+    },
+    onTreeKnock: (packet) => {
+      game.current?.applyRemoteTreeKnock(packet);
+    },
+    onClientInput: (peerId, input) => {
+      game.current?.applyClientInput(peerId, input);
+    },
+    onMatchReset: (packet) => {
+      game.current?.applyFullSync(packet.fullSync);
+    },
+    onPingsUpdated: (pings) => {
+      game.current?.updatePings(pings);
+    },
+    onPromotedToHost: (newHostPeerId, activePeerIds) => {
+      game.current?.promoteToHost(newHostPeerId, activePeerIds);
+    },
+    onRoomExited: () => {
+      if (document.pointerLockElement === viewport.current) {
+        document.exitPointerLock?.();
+      }
+      mpSessionRef.current = { networkRole: 'offline', peerId: null, slots: [], fullSync: null };
+      setStarted(false);
+      setIsMultiplayer(false);
+      setPaused(false);
+      setHud(null);
+      setMenuScreen('multiplayer');
+    },
+  });
+
+  const rtcRef = useRef(rtc);
+  rtcRef.current = rtc;
 
   const isSadmin = useAuthStore((state) => state.user?.userType === 'sadmin');
   const canUseDebugMap = import.meta.env.DEV || isSadmin;
@@ -153,10 +257,15 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
     const options = { signal: listeners.signal };
     let loaded = false;
 
+    const mp = mpSessionRef.current;
     game.current = createCompactField({
       viewport: viewport.current,
       faction,
       mapMode,
+      networkRole: mp.networkRole,
+      myPeerId: mp.peerId,
+      initialSlots: mp.slots.length > 0 ? mp.slots : undefined,
+      initialFullSync: mp.fullSync,
       isActive,
       isPressed: (key) => keyboard.current.has(key),
       clearInput: clearInputState,
@@ -165,9 +274,18 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
         setZoomed(nextZoomed);
       },
       onMatchUpdate: setHud,
+      onHostWorldState: (packet) => rtcRef.current.sendWorldState(packet),
+      onHostShotFired: (packet) => rtcRef.current.sendShotFired(packet),
+      onHostHitEvent: (packet) => rtcRef.current.sendHitEvent(packet),
+      onHostTreeKnock: (packet) => rtcRef.current.sendTreeKnock(packet),
+      onClientInput: (input) => rtcRef.current.sendClientInput(input),
       onStatus: (nextStatus) => {
         loaded = nextStatus === 'ready';
         setStatus(nextStatus);
+        if (nextStatus === 'ready' && mpSessionRef.current.fullSync) {
+          game.current?.applyFullSync(mpSessionRef.current.fullSync);
+          mpSessionRef.current.fullSync = null;
+        }
       },
     });
 
@@ -201,8 +319,15 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
         setShowScoreboard(true);
         return;
       }
+      if (event.code === 'KeyM' && !event.repeat) {
+        event.preventDefault();
+        setShowLargeMap((prev) => !prev);
+        return;
+      }
       if (event.code === 'KeyR' && !event.repeat) {
-        game.current?.reset();
+        if (!isMultiplayer) {
+          game.current?.reset();
+        }
         return;
       }
       if (event.code === 'KeyF' && !event.repeat) {
@@ -261,9 +386,6 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
     };
   }, [attempt, faction, mapMode, started, windowId]);
 
-  const reloadPct = hud
-    ? Math.max(0, Math.min(100, (1 - hud.player.reloadLeft / Math.max(0.01, hud.player.reloadSeconds)) * 100))
-    : 100;
   const hpPct = hud ? Math.max(0, Math.min(100, (hud.player.hp / hud.player.maxHp) * 100)) : 100;
   const winner = hud?.domination.winner ?? null;
 
@@ -370,6 +492,14 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
           </ul>
         )}
 
+        {started && isMultiplayer && rtc.roomCode && (
+          <div className="mp-hud-pill" aria-label="Thông tin phòng trực tuyến">
+            <span>PHÒNG {rtc.roomCode}</span>
+            <b>{rtc.isHost ? 'HOST' : `${rtc.myPing}ms`}</b>
+            <span>{rtc.peers.length}/12 NGƯỜI</span>
+          </div>
+        )}
+
         {started && !ready && (
           <div className="range-label">
             <p className="status" role="status" data-state={error ? 'error' : status}>{STATUS[status]}</p>
@@ -405,7 +535,7 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
                     onClick={() => setMenuScreen('multiplayer')}
                   >
                     <strong>MULTIPLAYER</strong>
-                    <span>Đấu trực tuyến nhiều người chơi</span>
+                    <span>Đấu 6v6 WebRTC · Chọn Team · Bù AI &amp; vào giữa trận</span>
                   </button>
                   <button
                     type="button"
@@ -459,6 +589,8 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
                     type="button"
                     className="start-battle-btn"
                     onClick={() => {
+                      mpSessionRef.current = { networkRole: 'offline', peerId: null, slots: [], fullSync: null };
+                      setIsMultiplayer(false);
                       setMapMode('domination');
                       setDebugEnemyMode('ai');
                       setDebugConsole(false);
@@ -505,6 +637,8 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
                     type="button"
                     className="start-battle-btn"
                     onClick={() => {
+                      mpSessionRef.current = { networkRole: 'offline', peerId: null, slots: [], fullSync: null };
+                      setIsMultiplayer(false);
                       setMapMode('debug');
                       setDebugEnemyMode('idle');
                       setDebugConsole(false);
@@ -520,32 +654,27 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
             )}
 
             {menuScreen === 'multiplayer' && (
-              <div className="briefing-card menu-subcard">
-                <h2>MULTIPLAYER</h2>
-                <p className="briefing-sub">Chế độ nhiều người chơi trực tuyến</p>
-                <div className="menu-info-box">
-                  <span className="menu-badge">COMING SOON</span>
-                  <p>
-                    Tính năng phòng đấu trực tuyến (Multiplayer) đang được phát triển. Hiện tại bạn có thể trải nghiệm chế độ <b>Single Player</b> 4v4 với AI.
-                  </p>
-                </div>
-                <div className="briefing-actions">
-                  <button
-                    type="button"
-                    className="menu-back-btn"
-                    onClick={() => setMenuScreen('main')}
-                  >
-                    Quay lại
-                  </button>
-                  <button
-                    type="button"
-                    className="start-battle-btn"
-                    onClick={() => setMenuScreen('single')}
-                  >
-                    Chơi Single Player
-                  </button>
-                </div>
-              </div>
+              <MultiplayerPanel
+                roomCode={rtc.roomCode}
+                roomName={rtc.roomName}
+                visibility={rtc.visibility}
+                roomStatus={rtc.roomStatus}
+                myPeerId={rtc.myPeerId}
+                isHost={rtc.isHost}
+                myTeam={rtc.myTeam}
+                peers={rtc.peers}
+                connectedMap={rtc.connectedMap}
+                isConnecting={rtc.isConnecting}
+                error={rtc.error}
+                onBack={() => setMenuScreen('main')}
+                onListRooms={rtc.listRooms}
+                onCreateRoom={rtc.createRoom}
+                onJoinRoom={rtc.joinRoom}
+                onSwitchTeam={rtc.switchTeam}
+                onKickPlayer={rtc.kickPlayer}
+                onLeaveRoom={rtc.leaveRoom}
+                onStartMatch={rtc.startMatch}
+              />
             )}
 
             {menuScreen === 'settings' && (
@@ -608,6 +737,7 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
                   <div><span>1 / 2</span> Pháo / Súng máy</div>
                   <div><span>C</span> Đổi góc nhìn</div>
                   <div><span>F</span> Sửa xe</div>
+                  <div><span>M</span> Phóng to bản đồ</div>
                   <div><span>Tab / R / ESC</span> Điểm / Đặt lại / Tạm dừng</div>
                 </div>
                 <div className="briefing-actions">
@@ -635,50 +765,74 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
             }}
           >
             <div className="respawn-card pause-card">
-              <h3>TẠM DỪNG</h3>
+              <h3>{isMultiplayer ? `TRẬN ĐẤU · PHÒNG ${rtc.roomCode ?? ''}` : 'TẠM DỪNG'}</h3>
               <p>Nhấn <b>ESC</b> hoặc click ra ngoài để tiếp tục</p>
-              <div className="tank-switcher" role="group" aria-label="Chọn phe">
-                <button
-                  type="button"
-                  className={`tank-option${faction === 'soviet' ? ' active' : ''}`}
-                  onClick={() => {
-                    if (faction === 'soviet') return;
-                    setPaused(false);
-                    setStatus('loading');
-                    setHud(null);
-                    setFaction('soviet');
-                  }}
-                >
-                  Soviet · T-34
-                </button>
-                <button
-                  type="button"
-                  className={`tank-option${faction === 'germany' ? ' active' : ''}`}
-                  onClick={() => {
-                    if (faction === 'germany') return;
-                    setPaused(false);
-                    setStatus('loading');
-                    setHud(null);
-                    setFaction('germany');
-                  }}
-                >
-                  Germany · Tiger I
-                </button>
-              </div>
+              {!isMultiplayer && (
+                <div className="tank-switcher" role="group" aria-label="Chọn phe">
+                  <button
+                    type="button"
+                    className={`tank-option${faction === 'soviet' ? ' active' : ''}`}
+                    onClick={() => {
+                      if (faction === 'soviet') return;
+                      setPaused(false);
+                      setStatus('loading');
+                      setHud(null);
+                      setFaction('soviet');
+                    }}
+                  >
+                    Soviet · T-34
+                  </button>
+                  <button
+                    type="button"
+                    className={`tank-option${faction === 'germany' ? ' active' : ''}`}
+                    onClick={() => {
+                      if (faction === 'germany') return;
+                      setPaused(false);
+                      setStatus('loading');
+                      setHud(null);
+                      setFaction('germany');
+                    }}
+                  >
+                    Germany · Tiger I
+                  </button>
+                </div>
+              )}
               <div className="pause-actions">
-                <button
-                  className="reset"
-                  type="button"
-                  disabled={!ready}
-                  onClick={() => {
-                    game.current?.reset();
-                    setPaused(false);
-                    lockPointer(viewport.current);
-                  }}
-                >
-                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M4 11a8 8 0 1 1 2.3 6.7M4 5v6h6" /></svg>
-                  Đặt lại<span>R</span>
-                </button>
+                {!isMultiplayer && (
+                  <button
+                    className="reset"
+                    type="button"
+                    disabled={!ready}
+                    onClick={() => {
+                      game.current?.reset();
+                      setPaused(false);
+                      lockPointer(viewport.current);
+                    }}
+                  >
+                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M4 11a8 8 0 1 1 2.3 6.7M4 5v6h6" /></svg>
+                    Đặt lại<span>R</span>
+                  </button>
+                )}
+                {isMultiplayer && (
+                  <button
+                    type="button"
+                    className="menu-back-btn"
+                    onClick={() => {
+                      if (document.fullscreenElement) {
+                        void document.exitFullscreen?.();
+                      }
+                      void rtc.leaveRoom();
+                      mpSessionRef.current = { networkRole: 'offline', peerId: null, slots: [], fullSync: null };
+                      setStarted(false);
+                      setIsMultiplayer(false);
+                      setPaused(false);
+                      setHud(null);
+                      setMenuScreen('multiplayer');
+                    }}
+                  >
+                    Rời phòng (AI sẽ thế chỗ)
+                  </button>
+                )}
                 <button
                   type="button"
                   className="start-battle-btn"
@@ -699,12 +853,25 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
                     if (document.fullscreenElement) {
                       void document.exitFullscreen?.();
                     }
+                    void rtc.leaveRoom();
                     useDesktopStore.getState().closeWindow(windowId);
                   }}
                 >
                   Thoát
                 </button>
               </div>
+            </div>
+          </div>
+        )}
+
+        {started && showLargeMap && !paused && hud && (
+          <div className="large-map-overlay" aria-label="Bản đồ chiến thuật phóng to">
+            <div className="large-map-card">
+              <div className="large-map-header">
+                <span>BẢN ĐỒ CHIẾN THUẬT</span>
+                <small>Nhấn M để đóng</small>
+              </div>
+              <TacticalMinimap hud={hud} playerFaction={faction} size={460} expanded />
             </div>
           </div>
         )}
@@ -750,7 +917,7 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
                               <td>{entry.kills}</td>
                               <td>{entry.deaths}</td>
                               <td>{entry.assists}</td>
-                              <td>{entry.ping}ms</td>
+                              <td>{entry.isHuman ? `${entry.ping}ms` : 'AI'}</td>
                             </tr>
                           ))}
                         </tbody>
@@ -780,9 +947,43 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
                 Phe <b>{winner === 'soviet' ? 'Soviet' : 'Germany'}</b> đã giành quyền kiểm soát chiến trường · Hạ gục: <b>{hud?.player.kills ?? 0}</b>
               </p>
               <div className="victory-actions">
-                <button type="button" className="start-battle-btn" onClick={() => game.current?.reset()}>
-                  Chơi lại
-                </button>
+                {!isMultiplayer ? (
+                  <button type="button" className="start-battle-btn" onClick={() => game.current?.reset()}>
+                    Chơi lại
+                  </button>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      className="menu-back-btn"
+                      onClick={() => {
+                        void rtc.leaveRoom();
+                        mpSessionRef.current = { networkRole: 'offline', peerId: null, slots: [], fullSync: null };
+                        setStarted(false);
+                        setIsMultiplayer(false);
+                        setPaused(false);
+                        setHud(null);
+                        setMenuScreen('multiplayer');
+                      }}
+                    >
+                      Rời phòng
+                    </button>
+                    {rtc.isHost ? (
+                      <button
+                        type="button"
+                        className="start-battle-btn"
+                        onClick={() => {
+                          const fullSync = game.current?.resetMatchNetwork();
+                          if (fullSync) rtc.sendMatchReset(fullSync.round, fullSync);
+                        }}
+                      >
+                        Chơi lại (Toàn phòng)
+                      </button>
+                    ) : (
+                      <span className="mp-wait-host">Đang chờ chủ phòng bắt đầu ván mới...</span>
+                    )}
+                  </>
+                )}
               </div>
             </div>
           </div>

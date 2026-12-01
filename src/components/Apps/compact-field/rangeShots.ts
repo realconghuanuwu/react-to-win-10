@@ -37,6 +37,7 @@ export function createRangeShots(scene: THREE.Scene) {
     ownerFaction: Faction;
     damage: number;
     isTracer: boolean;
+    visualOnly: boolean;
     trail: THREE.Mesh;
     flash: THREE.Mesh;
     impact: THREE.Mesh<THREE.RingGeometry, THREE.MeshBasicMaterial>;
@@ -88,6 +89,7 @@ export function createRangeShots(scene: THREE.Scene) {
       ownerFaction: Faction = 'soviet',
       damage = 110,
       isTracer = false,
+      visualOnly = false,
     ) {
       const velocity = direction.clone().normalize().multiplyScalar(muzzleSpeed);
       const trail = new THREE.Mesh(sphere, tracer);
@@ -116,6 +118,7 @@ export function createRangeShots(scene: THREE.Scene) {
         ownerFaction,
         damage,
         isTracer,
+        visualOnly,
         trail,
         flash,
         impact,
@@ -239,22 +242,26 @@ export function createRangeShots(scene: THREE.Scene) {
           if (hitTank && tankT <= obsT && tankT <= softT) {
             const impactPoint = hitWorldPt ?? shot.trail.position.clone();
             const dealtDamage = shot.isTracer ? 0 : Math.max(1, Math.round(shot.damage * hitMult));
-            const killed = dealtDamage > 0 ? hitTank.applyDamage(dealtDamage, hitZone, hitTrackSide) : false;
+            const killed = !shot.visualOnly && dealtDamage > 0
+              ? hitTank.applyDamage(dealtDamage, hitZone, hitTrackSide)
+              : false;
             spawnBlast(
               impactPoint,
               killed ? 1.95 : shot.isTracer ? 0.28 : 0.85,
               killed ? 0.75 : shot.isTracer ? 0.18 : 0.36,
             );
-            onHit?.({
-              attackerId: shot.ownerId,
-              attackerFaction: shot.ownerFaction,
-              victim: hitTank,
-              killed,
-              damage: dealtDamage,
-              zone: hitZone,
-              impactPoint,
-              isTracer: shot.isTracer,
-            });
+            if (!shot.visualOnly) {
+              onHit?.({
+                attackerId: shot.ownerId,
+                attackerFaction: shot.ownerFaction,
+                victim: hitTank,
+                killed,
+                damage: dealtDamage,
+                zone: hitZone,
+                impactPoint,
+                isTracer: shot.isTracer,
+              });
+            }
             shot.impacted = true;
             shot.trail.visible = false;
             shot.impact.visible = false;
@@ -263,7 +270,9 @@ export function createRangeShots(scene: THREE.Scene) {
           }
 
           if (softHit && softT <= obsT) {
-            softHit.onHit();
+            if (!shot.visualOnly) {
+              softHit.onHit();
+            }
             spawnBlast(
               softHit.point,
               shot.isTracer ? 0.24 : 0.68,

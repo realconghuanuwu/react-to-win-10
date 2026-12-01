@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { GLTF } from 'three/addons/loaders/GLTFLoader.js';
-import type { TankActor, TankId } from './tankActor';
+import { TANK_SPECS, type TankActor, type TankId } from './tankActor';
 import { getTerrainHeight, getTerrainNormal, MAP_HALF, type ObstacleCollider } from './worldMap';
 
 const WRECK_LIFETIME = 60.0;
@@ -18,9 +18,12 @@ interface FireParticle {
 
 interface TankWreck {
   root: THREE.Group;
+  tankId: TankId;
   x: number;
   z: number;
   yaw: number;
+  turretYaw: number;
+  barrelPitch: number;
   radius: number;
   vx: number;
   vz: number;
@@ -28,6 +31,16 @@ interface TankWreck {
   fireSpawnTimer: number;
   smokeSpawnTimer: number;
   fireOrigin: THREE.Vector3;
+}
+
+export interface WreckSnapshot {
+  tankId: TankId;
+  x: number;
+  z: number;
+  yaw: number;
+  turretYaw: number;
+  barrelPitch: number;
+  age: number;
 }
 
 export function createTankWrecks(scene: THREE.Scene) {
@@ -162,16 +175,23 @@ export function createTankWrecks(scene: THREE.Scene) {
       templates.tiger1 = tiger1;
     },
 
-    spawn(tank: TankActor) {
-      const template = templates[tank.spec.id];
-      if (!template) return;
+    spawnAt(
+      tankId: TankId,
+      x: number,
+      z: number,
+      yaw: number,
+      turretYaw: number,
+      barrelPitch: number,
+      age = 0,
+      withBurst = true,
+    ) {
+      const template = templates[tankId];
+      const spec = TANK_SPECS[tankId];
+      if (!template || !spec || age >= WRECK_LIFETIME) return;
 
       const root = new THREE.Group();
-      root.position.copy(tank.root.position);
-      root.quaternion.copy(tank.root.quaternion);
-
       const model = template.scene.clone(true);
-      model.scale.setScalar(tank.spec.scale);
+      model.scale.setScalar(spec.scale);
       model.traverse((obj) => {
         if (obj instanceof THREE.Mesh) {
           obj.material = charredMat;
@@ -182,31 +202,69 @@ export function createTankWrecks(scene: THREE.Scene) {
 
       const turret = model.getObjectByName('Turret_Yaw');
       if (turret) {
-        turret.rotation.y = tank.turret.rotation.y;
+        turret.rotation.y = turretYaw;
         const barrel = turret.getObjectByName('Barrel_Pitch');
         if (barrel) {
-          barrel.rotation.z = tank.barrel.rotation.z;
+          barrel.rotation.z = barrelPitch;
         }
       }
 
       root.add(model);
       scene.add(root);
 
-      const fireOrigin = tank.root.position.clone().add(new THREE.Vector3(0, 0.55, 0));
-      spawnExplosionBurst(tank.root.position);
-      wrecks.push({
+      const wreck: TankWreck = {
         root,
-        x: tank.pose.x,
-        z: tank.pose.z,
-        yaw: tank.pose.yaw,
-        radius: tank.spec.hitRadius,
+        tankId,
+        x,
+        z,
+        yaw,
+        turretYaw,
+        barrelPitch,
+        radius: spec.hitRadius,
         vx: 0,
         vz: 0,
-        age: 0,
+        age,
         fireSpawnTimer: 0,
         smokeSpawnTimer: 0,
-        fireOrigin,
-      });
+        fireOrigin: new THREE.Vector3(),
+      };
+      syncWreckTransform(wreck);
+      if (withBurst) {
+        spawnExplosionBurst(wreck.root.position);
+      }
+      wrecks.push(wreck);
+    },
+
+    spawn(tank: TankActor) {
+      this.spawnAt(
+        tank.spec.id,
+        tank.pose.x,
+        tank.pose.z,
+        tank.pose.yaw,
+        tank.turret.rotation.y,
+        tank.barrel.rotation.z,
+        0,
+        true,
+      );
+    },
+
+    exportWrecks(): WreckSnapshot[] {
+      return wrecks.map((w) => ({
+        tankId: w.tankId,
+        x: w.x,
+        z: w.z,
+        yaw: w.yaw,
+        turretYaw: w.turretYaw,
+        barrelPitch: w.barrelPitch,
+        age: w.age,
+      }));
+    },
+
+    importWrecks(snapshots: ReadonlyArray<WreckSnapshot>) {
+      this.reset();
+      for (const snap of snapshots) {
+        this.spawnAt(snap.tankId, snap.x, snap.z, snap.yaw, snap.turretYaw, snap.barrelPitch, snap.age, false);
+      }
     },
 
     /** Appends nearby wreck colliders into `out` (for AI avoidance and projectile hits). */
