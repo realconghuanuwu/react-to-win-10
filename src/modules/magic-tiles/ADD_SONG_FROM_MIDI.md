@@ -50,14 +50,14 @@ The gameplay engine (`components/GameplayStage.tsx`) uses fixed visual geometry:
 - `BASE_SCROLL_SPEED = 670` px/sec
 - `FIXED_TAP_HEIGHT = 104` px
 - `MIN_HOLD_HEIGHT = 104` px
-- `MIN_TILE_GAP_PX = 5` px
+- `MIN_APPROACH_GAP_PX = 16` px
 - `LEAD_IN_SEC = 1.45` sec (first tile is automatically shifted to arrive at `1.45s` after pressing `START`)
 
-Tap notes keep their `104px` height and a `5px` visual gap. The game calculates one tap speed for both Short and Full using the shortest interval between consecutive taps. The base speed of `670px/s` fits gaps of about `0.163s` or longer. Holds retain the base speed and their duration-based height.
+Tap notes keep their `104px` height. Tap and hold notes use the same approach curve, calculated for the whole song, to keep at least `16px` between approaching notes. They slow toward the hit line. Once a hold reaches the line it keeps the base speed and its duration-based height.
 
 **Every consecutive pair in `tiles[]` MUST satisfy:**
 1. **Strictly sorted**: `tiles[i].time < tiles[i + 1].time`
-2. **Minimum inter-note gap**: keep enough time between distinct taps for a player to hit them. Use `(104 + 5) / 670` seconds to chart at the base speed. Shorter gaps increase the tap speed for the entire song.
+2. **Minimum inter-note gap**: keep enough time between distinct taps for a player to hit them. Shorter gaps can increase the approach speed for the entire song.
 3. **Valid lanes**: `lane` is an integer in `{0, 1, 2, 3}` (mapped to `D`, `F`, `J`, `K`).
 4. **Valid piano MIDI range**: each value in `midis` is an integer in `21..108` (`A0..C8`, matching `<samplesBaseUrl>/<NoteName>.mp3`). Note that the engine plays `midis[midis.length - 1]` as the lead melody pitch on tap.
 5. **Valid velocity**: `vel` in `0.55..1.0` (clamped by `MidiPianoSynth`).

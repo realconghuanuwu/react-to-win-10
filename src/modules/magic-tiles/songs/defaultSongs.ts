@@ -39,6 +39,8 @@ import ganyuRadiantDreamsData from '../data/ganyuRadiantDreamsBeatmap.json';
 import ganyuRadiantDreamsCover from '../assets/ganyu-radiant-dreams-cover.webp';
 import oldDollData from '../data/oldDollBeatmap.json';
 import oldDollCover from '../assets/old-doll-cover.webp';
+import fiveNightsAtFreddys1SongData from '../data/fiveNightsAtFreddys1SongBeatmap.json';
+import fiveNightsAtFreddys1SongCover from '../assets/five-nights-at-freddys-1-song-cover.webp';
 
 export const DEFAULT_MAGIC_TILES_SONGS: MagicTilesSong[] = [
   {
@@ -347,6 +349,21 @@ export const DEFAULT_MAGIC_TILES_SONGS: MagicTilesSong[] = [
       gradientTo: '#311927',
       accent: '#ffe0e1',
       motif: 'grand-piano',
+    },
+  },
+  {
+    ...(fiveNightsAtFreddys1SongData as MidiBeatmap),
+    category: 'OST',
+    difficulty: 'Medium',
+    badge: 'NEW',
+    isFeatured: false,
+    coverImage: fiveNightsAtFreddys1SongCover,
+    coverTheme: {
+      gradientFrom: '#c68a55',
+      gradientVia: '#65417c',
+      gradientTo: '#21162f',
+      accent: '#f5d3a8',
+      motif: 'night-city',
     },
   },
 ];

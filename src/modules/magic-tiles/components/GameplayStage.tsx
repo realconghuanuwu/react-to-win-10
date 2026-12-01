@@ -9,6 +9,7 @@ import type {
   HitRipple,
   MagicTilesPvpAdapter,
   MagicTilesSong,
+  MidiTileNote,
   PlayMode,
 } from '../types';
 import {
@@ -49,13 +50,28 @@ const LANE_KEYS = ['D', 'F', 'J', 'K'] as const;
 const BASE_SCROLL_SPEED = 670;
 const FIXED_TAP_HEIGHT = 104;
 const MIN_HOLD_HEIGHT = 104;
-const MIN_TILE_GAP_PX = 5;
+const MIN_HOLD_TAIL_GAP_PX = 5;
+const MIN_APPROACH_GAP_PX = 16;
 const HIT_CENTER_OFFSET = 36;
 const HOLD_START_RING_OFFSET = 26;
 const HOLD_CREST_RADIUS = 14;
 const MAX_MISSES = 3;
 const LEAD_IN_SEC = 1.45;
 const START_INPUT_GRACE_SEC = 0.45;
+const MIN_APPROACH_BOOST = 145;
+const NOTE_APPROACH_EASE_SEC = 0.11;
+
+function getTileHeight(tile: MidiTileNote, nextTile?: MidiTileNote) {
+  if (!tile.isHold) return FIXED_TAP_HEIGHT;
+  const availableHeight = nextTile
+    ? Math.floor((nextTile.time - tile.time) * BASE_SCROLL_SPEED - MIN_HOLD_TAIL_GAP_PX)
+    : Infinity;
+  return Math.max(MIN_HOLD_HEIGHT, Math.min(Math.round(tile.duration * BASE_SCROLL_SPEED), availableHeight));
+}
+
+function approachCurve(seconds: number) {
+  return seconds * seconds / (seconds + NOTE_APPROACH_EASE_SEC);
+}
 
 export function GameplayStage({
   song,
@@ -95,17 +111,17 @@ export function GameplayStage({
   onFinishRunRef.current = onFinishRun;
 
   const activeNoteCount = useMemo(() => getActiveTileCount(song, playMode), [playMode, song]);
-  const tapScrollSpeed = useMemo(() => {
-    let speed = BASE_SCROLL_SPEED;
+  const approachBoost = useMemo(() => {
+    let boost = MIN_APPROACH_BOOST;
     for (let i = 1; i < song.tiles.length; i += 1) {
       const previous = song.tiles[i - 1];
       const current = song.tiles[i];
       const interval = current.time - previous.time;
-      if (!previous.isHold && !current.isHold && interval > 0) {
-        speed = Math.max(speed, Math.ceil((FIXED_TAP_HEIGHT + MIN_TILE_GAP_PX) / interval));
-      }
+      if (interval <= 0) continue;
+      const extraDistance = getTileHeight(previous, current) + MIN_APPROACH_GAP_PX - interval * BASE_SCROLL_SPEED;
+      boost = Math.max(boost, extraDistance / approachCurve(interval));
     }
-    return speed;
+    return boost;
   }, [song.tiles]);
   const thresholds = useMemo(() => getMilestoneThresholds(activeNoteCount), [activeNoteCount]);
   const milestoneState = useMemo(
@@ -152,31 +168,18 @@ export function GameplayStage({
     const firstTileTime = rawTiles[0]?.time ?? 0;
     const timeShift = song.preserveIntro ? LEAD_IN_SEC : LEAD_IN_SEC - firstTileTime;
 
-    const tiles: ActiveTile[] = rawTiles.map((n, idx) => {
-      const nextRaw = rawTiles[idx + 1];
-      const availableHeight = nextRaw
-        ? Math.floor((nextRaw.time - n.time) * BASE_SCROLL_SPEED - MIN_TILE_GAP_PX)
-        : Infinity;
-      const computedHeight = n.isHold
-        ? Math.max(
-            MIN_HOLD_HEIGHT,
-            Math.min(Math.round(n.duration * BASE_SCROLL_SPEED), availableHeight),
-          )
-        : FIXED_TAP_HEIGHT;
-
-      return {
-        ...n,
-        time: n.time + timeShift,
-        id: idx + 1,
-        computedHeight,
-        hit: false,
-        holding: false,
-        missed: false,
-        holdTicks: 0,
-        holdProgress: 0,
-        holdCompleted: false,
-      };
-    });
+    const tiles: ActiveTile[] = rawTiles.map((tile, index) => ({
+      ...tile,
+      time: tile.time + timeShift,
+      id: index + 1,
+      computedHeight: getTileHeight(tile, rawTiles[index + 1]),
+      hit: false,
+      holding: false,
+      missed: false,
+      holdTicks: 0,
+      holdProgress: 0,
+      holdCompleted: false,
+    }));
 
     const backing: BackingNote[] = song.backingNotes
       .filter((b) => b.time <= maxTime - 0.5 && b.time + timeShift >= 0)
@@ -547,8 +550,12 @@ export function GameplayStage({
         }
 
         const height = tile.computedHeight;
-        const scrollSpeed = tile.isHold ? BASE_SCROLL_SPEED : tapScrollSpeed;
-        const y = curHitLineY + HIT_CENTER_OFFSET + (tNow - tile.time) * scrollSpeed;
+        const timeFromHit = tNow - tile.time;
+        // Both note types share the approach curve so they cannot overtake each other.
+        const extraTravel = timeFromHit < 0
+          ? -approachBoost * approachCurve(-timeFromHit)
+          : tile.isHold ? 0 : approachBoost * approachCurve(timeFromHit);
+        const y = curHitLineY + HIT_CENTER_OFFSET + timeFromHit * BASE_SCROLL_SPEED + extraTravel;
         const top = y - height;
 
         if (tile.holding && st.heldLane === tile.lane) {
@@ -616,7 +623,7 @@ export function GameplayStage({
 
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
-  }, [endRun, isPvpMatch, phase, registerMiss, spawnFeedback, spawnRipple, synth, tapScrollSpeed]);
+  }, [approachBoost, endRun, isPvpMatch, phase, registerMiss, spawnFeedback, spawnRipple, synth]);
 
   const activeDuration = playMode === 'short' ? song.shortDurationSec : song.durationSec;
 
@@ -802,7 +809,10 @@ export function GameplayStage({
 
               {/* Falling Tiles */}
               {laneTiles.map((tile) => {
-                const top = tile.y - tile.height;
+                const position = {
+                  transform: `translateY(${tile.y - tile.height}px)`,
+                  height: tile.height,
+                };
                 const isActivelyHolding = tile.isHold && tile.holding;
                 const isDoneTile = tile.hit && !isActivelyHolding;
 
@@ -811,11 +821,8 @@ export function GameplayStage({
                   return (
                     <div
                       key={tile.id}
-                      className="pointer-events-none absolute left-[1px] right-[1px] overflow-hidden"
-                      style={{
-                        top: `${top}px`,
-                        height: `${tile.height}px`,
-                      }}
+                      className="pointer-events-none absolute inset-x-1 top-0 overflow-hidden rounded-md"
+                      style={position}
                     >
                       <div
                         className={`relative w-full h-full transition-opacity duration-150 ${
@@ -863,14 +870,11 @@ export function GameplayStage({
                 return (
                   <div
                     key={tile.id}
-                    className="pointer-events-none absolute left-[1px] right-[1px]"
-                    style={{
-                      top: `${top}px`,
-                      height: `${tile.height}px`,
-                    }}
+                    className="pointer-events-none absolute inset-x-1 top-0"
+                    style={position}
                   >
                     <div
-                      className={`w-full h-full transition-[opacity,transform] duration-150 ${
+                      className={`w-full h-full rounded-md transition-[opacity,transform] duration-150 ${
                         tile.missed
                           ? 'bg-rose-600/90 border border-rose-200 shadow-[0_0_18px_rgba(244,63,94,0.7)]'
                           : isDoneTile
