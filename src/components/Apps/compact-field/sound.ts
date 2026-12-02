@@ -228,6 +228,10 @@ export function createTankSound(tankId: SoundTankId) {
   }
 
   return {
+    unlock() {
+      ensureContext();
+    },
+
     playFire(shooterTankId: SoundTankId = tankId, distance = 0, pan = 0) {
       const baseVol = distance <= 0.1 ? 0.52 : 0.56;
       const vol = baseVol * distanceAtten(distance, 135);

@@ -601,12 +601,9 @@ export class InfantryActor {
     this.updateAnimation(dt);
   }
 
-  exportSnapshot(): InfantryNetSnapshot {
-    return {
+  exportSnapshot(includeMeta = true): InfantryNetSnapshot {
+    const snap: InfantryNetSnapshot = {
       id: this.id,
-      name: this.name,
-      faction: this.faction,
-      peerId: this.peerId,
       x: Number(this.pose.x.toFixed(3)),
       z: Number(this.pose.z.toFixed(3)),
       yaw: Number(this.pose.yaw.toFixed(4)),
@@ -618,11 +615,17 @@ export class InfantryActor {
       alive: this.alive,
       respawnTimer: Number(this.respawnTimer.toFixed(2)),
       inVehicleId: this.inVehicleId,
-      assignedTankId: this.assignedTankId,
       kills: this.kills,
       deaths: this.deaths,
       assists: this.assists,
     };
+    if (includeMeta) {
+      snap.name = this.name;
+      snap.faction = this.faction;
+      snap.peerId = this.peerId;
+      snap.assignedTankId = this.assignedTankId;
+    }
+    return snap;
   }
 
   applyNetworkSnapshot(snap: InfantryNetSnapshot, immediate = false, skipPose = false) {

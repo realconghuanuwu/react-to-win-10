@@ -103,6 +103,19 @@ export async function kickRtcPeer(
   await apiClient.post(`/api/rtc/rooms/${roomCode}/kick`, { peerId, targetPeerId });
 }
 
+export async function transferRtcHost(
+  roomCode: string,
+  peerId: string,
+  targetPeerId: string,
+): Promise<{ ok: boolean; hostPeerId: string; peers: RtcPeerInfo[] }> {
+  const code = roomCode.trim().toUpperCase();
+  const { data } = await apiClient.post<{ ok: boolean; hostPeerId: string; peers: RtcPeerInfo[] }>(
+    `/api/rtc/rooms/${code}/transfer-host`,
+    { peerId, targetPeerId },
+  );
+  return data;
+}
+
 export async function sendRtcSignal(
   roomCode: string,
   payload: {

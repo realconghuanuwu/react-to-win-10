@@ -566,7 +566,7 @@
     color: var(--cta);
   }
   .mp-panel-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-  .mp-refresh-btn, .mp-copy-btn, .mp-kick-btn {
+  .mp-refresh-btn, .mp-copy-btn, .mp-kick-btn, .mp-host-btn {
     padding: 5px 10px;
     background: rgba(255, 255, 255, 0.06);
     border: 1px solid var(--line);
@@ -577,8 +577,14 @@
     border-color: var(--cta);
     color: var(--cta);
   }
+  .mp-host-btn { border-color: rgba(245, 130, 31, 0.5); color: #ffd19e; }
+  .mp-host-btn:hover { background: rgba(245, 130, 31, 0.22); }
   .mp-kick-btn { border-color: rgba(224, 88, 76, 0.5); color: #ffaaa0; }
   .mp-kick-btn:hover { background: rgba(224, 88, 76, 0.24); }
+  .mp-ping-pill { font: 600 11px/1.2 var(--mono); }
+  .mp-ping-pill.is-good { color: #7ee08a; }
+  .mp-ping-pill.is-mid { color: #f6c453; }
+  .mp-ping-pill.is-bad { color: #ff8b7d; }
   .mp-code-join-row { display: flex; gap: 6px; }
   .mp-code-join-row input, .mp-field input {
     flex: 1;

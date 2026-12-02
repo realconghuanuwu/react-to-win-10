@@ -9,6 +9,7 @@ import {
   type RtcRoomStatus,
   type RtcRoomVisibility,
 } from '../../../api/rtcApi';
+import type { PeerConnectionKind } from './useCompactFieldMultiplayer';
 
 interface MultiplayerPanelProps {
   roomCode: string | null;
@@ -20,6 +21,8 @@ interface MultiplayerPanelProps {
   myTeam: CompactFieldTeam;
   peers: RtcPeerInfo[];
   connectedMap: Record<string, boolean>;
+  pings: Record<string, number>;
+  connectionTypes: Record<string, PeerConnectionKind>;
   isConnecting: boolean;
   error: string | null;
   onBack: () => void;
@@ -32,6 +35,7 @@ interface MultiplayerPanelProps {
   onJoinRoom: (roomCode: string, team: CompactFieldTeam) => Promise<unknown>;
   onSwitchTeam: (team: CompactFieldTeam) => Promise<void>;
   onKickPlayer: (targetPeerId: string) => Promise<void>;
+  onTransferHost: (targetPeerId: string) => Promise<void>;
   onLeaveRoom: () => Promise<void>;
   onStartMatch: () => Promise<void>;
 }
@@ -48,6 +52,8 @@ export function MultiplayerPanel({
   myTeam,
   peers,
   connectedMap,
+  pings,
+  connectionTypes,
   isConnecting,
   error,
   onBack,
@@ -56,6 +62,7 @@ export function MultiplayerPanel({
   onJoinRoom,
   onSwitchTeam,
   onKickPlayer,
+  onTransferHost,
   onLeaveRoom,
   onStartMatch,
 }: MultiplayerPanelProps) {
@@ -185,6 +192,8 @@ export function MultiplayerPanel({
                     }
                     const isMe = occupant.peerId === myPeerId;
                     const ready = connectedMap[occupant.peerId] || isMe;
+                    const ping = pings[occupant.peerId];
+                    const connKind = connectionTypes[occupant.peerId];
                     return (
                       <li key={occupant.peerId} className={`mp-slot is-human${isMe ? ' is-me' : ''}`}>
                         <span className="mp-slot-name">
@@ -193,9 +202,25 @@ export function MultiplayerPanel({
                           {occupant.isHost && <b className="mp-host-tag">HOST</b>}
                         </span>
                         <span className="mp-slot-meta">
-                          <small className={ready ? 'is-ready' : 'is-wait'}>
-                            {ready ? 'Ready' : 'Connecting'}
-                          </small>
+                          {ping ? (
+                            <small className={`mp-ping-pill ${ping <= 60 ? 'is-good' : ping <= 140 ? 'is-mid' : 'is-bad'}`}>
+                              {ping}ms{connKind === 'relay' ? ' · TURN' : connKind === 'direct' ? ' · P2P' : ''}
+                            </small>
+                          ) : (
+                            <small className={ready ? 'is-ready' : 'is-wait'}>
+                              {ready ? 'Ready' : 'Connecting'}
+                            </small>
+                          )}
+                          {isHost && !isMe && roomStatus === 'lobby' && (
+                            <button
+                              type="button"
+                              className="mp-host-btn"
+                              onClick={() => void onTransferHost(occupant.peerId)}
+                              title="Transfer host to this player"
+                            >
+                              Make Host
+                            </button>
+                          )}
                           {isHost && !isMe && (
                             <button
                               type="button"
@@ -234,7 +259,7 @@ export function MultiplayerPanel({
             Leave room
           </button>
           {roomStatus === 'playing' ? (
-            <span className="mp-wait-host">Connecting to the match server…</span>
+            <span className="mp-wait-host">Connecting to host…</span>
           ) : isHost ? (
             <button
               type="button"

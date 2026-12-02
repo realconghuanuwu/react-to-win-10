@@ -158,8 +158,67 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
     fullSync: null,
   });
 
+  const pendingSyncPeersRef = useRef<Map<string, { username: string; team: 'soviet' | 'germany' }>>(new Map());
+  const engineReadyRef = useRef(false);
+
+  const buildInitialSlots = (peersList: ReadonlyArray<{ peerId: string; username: string; team?: 'soviet' | 'germany' }>): BattleSlot[] => {
+    const slots: BattleSlot[] = [];
+    const sovietHumans = peersList.filter((p) => (p.team ?? 'soviet') === 'soviet');
+    const germanyHumans = peersList.filter((p) => p.team === 'germany');
+    for (let i = 0; i < 6; i++) {
+      const human = sovietHumans[i];
+      slots.push({
+        slotIndex: i,
+        tankId: `soviet-${i}`,
+        faction: 'soviet',
+        controller: human ? 'human' : 'ai',
+        peerId: human?.peerId ?? null,
+        name: human?.username ?? `T-34 Bot #${i + 1}`,
+        ping: 0,
+      });
+    }
+    for (let i = 0; i < 6; i++) {
+      const human = germanyHumans[i];
+      slots.push({
+        slotIndex: i,
+        tankId: `germany-${i}`,
+        faction: 'germany',
+        controller: human ? 'human' : 'ai',
+        peerId: human?.peerId ?? null,
+        name: human?.username ?? `Tiger I Bot #${i + 1}`,
+        ping: 0,
+      });
+    }
+    return slots;
+  };
+
   const rtc = useCompactFieldMultiplayer({
+    onHostMatchStart: (myPeerId, myFaction, peersList) => {
+      pendingSyncPeersRef.current.clear();
+      engineReadyRef.current = false;
+      const initialSlots = buildInitialSlots(peersList);
+      mpSessionRef.current = {
+        networkRole: 'host',
+        peerId: myPeerId,
+        slots: initialSlots,
+        fullSync: null,
+      };
+      setFaction(myFaction);
+      setMapMode('domination');
+      setDebugEnemyMode('ai');
+      setDebugConsoleOpen(false);
+      debugConsoleOpenRef.current = false;
+      setIsMultiplayer(true);
+      setPaused(false);
+      setLoadProgress(4);
+      setLoadLabel('Hosting match...');
+      setStatus('loading');
+      setHud(null);
+      setStarted(true);
+      lockPointer(viewport.current);
+    },
     onMatchStarted: (snapshot, myPeerId, myFaction) => {
+      engineReadyRef.current = false;
       mpSessionRef.current = {
         networkRole: 'client',
         peerId: myPeerId,
@@ -203,7 +262,52 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
     onTreeKnock: (packet) => {
       game.current?.applyRemoteTreeKnock(packet);
     },
+    onClientInput: (peerId, input) => {
+      game.current?.applyClientInput(peerId, input);
+    },
+    onClientSyncRequest: (peerId, username, team) => {
+      if (!engineReadyRef.current || !game.current) {
+        pendingSyncPeersRef.current.set(peerId, { username, team });
+        return;
+      }
+      const res = game.current.replaceAiSlotWithPlayer(peerId, username, team);
+      if (res) {
+        rtcRef.current.sendFullSyncToPeer(peerId, res.fullSync);
+        rtcRef.current.broadcastReliable({ type: 'slot_replaced', slots: res.fullSync.slots });
+      }
+    },
+    onClientLeft: (peerId) => {
+      pendingSyncPeersRef.current.delete(peerId);
+      const reverted = game.current?.revertHumanSlotToAi(peerId);
+      if (reverted && game.current) {
+        const full = game.current.exportFullSync();
+        rtcRef.current.broadcastReliable({
+          type: 'slot_replaced',
+          slots: full.slots,
+          notice: { text: `${reverted.name} replaced a disconnected player`, faction: reverted.faction },
+        });
+      }
+    },
+    onHostResetRequest: () => {
+      if (!game.current) return;
+      const fullSync = game.current.resetMatchNetwork();
+      rtcRef.current.broadcastReliable({ type: 'match_reset', round: fullSync.round, fullSync });
+    },
+    onPromotedToHost: (newHostPeerId, activePeerIds) => {
+      if (!game.current) return;
+      const nextSlots = game.current.promoteToHost(newHostPeerId, activePeerIds);
+      mpSessionRef.current = {
+        ...mpSessionRef.current,
+        networkRole: 'host',
+        peerId: newHostPeerId,
+        slots: nextSlots,
+      };
+      const fullSync = game.current.exportFullSync();
+      rtcRef.current.broadcastFullSync(fullSync);
+    },
     onRoomExited: () => {
+      pendingSyncPeersRef.current.clear();
+      engineReadyRef.current = false;
       if (document.pointerLockElement === viewport.current) {
         document.exitPointerLock?.();
       }
@@ -342,6 +446,10 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
         setZoomed(nextZoomed);
       },
       onMatchUpdate: setHud,
+      onHostWorldState: (packet) => rtcRef.current.broadcastWorldState(packet),
+      onHostShotFired: (packet) => rtcRef.current.broadcastReliable(packet),
+      onHostHitEvent: (packet) => rtcRef.current.broadcastReliable(packet),
+      onHostTreeKnock: (packet) => rtcRef.current.broadcastReliable(packet),
       onClientInput: (input) => rtcRef.current.sendClientInput(input),
       onLoadProgress: (progress, label) => {
         setLoadProgress((prev) => Math.max(prev, progress));
@@ -349,8 +457,19 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
       },
       onStatus: (nextStatus) => {
         loaded = nextStatus === 'ready';
+        engineReadyRef.current = loaded;
         setStatus(nextStatus);
-        if (nextStatus === 'ready' && mp.networkRole === 'client') rtcRef.current.requestSync();
+        if (nextStatus === 'ready') {
+          if (mp.networkRole === 'client') {
+            rtcRef.current.requestSync();
+          } else if (mp.networkRole === 'host' && game.current) {
+            for (const [peerId, info] of pendingSyncPeersRef.current.entries()) {
+              game.current.replaceAiSlotWithPlayer(peerId, info.username, info.team);
+            }
+            pendingSyncPeersRef.current.clear();
+            rtcRef.current.broadcastFullSync(game.current.exportFullSync());
+          }
+        }
       },
     });
 
@@ -374,6 +493,7 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
         return;
       }
       if (!isActive() || event.defaultPrevented) return;
+      game.current?.unlockSound();
       if ((event.code === 'Backquote' || event.code === 'F9') && !event.repeat &&
         canUseDebugConsole(useAuthStore.getState())) {
         event.preventDefault();
@@ -1003,6 +1123,8 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
                   myTeam={rtc.myTeam}
                   peers={rtc.peers}
                   connectedMap={rtc.connectedMap}
+                  pings={rtc.pings}
+                  connectionTypes={rtc.connectionTypes}
                   isConnecting={rtc.isConnecting}
                   error={rtc.error}
                   onBack={() => setMenuScreen('main')}
@@ -1011,6 +1133,7 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
                   onJoinRoom={rtc.joinRoom}
                   onSwitchTeam={rtc.switchTeam}
                   onKickPlayer={rtc.kickPlayer}
+                  onTransferHost={rtc.transferHost}
                   onLeaveRoom={rtc.leaveRoom}
                   onStartMatch={rtc.startMatch}
                 />

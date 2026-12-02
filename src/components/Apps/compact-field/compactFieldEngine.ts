@@ -432,15 +432,75 @@ export function createCompactField({
     lastInputSeq: number;
     lastFireSeq: number;
     lastRepairSeq: number;
+    lastEnterExitSeq: number;
+    lastJumpSeq: number;
     coaxCooldown: number;
     coaxHeat: number;
     coaxOverheated: boolean;
     repairTotal: number;
     repairRemaining: number;
+    repairTargetTankId: string | null;
+    repairSpeedMode: 'inside' | 'outside' | null;
     engineOn: boolean;
+    fuel: number;
   }>();
   let player: TankActor | undefined;
   let prevReloadLeft = 0;
+
+  function getOrCreateRemoteRuntime(peerId: string) {
+    let runtime = remoteRuntime.get(peerId);
+    if (!runtime) {
+      runtime = {
+        lastInputSeq: 0,
+        lastFireSeq: 0,
+        lastRepairSeq: 0,
+        lastEnterExitSeq: 0,
+        lastJumpSeq: 0,
+        coaxCooldown: 0,
+        coaxHeat: 0,
+        coaxOverheated: false,
+        repairTotal: 0,
+        repairRemaining: 0,
+        repairTargetTankId: null,
+        repairSpeedMode: null,
+        engineOn: true,
+        fuel: 0.88,
+      };
+      remoteRuntime.set(peerId, runtime);
+    }
+    return runtime;
+  }
+
+  function ensureHumanInfantryForSlot(slot: BattleSlot): InfantryActor | undefined {
+    if (slot.controller !== 'human' || !slot.peerId || !infantryTemplates) return undefined;
+    const infId = `inf-${slot.peerId}`;
+    const existing = infantryList.find((inf) => inf.id === infId || inf.peerId === slot.peerId);
+    const isMe = Boolean(localPeerId && slot.peerId === localPeerId);
+    if (existing) {
+      existing.name = slot.name;
+      existing.peerId = slot.peerId;
+      existing.assignedTankId = slot.tankId;
+      existing.isPlayer = isMe;
+      if (isMe) localInfantry = existing;
+      return existing;
+    }
+    const specId: InfantryId = slot.faction === 'soviet' ? 'azusa' : 'koharu';
+    const inf = new InfantryActor(
+      infId,
+      slot.name,
+      INFANTRY_SPECS[specId],
+      infantryTemplates[specId],
+      isMe,
+      slot.slotIndex,
+      slot.tankId,
+      slot.peerId,
+      weaponTemplates ?? undefined,
+    );
+    infantryList.push(inf);
+    scene.add(inf.root);
+    if (isMe) localInfantry = inf;
+    return inf;
+  }
 
   function findSlotByTankId(tankId: string): BattleSlot | undefined {
     return slots.find((s) => s.tankId === tankId);
@@ -1376,26 +1436,214 @@ export function createCompactField({
     return { duration: duration * multiplier, label: parts.join(' + ') };
   }
 
-  function stepRemoteHumanTank(tank: TankActor, dt: number) {
-    const peerId = tank.peerId;
+  function stepRemoteHumanInfantry(inf: InfantryActor, dt: number) {
+    const peerId = inf.peerId;
     if (!peerId) return;
-    let runtime = remoteRuntime.get(peerId);
-    if (!runtime) {
-      runtime = {
-        lastInputSeq: 0,
-        lastFireSeq: 0,
-        lastRepairSeq: 0,
-        coaxCooldown: 0,
-        coaxHeat: 0,
-        coaxOverheated: false,
-        repairTotal: 0,
-        repairRemaining: 0,
-        engineOn: true,
-      };
-      remoteRuntime.set(peerId, runtime);
+    const runtime = getOrCreateRemoteRuntime(peerId);
+    const input = remoteInputs.get(peerId);
+    if (input?.seq !== undefined && input.seq > runtime.lastInputSeq) {
+      runtime.lastInputSeq = input.seq;
     }
 
-    const input = remoteInputs.get(peerId);
+    if (!inf.alive) {
+      if (input) {
+        runtime.lastFireSeq = Math.max(runtime.lastFireSeq, input.fireSeq);
+        runtime.lastRepairSeq = Math.max(runtime.lastRepairSeq, input.repairSeq);
+        runtime.lastEnterExitSeq = Math.max(runtime.lastEnterExitSeq, input.enterExitSeq);
+        runtime.lastJumpSeq = Math.max(runtime.lastJumpSeq, input.jumpSeq);
+      }
+      runtime.repairTotal = 0;
+      runtime.repairRemaining = 0;
+      runtime.repairTargetTankId = null;
+      runtime.repairSpeedMode = null;
+      inf.step(dt, 0, 0, 0, false, queryCollidersWithWrecks, tanks, infantryList);
+      if (!inf.alive && inf.respawnTimer === 0) {
+        const assigned = tanks.find((t) => t.id === inf.assignedTankId);
+        if (assigned && (!assigned.alive || assigned.occupiedBy === null)) {
+          assigned.spawn();
+          assigned.occupiedBy = null;
+        }
+        if (assigned) inf.spawnNearTank(assigned.pose);
+        else inf.spawnNearBase();
+      }
+      return;
+    }
+
+    if (input && input.enterExitSeq > runtime.lastEnterExitSeq) {
+      runtime.lastEnterExitSeq = input.enterExitSeq;
+      runtime.repairTotal = 0;
+      runtime.repairRemaining = 0;
+      runtime.repairTargetTankId = null;
+      runtime.repairSpeedMode = null;
+      if (inf.inVehicleId !== null) {
+        const currentTank = tanks.find((t) => t.id === inf.inVehicleId);
+        if (currentTank) {
+          const spot = findDismountSpot(currentTank);
+          inf.exitVehicle(spot.x, spot.z, currentTank.pose.yaw);
+          currentTank.occupiedBy = null;
+          currentTank.leftSpeed = currentTank.rightSpeed = 0;
+        }
+      } else {
+        const targetTank = findNearbyEnterableTank(inf);
+        if (targetTank) {
+          inf.enterVehicle(targetTank.id);
+          targetTank.occupiedBy = inf.id;
+        }
+      }
+    }
+
+    if (input && (input.throttle !== 0 || input.steer !== 0) && runtime.repairTotal > 0) {
+      runtime.repairTotal = 0;
+      runtime.repairRemaining = 0;
+      runtime.repairTargetTankId = null;
+      runtime.repairSpeedMode = null;
+    }
+
+    if (input && input.repairSeq > runtime.lastRepairSeq) {
+      runtime.lastRepairSeq = input.repairSeq;
+      if (runtime.repairTotal > 0) {
+        runtime.repairTotal = 0;
+        runtime.repairRemaining = 0;
+        runtime.repairTargetTankId = null;
+        runtime.repairSpeedMode = null;
+      } else if (inf.inVehicleId !== null) {
+        const tank = tanks.find((t) => t.id === inf.inVehicleId);
+        if (tank && tank.alive) {
+          const { duration } = getRepairDuration(tank, 4);
+          if (duration > 0) {
+            runtime.repairTotal = duration;
+            runtime.repairRemaining = duration;
+            runtime.repairTargetTankId = tank.id;
+            runtime.repairSpeedMode = 'inside';
+          }
+        }
+      } else {
+        const bestTank = findNearbyRepairableTank(inf);
+        if (bestTank) {
+          const { duration } = getRepairDuration(bestTank, 1);
+          if (duration > 0) {
+            runtime.repairTotal = duration;
+            runtime.repairRemaining = duration;
+            runtime.repairTargetTankId = bestTank.id;
+            runtime.repairSpeedMode = 'outside';
+          }
+        }
+      }
+    }
+
+    if (runtime.repairTotal > 0 && runtime.repairTargetTankId) {
+      const rTarget = tanks.find((t) => t.id === runtime.repairTargetTankId);
+      if (
+        !rTarget ||
+        !rTarget.alive ||
+        (runtime.repairSpeedMode === 'outside' &&
+          Math.hypot(rTarget.pose.x - inf.pose.x, rTarget.pose.z - inf.pose.z) > 2.9)
+      ) {
+        runtime.repairTotal = 0;
+        runtime.repairRemaining = 0;
+        runtime.repairTargetTankId = null;
+        runtime.repairSpeedMode = null;
+      } else {
+        runtime.repairRemaining = Math.max(0, runtime.repairRemaining - dt);
+        if (runtime.repairRemaining === 0) {
+          rTarget.engineDamaged = false;
+          rTarget.leftTrackDamaged = false;
+          rTarget.rightTrackDamaged = false;
+          if (rTarget.hp < rTarget.spec.maxHp) {
+            rTarget.hp = Math.min(rTarget.spec.maxHp, rTarget.hp + Math.round(rTarget.spec.maxHp * 0.25));
+          }
+          runtime.repairTotal = 0;
+          runtime.repairTargetTankId = null;
+          runtime.repairSpeedMode = null;
+        }
+      }
+    }
+
+    if (inf.inVehicleId === null) {
+      inf.isRepairingVisual = runtime.repairTotal > 0 && runtime.repairSpeedMode === 'outside';
+      if (input) {
+        inf.stance = input.stance;
+        inf.activeWeapon = input.infantryWeapon;
+        if (input.jumpSeq > runtime.lastJumpSeq) {
+          runtime.lastJumpSeq = input.jumpSeq;
+          inf.triggerJump();
+        }
+      }
+      const fwd = input ? THREE.MathUtils.clamp(input.throttle, -1, 1) : 0;
+      const strafe = input ? THREE.MathUtils.clamp(input.steer, -1, 1) : 0;
+      const camYaw = input ? input.camYaw : 0;
+      const sprint = input ? input.sprint : false;
+      inf.step(dt, fwd, strafe, camYaw, sprint, queryCollidersWithWrecks, tanks, infantryList);
+
+      if (input && !domination.getTickets().winner) {
+        const aimVec = new THREE.Vector3(input.aimX, input.aimY, input.aimZ);
+        if (input.infantryWeapon === 'at4' && input.fireSeq > runtime.lastFireSeq) {
+          runtime.lastFireSeq = input.fireSeq;
+          if (inf.at4ReloadLeft <= 0) {
+            inf.at4ReloadLeft = 4.5;
+            const { origin, direction } = inf.getWeaponMuzzleWorld(aimVec);
+            const specId: TankId = inf.faction === 'soviet' ? 't34' : 'tiger1';
+            shots.fire(origin, direction, 72, inf.id, inf.faction, 220, false, false);
+            onHostShotFired?.({
+              type: 'shot_fired',
+              tankId: inf.id,
+              faction: inf.faction,
+              specId,
+              ox: origin.x,
+              oy: origin.y,
+              oz: origin.z,
+              dx: direction.x,
+              dy: direction.y,
+              dz: direction.z,
+              muzzleSpeed: 72,
+              damage: 220,
+              isTracer: false,
+            });
+            const sp = getSpatialAudio(origin);
+            sound.playAt4Launch(sp.distance, sp.pan);
+          }
+        } else if (input.infantryWeapon === 'rifle' && input.fireCoaxHeld && inf.rifleCooldown <= 0) {
+          inf.rifleCooldown = 0.11;
+          const { origin, direction } = inf.getWeaponMuzzleWorld(aimVec);
+          const spread = 0.008;
+          const shotDir = direction
+            .clone()
+            .add(new THREE.Vector3((Math.random() - 0.5) * spread, (Math.random() - 0.5) * spread, (Math.random() - 0.5) * spread))
+            .normalize();
+          const specId: TankId = inf.faction === 'soviet' ? 't34' : 'tiger1';
+          shots.fire(origin, shotDir, 125, inf.id, inf.faction, 0, true, false);
+          onHostShotFired?.({
+            type: 'shot_fired',
+            tankId: inf.id,
+            faction: inf.faction,
+            specId,
+            ox: origin.x,
+            oy: origin.y,
+            oz: origin.z,
+            dx: shotDir.x,
+            dy: shotDir.y,
+            dz: shotDir.z,
+            muzzleSpeed: 125,
+            damage: 0,
+            isTracer: true,
+          });
+          const sp = getSpatialAudio(origin);
+          sound.playInfantryRifleShot(sp.distance, sp.pan);
+        }
+      }
+    } else {
+      inf.isRepairingVisual = false;
+      const driven = tanks.find((t) => t.id === inf.inVehicleId);
+      if (driven) {
+        inf.pose.x = driven.pose.x;
+        inf.pose.z = driven.pose.z;
+      }
+    }
+  }
+
+  function stepRemoteHumanTank(tank: TankActor, driverPeerId: string, dt: number) {
+    const runtime = getOrCreateRemoteRuntime(driverPeerId);
+    const input = remoteInputs.get(driverPeerId);
     if (input?.seq !== undefined && input.seq > runtime.lastInputSeq) {
       runtime.lastInputSeq = input.seq;
     }
@@ -1404,42 +1652,17 @@ export function createCompactField({
     if (runtime.coaxOverheated && runtime.coaxHeat <= 0.25) runtime.coaxOverheated = false;
 
     if (!tank.alive) {
-      runtime.repairTotal = 0;
-      runtime.repairRemaining = 0;
       if (battlefield) tank.step(dt, 0, 0, 0, 0, battlefield.queryColliders, tanks);
       return;
     }
 
-    if (input && input.repairSeq > runtime.lastRepairSeq) {
-      runtime.lastRepairSeq = input.repairSeq;
-      if (runtime.repairTotal > 0) {
-        runtime.repairTotal = 0;
-        runtime.repairRemaining = 0;
-      } else {
-        const { duration } = getRepairDuration(tank);
-        if (duration > 0) {
-          runtime.repairTotal = duration;
-          runtime.repairRemaining = duration;
-        }
-      }
-    }
-
-    if (runtime.repairTotal > 0) {
-      runtime.repairRemaining = Math.max(0, runtime.repairRemaining - dt);
-      if (runtime.repairRemaining === 0) {
-        tank.engineDamaged = false;
-        tank.leftTrackDamaged = false;
-        tank.rightTrackDamaged = false;
-        if (tank.hp < tank.spec.maxHp) {
-          tank.hp = Math.min(tank.spec.maxHp, tank.hp + Math.round(tank.spec.maxHp * 0.25));
-        }
-        runtime.repairTotal = 0;
-      }
-    }
-
     const engineActive = input ? input.engineOn : runtime.engineOn;
     runtime.engineOn = engineActive;
-    const canDrive = engineActive && runtime.repairTotal === 0;
+    if (engineActive && runtime.fuel > 0) {
+      const th = input ? THREE.MathUtils.clamp(input.throttle, -1, 1) : 0;
+      runtime.fuel = Math.max(0, runtime.fuel - (0.00025 + Math.abs(th) * 0.0009) * dt);
+    }
+    const canDrive = engineActive && runtime.fuel > 0 && runtime.repairTotal === 0;
     const throttle = canDrive && input ? THREE.MathUtils.clamp(input.throttle, -1, 1) : 0;
     const steer = canDrive && input ? THREE.MathUtils.clamp(input.steer, -1, 1) : 0;
 
@@ -1459,7 +1682,7 @@ export function createCompactField({
           const sp = getSpatialAudio(origin);
           sound.playFire(tank.spec.id, sp.distance, sp.pan);
         }
-      } else if (input.fireCoaxHeld && !runtime.coaxOverheated && runtime.coaxCooldown <= 0 && !domination.getTickets().winner) {
+      } else if (input.activeWeapon === 'coax' && input.fireCoaxHeld && !runtime.coaxOverheated && runtime.coaxCooldown <= 0 && !domination.getTickets().winner) {
         const { origin, direction } = tank.getMuzzleWorld();
         const spread = 0.0055;
         const shotDir = direction
@@ -1868,18 +2091,29 @@ export function createCompactField({
       }
 
       // 2. Remote Humans + AI bots step
+      if (networkRole === 'host') {
+        for (const inf of infantryList) {
+          if (inf !== localInfantry && inf.peerId) {
+            stepRemoteHumanInfantry(inf, dt);
+          }
+        }
+      }
       if (mapMode === 'debug') debugElapsed += dt;
       for (let botIdx = 0; botIdx < tanks.length; botIdx++) {
         const bot = tanks[botIdx];
-        if (bot.isPlayer || bot.occupiedBy === null) {
-          if (bot.occupiedBy === null && bot !== player) {
-            bot.step(dt, 0, 0, 0, 0, battlefield.queryColliders, tanks);
-          }
+        if (bot === player && (localInfantry?.inVehicleId === bot.id || bot.occupiedBy === null)) {
           continue;
         }
-        if (networkRole === 'host' && bot.isHuman && bot.peerId) {
-          stepRemoteHumanTank(bot, dt);
+        if (bot.occupiedBy === null) {
+          bot.step(dt, 0, 0, 0, -bot.barrel.rotation.z, queryCollidersWithWrecks, tanks);
           continue;
+        }
+        if (networkRole === 'host') {
+          const driver = infantryList.find((inf) => inf.id === bot.occupiedBy);
+          if (driver && driver !== localInfantry && driver.peerId) {
+            stepRemoteHumanTank(bot, driver.peerId, dt);
+            continue;
+          }
         }
         if (mapMode === 'debug' && debugEnemyMode === 'idle') {
           bot.step(dt, 0, 0, 0, 0, battlefield.queryColliders, tanks);
@@ -1926,7 +2160,8 @@ export function createCompactField({
                 driver.root.visible = false;
               }
             }
-            hit.victim.occupiedBy = null;
+            const hasHumanOwner = infantryList.some((inf) => inf.assignedTankId === hit.victim.id);
+            hit.victim.occupiedBy = hasHumanOwner ? null : 'ai';
             domination.awardKill(hit.attackerFaction);
             killfeed.unshift({
               id: killSeq++,
@@ -2053,8 +2288,8 @@ export function createCompactField({
 
     if (networkRole === 'host' && dt > 0) {
       worldStateTimer += dt;
-      if (worldStateTimer >= 0.033) {
-        worldStateTimer = Math.min(0.033, worldStateTimer - 0.033);
+      if (worldStateTimer >= 1 / 15) {
+        worldStateTimer = Math.min(1 / 15, worldStateTimer - 1 / 15);
         const ackInputSeqs: Record<string, number> = {};
         for (const [peerId, rt] of remoteRuntime.entries()) {
           if (rt.lastInputSeq > 0) ackInputSeqs[peerId] = rt.lastInputSeq;
@@ -2064,7 +2299,7 @@ export function createCompactField({
           seq: ++worldSeq,
           ackInputSeqs,
           tanks: tanks.map((t) => t.exportSnapshot()),
-          infantry: infantryList.map((inf) => inf.exportSnapshot()),
+          infantry: infantryList.map((inf) => inf.exportSnapshot(false)),
           domination: domination.snapshot(),
         });
       }
@@ -2309,6 +2544,13 @@ export function createCompactField({
       }
 
       syncTankControllersFromSlots();
+      if (networkRole === 'host') {
+        for (const slot of slots) {
+          if (slot.controller === 'human' && slot.peerId) {
+            ensureHumanInfantryForSlot(slot);
+          }
+        }
+      }
       if (!player) {
         player = tanks.find((t) => t.faction === faction) ?? tanks[0];
       }
@@ -2324,6 +2566,7 @@ export function createCompactField({
       applyFullSyncInternal(pendingFullSync, true);
       pendingFullSync = null;
     }
+    sound.unlock();
     onLoadProgress?.(100, 'Ready for deployment');
     await nextFrame();
     if (controller.signal.aborted) return;
@@ -2720,6 +2963,9 @@ export function createCompactField({
       emitHud();
       return locksOn;
     },
+    unlockSound() {
+      sound.unlock();
+    },
     setPeerId(peerId: string | null) {
       localPeerId = peerId;
       syncTankControllersFromSlots();
@@ -2759,7 +3005,16 @@ export function createCompactField({
         tank.deaths = 0;
         tank.assists = 0;
         tank.spawn();
+        tank.occupiedBy = null;
         if (tank.isPlayer) player = tank;
+      }
+      const inf = ensureHumanInfantryForSlot(targetSlot);
+      if (inf) {
+        inf.kills = 0;
+        inf.deaths = 0;
+        inf.assists = 0;
+        if (tank) inf.spawnNearTank(tank.pose);
+        else inf.spawnNearBase();
       }
 
       pushKillfeedNotice(`${name} replaced an AI player`, team);
@@ -2779,10 +3034,21 @@ export function createCompactField({
       remoteRuntime.delete(peerId);
       hostLossTrackers.delete(peerId);
 
+      const infIdx = infantryList.findIndex((inf) => inf.peerId === peerId || inf.id === `inf-${peerId}`);
+      const removedInf = infIdx >= 0 ? infantryList.splice(infIdx, 1)[0] : undefined;
+      if (removedInf) {
+        scene.remove(removedInf.root);
+        if (removedInf.inVehicleId) {
+          const driven = tanks.find((t) => t.id === removedInf.inVehicleId);
+          if (driven) driven.occupiedBy = 'ai';
+        }
+      }
+
       const tank = tanks.find((t) => t.id === slot.tankId);
       if (tank) {
         clearAiBrain(tank.id);
         tank.setController({ name: label, isPlayer: false, isHuman: false, peerId: null });
+        if (tank.occupiedBy === null) tank.occupiedBy = 'ai';
       }
       pushKillfeedNotice(`${oldName} left the match (AI took over)`, slot.faction);
       emitHud();
