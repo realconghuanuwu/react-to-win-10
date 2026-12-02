@@ -6,6 +6,7 @@ import {
   kickRtcPeer,
   leaveRtcRoom,
   listRtcRooms,
+  sendRtcRelay,
   sendRtcSignal,
   transferRtcHost,
   updateRtcPeerTeam,
@@ -110,6 +111,9 @@ export function useCompactFieldMultiplayer(callbacks: Callbacks) {
   const reliableRef = useRef<Map<string, RTCDataChannel>>(new Map());
   const unreliableRef = useRef<Map<string, RTCDataChannel>>(new Map());
   const pendingIceRef = useRef<Map<string, RTCIceCandidateInit[]>>(new Map());
+  const relayPeersRef = useRef<Set<string>>(new Set());
+  const fallbackTimersRef = useRef<Map<string, number>>(new Map());
+  const lastRelaySendRef = useRef<Map<string, number>>(new Map());
   const clientMatchStartedRef = useRef(false);
 
   const roomCode = room?.roomCode ?? null;
@@ -121,6 +125,10 @@ export function useCompactFieldMultiplayer(callbacks: Callbacks) {
   const myPing = myPeerId ? pings[myPeerId] ?? 0 : 0;
 
   function closePeer(remotePeerId: string) {
+    window.clearTimeout(fallbackTimersRef.current.get(remotePeerId));
+    fallbackTimersRef.current.delete(remotePeerId);
+    relayPeersRef.current.delete(remotePeerId);
+    lastRelaySendRef.current.delete(remotePeerId);
     reliableRef.current.delete(remotePeerId);
     unreliableRef.current.delete(remotePeerId);
     pendingIceRef.current.delete(remotePeerId);
@@ -144,6 +152,12 @@ export function useCompactFieldMultiplayer(callbacks: Callbacks) {
   }
 
   function closeAllPeers() {
+    for (const timer of fallbackTimersRef.current.values()) {
+      window.clearTimeout(timer);
+    }
+    fallbackTimersRef.current.clear();
+    relayPeersRef.current.clear();
+    lastRelaySendRef.current.clear();
     for (const id of Array.from(pcsRef.current.keys())) {
       closePeer(id);
     }
@@ -195,6 +209,131 @@ export function useCompactFieldMultiplayer(callbacks: Callbacks) {
     }
   }
 
+  function sendReliableMessage(targetPeerId: string, message: GameMessage, serialized?: string) {
+    const payload = serialized ?? JSON.stringify(message);
+    if (sendOnChannel(reliableRef.current, targetPeerId, payload)) return;
+    if (!relayPeersRef.current.has(targetPeerId)) return;
+    const active = roomRef.current;
+    if (!active) return;
+    void sendRtcRelay(active.roomCode, {
+      fromPeerId: active.peerId,
+      targetPeerId,
+      message,
+    }).catch(() => undefined);
+  }
+
+  function sendUnreliableMessage(targetPeerId: string, message: GameMessage, serialized?: string, maxBuffered = 32 * 1024) {
+    const payload = serialized ?? JSON.stringify(message);
+    if (sendOnChannel(unreliableRef.current, targetPeerId, payload, maxBuffered)) return;
+    if (!relayPeersRef.current.has(targetPeerId)) return;
+    const active = roomRef.current;
+    if (!active) return;
+    if (message.type === 'world_state' || message.type === 'client_input') {
+      const key = `${targetPeerId}:${message.type}`;
+      const now = performance.now();
+      const prev = lastRelaySendRef.current.get(key) ?? 0;
+      if (now - prev < 120) return;
+      lastRelaySendRef.current.set(key, now);
+    }
+    void sendRtcRelay(active.roomCode, {
+      fromPeerId: active.peerId,
+      targetPeerId,
+      message,
+    }).catch(() => undefined);
+  }
+
+  function activateRelayFallback(remotePeerId: string) {
+    if (relayPeersRef.current.has(remotePeerId)) return;
+    const hasOpenDc =
+      reliableRef.current.get(remotePeerId)?.readyState === 'open' ||
+      unreliableRef.current.get(remotePeerId)?.readyState === 'open';
+    if (hasOpenDc) return;
+
+    relayPeersRef.current.add(remotePeerId);
+    setConnectedMap((prev) => (prev[remotePeerId] ? prev : { ...prev, [remotePeerId]: true }));
+    setConnectionTypes((prev) => (prev[remotePeerId] ? prev : { ...prev, [remotePeerId]: 'relay' }));
+
+    const currentRoom = roomRef.current;
+    const selfPeerId = currentRoom?.peerId;
+    const currentHostId =
+      peersRef.current.find((p) => p.isHost)?.peerId ?? currentRoom?.hostPeerId ?? null;
+    if (
+      selfPeerId &&
+      currentHostId &&
+      selfPeerId !== currentHostId &&
+      remotePeerId === currentHostId &&
+      roomStatusRef.current === 'playing' &&
+      !clientMatchStartedRef.current
+    ) {
+      const selfPeer = peersRef.current.find((p) => p.peerId === selfPeerId);
+      sendReliableMessage(remotePeerId, {
+        type: 'sync_request',
+        team: selfPeer?.team ?? 'soviet',
+        username: selfPeer?.username ?? 'Player',
+      });
+    }
+  }
+
+  function handleGameMessage(msg: GameMessage, remotePeerId: string) {
+    const cb = handlers.current;
+    const selfPeerId = roomRef.current?.peerId;
+    switch (msg.type) {
+      case 'ping':
+        sendUnreliableMessage(remotePeerId, { type: 'pong', ts: msg.ts }, undefined, 16 * 1024);
+        break;
+      case 'pong': {
+        const rtt = Math.max(1, Math.round(performance.now() - msg.ts));
+        pingsRef.current = { ...pingsRef.current, [remotePeerId]: rtt };
+        setPings(pingsRef.current);
+        break;
+      }
+      case 'pings_sync':
+        pingsRef.current = msg.pings;
+        setPings(msg.pings);
+        break;
+      case 'sync_request':
+        cb.onClientSyncRequest(remotePeerId, msg.username, msg.team);
+        break;
+      case 'client_input':
+        cb.onClientInput(remotePeerId, msg.input);
+        break;
+      case 'match_reset':
+        if ('fullSync' in msg) {
+          cb.onFullSync(msg.fullSync);
+        } else {
+          cb.onHostResetRequest();
+        }
+        break;
+      case 'full_sync':
+        setGameConnection('connected');
+        setError(null);
+        if (!clientMatchStartedRef.current && selfPeerId) {
+          const slot = msg.slots.find((s) => s.peerId === selfPeerId);
+          const fallbackTeam = peersRef.current.find((p) => p.peerId === selfPeerId)?.team ?? 'soviet';
+          clientMatchStartedRef.current = true;
+          cb.onMatchStarted(msg, selfPeerId, slot?.faction ?? fallbackTeam);
+        } else {
+          cb.onFullSync(msg);
+        }
+        break;
+      case 'world_state':
+        cb.onWorldState(msg);
+        break;
+      case 'hit_event':
+        cb.onHitEvent(msg);
+        break;
+      case 'shot_fired':
+        cb.onShotFired(msg);
+        break;
+      case 'slot_replaced':
+        cb.onSlotReplaced(msg);
+        break;
+      case 'tree_knock':
+        cb.onTreeKnock(msg);
+        break;
+    }
+  }
+
   function attachChannelHandlers(remotePeerId: string, pc: RTCPeerConnection, ch: RTCDataChannel) {
     if (ch.label === 'reliable') {
       reliableRef.current.set(remotePeerId, ch);
@@ -202,7 +341,10 @@ export function useCompactFieldMultiplayer(callbacks: Callbacks) {
       unreliableRef.current.set(remotePeerId, ch);
     }
 
-    ch.onopen = () => {
+    const handleOpen = () => {
+      window.clearTimeout(fallbackTimersRef.current.get(remotePeerId));
+      fallbackTimersRef.current.delete(remotePeerId);
+      relayPeersRef.current.delete(remotePeerId);
       setConnectedMap((prev) => (prev[remotePeerId] ? prev : { ...prev, [remotePeerId]: true }));
       void inspectConnectionType(remotePeerId, pc);
       const currentRoom = roomRef.current;
@@ -227,6 +369,8 @@ export function useCompactFieldMultiplayer(callbacks: Callbacks) {
       }
     };
 
+    ch.onopen = handleOpen;
+
     ch.onclose = () => {
       if (ch.label === 'reliable' && reliableRef.current.get(remotePeerId) === ch) {
         reliableRef.current.delete(remotePeerId);
@@ -237,7 +381,7 @@ export function useCompactFieldMultiplayer(callbacks: Callbacks) {
       const hasAnyOpen =
         reliableRef.current.get(remotePeerId)?.readyState === 'open' ||
         unreliableRef.current.get(remotePeerId)?.readyState === 'open';
-      if (!hasAnyOpen) {
+      if (!hasAnyOpen && !relayPeersRef.current.has(remotePeerId)) {
         setConnectedMap((prev) => {
           if (!prev[remotePeerId]) return prev;
           const next = { ...prev };
@@ -254,70 +398,30 @@ export function useCompactFieldMultiplayer(callbacks: Callbacks) {
       } catch {
         return;
       }
-      const cb = handlers.current;
-      const selfPeerId = roomRef.current?.peerId;
-      switch (msg.type) {
-        case 'ping':
-          sendOnChannel(unreliableRef.current, remotePeerId, JSON.stringify({ type: 'pong', ts: msg.ts }), 16 * 1024);
-          break;
-        case 'pong': {
-          const rtt = Math.max(1, Math.round(performance.now() - msg.ts));
-          pingsRef.current = { ...pingsRef.current, [remotePeerId]: rtt };
-          setPings(pingsRef.current);
-          break;
-        }
-        case 'pings_sync':
-          pingsRef.current = msg.pings;
-          setPings(msg.pings);
-          break;
-        case 'sync_request':
-          cb.onClientSyncRequest(remotePeerId, msg.username, msg.team);
-          break;
-        case 'client_input':
-          cb.onClientInput(remotePeerId, msg.input);
-          break;
-        case 'match_reset':
-          if ('fullSync' in msg) {
-            cb.onFullSync(msg.fullSync);
-          } else {
-            cb.onHostResetRequest();
-          }
-          break;
-        case 'full_sync':
-          setGameConnection('connected');
-          setError(null);
-          if (!clientMatchStartedRef.current && selfPeerId) {
-            const slot = msg.slots.find((s) => s.peerId === selfPeerId);
-            const fallbackTeam = peersRef.current.find((p) => p.peerId === selfPeerId)?.team ?? 'soviet';
-            clientMatchStartedRef.current = true;
-            cb.onMatchStarted(msg, selfPeerId, slot?.faction ?? fallbackTeam);
-          } else {
-            cb.onFullSync(msg);
-          }
-          break;
-        case 'world_state':
-          cb.onWorldState(msg);
-          break;
-        case 'hit_event':
-          cb.onHitEvent(msg);
-          break;
-        case 'shot_fired':
-          cb.onShotFired(msg);
-          break;
-        case 'slot_replaced':
-          cb.onSlotReplaced(msg);
-          break;
-        case 'tree_knock':
-          cb.onTreeKnock(msg);
-          break;
-      }
+      handleGameMessage(msg, remotePeerId);
     };
+
+    if (ch.readyState === 'open') {
+      handleOpen();
+    }
   }
 
   function createPeerConnection(remotePeerId: string, initiator: boolean): RTCPeerConnection {
     closePeer(remotePeerId);
     const pc = new RTCPeerConnection(ICE_CONFIG);
     pcsRef.current.set(remotePeerId, pc);
+
+    // Automatic relay fallback if P2P DataChannel doesn't open within 3.5s (same as Piano Tiles)
+    const timer = window.setTimeout(() => {
+      if (pcsRef.current.get(remotePeerId) !== pc) return;
+      const hasOpenDc =
+        reliableRef.current.get(remotePeerId)?.readyState === 'open' ||
+        unreliableRef.current.get(remotePeerId)?.readyState === 'open';
+      if (!hasOpenDc) {
+        activateRelayFallback(remotePeerId);
+      }
+    }, 3500);
+    fallbackTimersRef.current.set(remotePeerId, timer);
 
     pc.onicecandidate = (event) => {
       const active = roomRef.current;
@@ -330,17 +434,19 @@ export function useCompactFieldMultiplayer(callbacks: Callbacks) {
       }).catch(() => undefined);
     };
 
+    pc.oniceconnectionstatechange = () => {
+      if (pcsRef.current.get(remotePeerId) !== pc) return;
+      if (pc.iceConnectionState === 'failed' || pc.iceConnectionState === 'disconnected') {
+        activateRelayFallback(remotePeerId);
+      }
+    };
+
     pc.onconnectionstatechange = () => {
       if (pcsRef.current.get(remotePeerId) !== pc) return;
       if (pc.connectionState === 'connected') {
         void inspectConnectionType(remotePeerId, pc);
-      } else if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
-        setConnectedMap((prev) => {
-          if (!prev[remotePeerId]) return prev;
-          const next = { ...prev };
-          delete next[remotePeerId];
-          return next;
-        });
+      } else if (pc.connectionState === 'failed') {
+        activateRelayFallback(remotePeerId);
       }
     };
 
@@ -472,15 +578,11 @@ export function useCompactFieldMultiplayer(callbacks: Callbacks) {
             clientMatchStartedRef.current = false;
             setGameConnection('connecting');
             if (currentHostId) {
-              sendOnChannel(
-                reliableRef.current,
-                currentHostId,
-                JSON.stringify({
-                  type: 'sync_request',
-                  team: selfPeer?.team ?? 'soviet',
-                  username: selfPeer?.username ?? 'Player',
-                }),
-              );
+              sendReliableMessage(currentHostId, {
+                type: 'sync_request',
+                team: selfPeer?.team ?? 'soviet',
+                username: selfPeer?.username ?? 'Player',
+              });
             }
           }
         }
@@ -490,6 +592,24 @@ export function useCompactFieldMultiplayer(callbacks: Callbacks) {
     for (const name of ['connected', 'peers-updated', 'peer-joined', 'peer-left', 'host-changed', 'room-status']) {
       es.addEventListener(name, (e) => applyRoomEvent(e as MessageEvent<string>, name));
     }
+
+    es.addEventListener('relay', (event) => {
+      if (eventSourceRef.current !== es || roomRef.current?.peerId !== myPeerId) return;
+      const data = JSON.parse((event as MessageEvent<string>).data) as {
+        fromPeerId?: string;
+        message?: GameMessage;
+      };
+      if (!data.fromPeerId || !data.message) return;
+      const hasOpenDc =
+        reliableRef.current.get(data.fromPeerId)?.readyState === 'open' ||
+        unreliableRef.current.get(data.fromPeerId)?.readyState === 'open';
+      if (!hasOpenDc) {
+        relayPeersRef.current.add(data.fromPeerId);
+        setConnectedMap((prev) => (prev[data.fromPeerId!] ? prev : { ...prev, [data.fromPeerId!]: true }));
+        setConnectionTypes((prev) => (prev[data.fromPeerId!] ? prev : { ...prev, [data.fromPeerId!]: 'relay' }));
+      }
+      handleGameMessage(data.message, data.fromPeerId);
+    });
 
     es.addEventListener('signal', (event) => {
       if (eventSourceRef.current !== es || roomRef.current?.peerId !== myPeerId) return;
@@ -577,11 +697,11 @@ export function useCompactFieldMultiplayer(callbacks: Callbacks) {
     if (!roomCode || !myPeerId || !isHost) return;
     const timer = window.setInterval(() => {
       const now = performance.now();
-      const pingMsg = JSON.stringify({ type: 'ping', ts: now });
-      for (const [peerId, ch] of unreliableRef.current.entries()) {
-        if (ch.readyState === 'open') {
-          ch.send(pingMsg);
-        }
+      const pingMsg: GameMessage = { type: 'ping', ts: now };
+      const pingStr = JSON.stringify(pingMsg);
+      for (const peer of peersRef.current) {
+        if (peer.peerId === myPeerId) continue;
+        sendUnreliableMessage(peer.peerId, pingMsg, pingStr, 16 * 1024);
       }
       const nextPings: Record<string, number> = { [myPeerId]: 1 };
       for (const p of peersRef.current) {
@@ -591,9 +711,11 @@ export function useCompactFieldMultiplayer(callbacks: Callbacks) {
       }
       pingsRef.current = nextPings;
       setPings(nextPings);
-      const syncMsg = JSON.stringify({ type: 'pings_sync', source: 'game', pings: nextPings });
-      for (const peerId of reliableRef.current.keys()) {
-        sendOnChannel(reliableRef.current, peerId, syncMsg, 64 * 1024);
+      const syncMsg: GameMessage = { type: 'pings_sync', source: 'game', pings: nextPings };
+      const syncStr = JSON.stringify(syncMsg);
+      for (const peer of peersRef.current) {
+        if (peer.peerId === myPeerId) continue;
+        sendReliableMessage(peer.peerId, syncMsg, syncStr);
       }
     }, 1500);
     return () => window.clearInterval(timer);
@@ -606,15 +728,11 @@ export function useCompactFieldMultiplayer(callbacks: Callbacks) {
     const timer = window.setInterval(() => {
       if (clientMatchStartedRef.current) return;
       const selfPeer = peersRef.current.find((p) => p.peerId === myPeerId);
-      sendOnChannel(
-        reliableRef.current,
-        hostPeerId,
-        JSON.stringify({
-          type: 'sync_request',
-          team: selfPeer?.team ?? 'soviet',
-          username: selfPeer?.username ?? 'Player',
-        }),
-      );
+      sendReliableMessage(hostPeerId, {
+        type: 'sync_request',
+        team: selfPeer?.team ?? 'soviet',
+        username: selfPeer?.username ?? 'Player',
+      });
     }, 1000);
     return () => window.clearInterval(timer);
   }, [roomCode, myPeerId, isHost, roomStatus, hostPeerId]);
@@ -695,8 +813,9 @@ export function useCompactFieldMultiplayer(callbacks: Callbacks) {
 
   function broadcastWorldState(packet: WorldStatePacket) {
     const payload = JSON.stringify(packet);
-    for (const peerId of unreliableRef.current.keys()) {
-      sendOnChannel(unreliableRef.current, peerId, payload, 32 * 1024);
+    for (const peer of peersRef.current) {
+      if (peer.peerId === myPeerId) continue;
+      sendUnreliableMessage(peer.peerId, packet, payload, 32 * 1024);
     }
   }
 
@@ -704,25 +823,27 @@ export function useCompactFieldMultiplayer(callbacks: Callbacks) {
     packet: ShotFiredPacket | HitEventPacket | TreeKnockPacket | SlotReplacedPacket | MatchResetPacket,
   ) {
     const payload = JSON.stringify(packet);
-    for (const peerId of reliableRef.current.keys()) {
-      sendOnChannel(reliableRef.current, peerId, payload);
+    for (const peer of peersRef.current) {
+      if (peer.peerId === myPeerId) continue;
+      sendReliableMessage(peer.peerId, packet, payload);
     }
   }
 
   function sendFullSyncToPeer(targetPeerId: string, packet: FullSyncPacket) {
-    sendOnChannel(reliableRef.current, targetPeerId, JSON.stringify(packet));
+    sendReliableMessage(targetPeerId, packet);
   }
 
   function broadcastFullSync(packet: FullSyncPacket) {
     const payload = JSON.stringify(packet);
-    for (const peerId of reliableRef.current.keys()) {
-      sendOnChannel(reliableRef.current, peerId, payload);
+    for (const peer of peersRef.current) {
+      if (peer.peerId === myPeerId) continue;
+      sendReliableMessage(peer.peerId, packet, payload);
     }
   }
 
   function sendClientInput(input: RemoteClientInput) {
     if (!hostPeerId || isHost) return;
-    sendOnChannel(unreliableRef.current, hostPeerId, JSON.stringify({ type: 'client_input', input }), 4096);
+    sendUnreliableMessage(hostPeerId, { type: 'client_input', input }, undefined, 4096);
   }
 
   function resetMatch() {
@@ -731,22 +852,18 @@ export function useCompactFieldMultiplayer(callbacks: Callbacks) {
       return;
     }
     if (hostPeerId) {
-      sendOnChannel(reliableRef.current, hostPeerId, JSON.stringify({ type: 'match_reset' }));
+      sendReliableMessage(hostPeerId, { type: 'match_reset' });
     }
   }
 
   function requestSync() {
     if (!hostPeerId || isHost || !myPeerId) return;
     const selfPeer = peersRef.current.find((p) => p.peerId === myPeerId);
-    sendOnChannel(
-      reliableRef.current,
-      hostPeerId,
-      JSON.stringify({
-        type: 'sync_request',
-        team: selfPeer?.team ?? 'soviet',
-        username: selfPeer?.username ?? 'Player',
-      }),
-    );
+    sendReliableMessage(hostPeerId, {
+      type: 'sync_request',
+      team: selfPeer?.team ?? 'soviet',
+      username: selfPeer?.username ?? 'Player',
+    });
   }
 
   return {
