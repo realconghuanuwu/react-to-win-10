@@ -136,3 +136,13 @@ export function buildRtcEventsUrl(roomCode: string, peerId: string): string {
   const params = new URLSearchParams({ peerId, token });
   return `${base}/api/rtc/rooms/${roomCode}/events?${params.toString()}`;
 }
+
+export async function openCompactFieldGameSocket(roomCode: string, peerId: string): Promise<WebSocket> {
+  const path = `/api/rtc/rooms/${encodeURIComponent(roomCode)}`;
+  const { data } = await apiClient.post<{ ticket: string }>(`${path}/game-ticket`, { peerId }, { timeout: 8000 });
+  const base = (apiClient.defaults.baseURL ?? '').replace(/\/+$/, '');
+  const url = new URL(`${base}${path}/game`, window.location.href);
+  url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+  url.search = new URLSearchParams({ peerId, ticket: data.ticket }).toString();
+  return new WebSocket(url);
+}

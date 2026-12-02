@@ -17,6 +17,7 @@ export interface BattleSlot {
 
 export interface RemoteClientInput {
   seq?: number;
+  round?: number;
   throttle: number;
   steer: number;
   aimX: number;
@@ -80,6 +81,7 @@ export interface FullSyncPacket {
   type: 'full_sync';
   seq: number;
   round: number;
+  self?: { ack: number; fireSeq: number; repairSeq: number; fuel: number };
   slots: BattleSlot[];
   tanks: TankNetSnapshot[];
   domination: DominationSnapshot;

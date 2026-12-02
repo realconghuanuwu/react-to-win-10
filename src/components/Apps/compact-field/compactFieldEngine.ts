@@ -903,6 +903,7 @@ export function createCompactField({
 
     onClientInput({
       seq,
+      round: networkRound,
       throttle,
       steer,
       aimX: aimPoint.x,
@@ -1721,6 +1722,7 @@ export function createCompactField({
   }
 
   function applyFullSyncInternal(packet: FullSyncPacket, resetCameraYaw: boolean) {
+    const roundChanged = networkRound !== packet.round;
     networkRound = packet.round;
     lastAppliedWorldSeq = Math.max(lastAppliedWorldSeq, packet.seq);
     clientLossTracker.reset();
@@ -1730,6 +1732,13 @@ export function createCompactField({
     reconOffsetYaw = 0;
     slots = packet.slots.map((s) => ({ ...s }));
     syncTankControllersFromSlots();
+    if (roundChanged) resetMatch();
+    if (packet.self) {
+      clientInputSeq = Math.max(clientInputSeq, packet.self.ack);
+      clientFireSeq = Math.max(clientFireSeq, packet.self.fireSeq);
+      clientRepairSeq = Math.max(clientRepairSeq, packet.self.repairSeq);
+      fuelLevel = packet.self.fuel;
+    }
 
     for (const tSnap of packet.tanks) {
       const tank = tanks.find((t) => t.id === tSnap.id);
@@ -1738,6 +1747,7 @@ export function createCompactField({
 
     domination.applySnapshot(packet.domination);
     wrecks.importWrecks(packet.wrecks);
+    if (!roundChanged) battlefield.resetTrees();
     battlefield.applyKnockedPlantKeys(packet.knockedPlants);
 
     killfeed.length = 0;
@@ -1933,6 +1943,7 @@ export function createCompactField({
       syncTankControllersFromSlots();
     },
     updateSlots(nextSlots: BattleSlot[], notice?: { text: string; faction: Faction }) {
+      if (pendingFullSync) pendingFullSync = { ...pendingFullSync, slots: nextSlots };
       slots = nextSlots.map((s) => ({ ...s }));
       syncTankControllersFromSlots();
       if (notice) {

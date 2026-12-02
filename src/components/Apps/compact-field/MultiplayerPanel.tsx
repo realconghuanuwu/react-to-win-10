@@ -233,7 +233,9 @@ export function MultiplayerPanel({
           >
             Rời phòng
           </button>
-          {isHost ? (
+          {roomStatus === 'playing' ? (
+            <span className="mp-wait-host">Đang kết nối máy chủ trận đấu…</span>
+          ) : isHost ? (
             <button
               type="button"
               className="start-battle-btn"
@@ -254,7 +256,7 @@ export function MultiplayerPanel({
     <div className="briefing-card mp-card">
       <div className="mp-browser-header">
         <div>
-          <h2>MULTIPLAYER · WEBRTC (6v6)</h2>
+          <h2>MULTIPLAYER · MÁY CHỦ (6v6)</h2>
           <p className="briefing-sub">Tối đa 12 người/phòng · Thiếu người tự động bù AI · Hỗ trợ vào giữa trận</p>
         </div>
         <button type="button" className="menu-back-btn" onClick={onBack}>

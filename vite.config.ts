@@ -21,6 +21,7 @@ export default defineConfig(({ mode }) => {
         '/api': {
           target: devApiProxy,
           changeOrigin: true,
+          ws: true,
         },
       }
     : ytApiProxy

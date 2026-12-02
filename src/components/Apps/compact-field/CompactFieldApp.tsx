@@ -15,10 +15,14 @@ import {
 import { DeltaForceReticle } from './DeltaForceReticle';
 import { MultiplayerPanel } from './MultiplayerPanel';
 import { TacticalMinimap } from './TacticalMinimap';
-import { useCompactFieldWebRtc } from './useCompactFieldWebRtc';
+import { useCompactFieldMultiplayer } from './useCompactFieldMultiplayer';
 import './compactField.css';
 
 const DRIVE_KEYS = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD']);
+
+function canUseDebugConsole(state: ReturnType<typeof useAuthStore.getState>) {
+  return import.meta.env.DEV && state.user?.userType === 'sadmin';
+}
 
 const STATUS = {
   loading: 'Đang tải chiến trường',
@@ -104,13 +108,13 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
     fullSync: null,
   });
 
-  const rtc = useCompactFieldWebRtc({
-    onMatchStarted: ({ slots, myFaction, isHost, myPeerId }) => {
+  const rtc = useCompactFieldMultiplayer({
+    onMatchStarted: (snapshot, myPeerId, myFaction) => {
       mpSessionRef.current = {
-        networkRole: isHost ? 'host' : 'client',
+        networkRole: 'client',
         peerId: myPeerId,
-        slots,
-        fullSync: null,
+        slots: snapshot.slots,
+        fullSync: snapshot,
       };
       setFaction(myFaction);
       setMapMode('domination');
@@ -124,30 +128,16 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
       setStarted(true);
       lockPointer(viewport.current);
     },
-    onPeerJoinedInMatch: (peer) => {
-      const engine = game.current;
-      if (!engine) return null;
-      const alreadyIn = engine.exportFullSync().slots.some((s) => s.peerId === peer.peerId);
-      const res = engine.replaceAiSlotWithPlayer(peer.peerId, peer.username, peer.team);
-      if (!res) return null;
-      return { slot: res.slot, fullSync: res.fullSync, replaced: !alreadyIn };
-    },
-    onPeerLeftInMatch: (peerId) => {
-      const engine = game.current;
-      if (!engine) return null;
-      const reverted = engine.revertHumanSlotToAi(peerId);
-      if (!reverted) return null;
-      return engine.exportFullSync().slots;
-    },
     onFullSync: (packet) => {
-      if (game.current) {
-        game.current.applyFullSync(packet);
-      } else {
-        mpSessionRef.current.fullSync = packet;
-      }
+      mpSessionRef.current.fullSync = packet;
+      mpSessionRef.current.slots = packet.slots;
+      game.current?.applyFullSync(packet);
     },
     onSlotReplaced: (packet) => {
       game.current?.updateSlots(packet.slots, packet.notice);
+      const session = mpSessionRef.current;
+      session.slots = packet.slots;
+      if (session.fullSync) session.fullSync = { ...session.fullSync, slots: packet.slots };
     },
     onWorldState: (packet) => {
       game.current?.applyWorldState(packet);
@@ -161,17 +151,8 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
     onTreeKnock: (packet) => {
       game.current?.applyRemoteTreeKnock(packet);
     },
-    onClientInput: (peerId, input) => {
-      game.current?.applyClientInput(peerId, input);
-    },
-    onMatchReset: (packet) => {
-      game.current?.applyFullSync(packet.fullSync);
-    },
     onPingsUpdated: (pings) => {
       game.current?.updatePings(pings);
-    },
-    onPromotedToHost: (newHostPeerId, activePeerIds) => {
-      game.current?.promoteToHost(newHostPeerId, activePeerIds);
     },
     onRoomExited: () => {
       if (document.pointerLockElement === viewport.current) {
@@ -191,6 +172,7 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
 
   const isSadmin = useAuthStore((state) => state.user?.userType === 'sadmin');
   const canUseDebugMap = import.meta.env.DEV || isSadmin;
+  const debugConsoleAllowed = useAuthStore(canUseDebugConsole);
 
   const appVolume = useDesktopStore((state) => state.appVolumes['compact-field'] ?? 100);
   const setAppVolume = useDesktopStore((state) => state.setAppVolume);
@@ -214,6 +196,7 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
   }
 
   function setDebugConsole(open: boolean) {
+    if (open && !canUseDebugConsole(useAuthStore.getState())) return;
     debugConsoleOpenRef.current = open;
     setDebugConsoleOpen(open);
     if (open) {
@@ -229,6 +212,13 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
   useEffect(() => {
     pausedRef.current = paused;
   }, [paused]);
+
+  useEffect(() => {
+    if (!debugConsoleAllowed && debugConsoleOpenRef.current) {
+      debugConsoleOpenRef.current = false;
+      setDebugConsoleOpen(false);
+    }
+  }, [debugConsoleAllowed]);
 
   useEffect(() => {
     try {
@@ -274,18 +264,11 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
         setZoomed(nextZoomed);
       },
       onMatchUpdate: setHud,
-      onHostWorldState: (packet) => rtcRef.current.sendWorldState(packet),
-      onHostShotFired: (packet) => rtcRef.current.sendShotFired(packet),
-      onHostHitEvent: (packet) => rtcRef.current.sendHitEvent(packet),
-      onHostTreeKnock: (packet) => rtcRef.current.sendTreeKnock(packet),
       onClientInput: (input) => rtcRef.current.sendClientInput(input),
       onStatus: (nextStatus) => {
         loaded = nextStatus === 'ready';
         setStatus(nextStatus);
-        if (nextStatus === 'ready' && mpSessionRef.current.fullSync) {
-          game.current?.applyFullSync(mpSessionRef.current.fullSync);
-          mpSessionRef.current.fullSync = null;
-        }
+        if (nextStatus === 'ready' && mp.networkRole === 'client') rtcRef.current.requestSync();
       },
     });
 
@@ -309,7 +292,8 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
         return;
       }
       if (!isActive() || event.defaultPrevented) return;
-      if (canUseDebugMap && (event.code === 'Backquote' || event.code === 'F9') && !event.repeat) {
+      if ((event.code === 'Backquote' || event.code === 'F9') && !event.repeat &&
+        canUseDebugConsole(useAuthStore.getState())) {
         event.preventDefault();
         setDebugConsole(!debugConsoleOpenRef.current);
         return;
@@ -505,14 +489,14 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
                 PING{' '}
                 <b
                   className={
-                    !isMultiplayer || rtc.isHost || rtc.myPing <= 60
+                    !isMultiplayer || rtc.myPing <= 60
                       ? 'is-good'
                       : rtc.myPing <= 130
                         ? 'is-warn'
                         : 'is-bad'
                   }
                 >
-                  {isMultiplayer ? (rtc.isHost ? 0 : rtc.myPing) : 0}ms
+                  {isMultiplayer && (rtc.gameConnection !== 'connected' || !rtc.myPing) ? '—' : `${rtc.myPing}ms`}
                 </b>
               </span>
               <span>
@@ -533,7 +517,7 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
             {isMultiplayer && rtc.roomCode && (
               <div className="mp-hud-pill" aria-label="Thông tin phòng trực tuyến">
                 <span>PHÒNG {rtc.roomCode}</span>
-                <b>{rtc.isHost ? 'HOST' : `${rtc.myPing}ms`}</b>
+                <b>{rtc.gameConnection === 'connected' ? 'MÁY CHỦ' : 'ĐANG KẾT NỐI'}</b>
                 <span>{rtc.peers.length}/12 NGƯỜI</span>
               </div>
             )}
@@ -575,7 +559,7 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
                     onClick={() => setMenuScreen('multiplayer')}
                   >
                     <strong>MULTIPLAYER</strong>
-                    <span>Đấu 6v6 WebRTC · Chọn Team · Bù AI &amp; vào giữa trận</span>
+                    <span>Đấu 6v6 trên máy chủ · Chọn Team · Bù AI &amp; vào giữa trận</span>
                   </button>
                   <button
                     type="button"
@@ -1012,10 +996,7 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
                       <button
                         type="button"
                         className="start-battle-btn"
-                        onClick={() => {
-                          const fullSync = game.current?.resetMatchNetwork();
-                          if (fullSync) rtc.sendMatchReset(fullSync.round, fullSync);
-                        }}
+                        onClick={rtc.resetMatch}
                       >
                         Chơi lại (Toàn phòng)
                       </button>
@@ -1049,7 +1030,7 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
           </div>
         )}
 
-        {started && canUseDebugMap && (
+        {started && debugConsoleAllowed && (
           <div className="debug-console-dock">
             {!debugConsoleOpen ? (
               <button
