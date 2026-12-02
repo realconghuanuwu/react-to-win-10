@@ -530,18 +530,24 @@ export function createCompactField({
     for (const snap of snaps) {
       seen.add(snap.id);
       let actor = infantryList.find((inf) => inf.id === snap.id);
-      const isMe = Boolean(localPeerId && snap.peerId === localPeerId);
+      const peerId = snap.peerId !== undefined ? snap.peerId : (actor?.peerId ?? null);
+      const isMe = Boolean(localPeerId && peerId === localPeerId);
       if (!actor) {
-        const specId: InfantryId = snap.faction === 'soviet' ? 'azusa' : 'koharu';
+        const slot = slots.find((s) => s.peerId && `inf-${s.peerId}` === snap.id);
+        const faction = snap.faction ?? slot?.faction;
+        const name = snap.name ?? slot?.name;
+        const assignedTankId = snap.assignedTankId ?? slot?.tankId;
+        if (!faction || !name || !assignedTankId) continue;
+        const specId: InfantryId = faction === 'soviet' ? 'azusa' : 'koharu';
         actor = new InfantryActor(
           snap.id,
-          snap.name,
+          name,
           INFANTRY_SPECS[specId],
           infantryTemplates[specId],
           isMe,
           0,
-          snap.assignedTankId,
-          snap.peerId,
+          assignedTankId,
+          peerId ?? slot?.peerId ?? null,
           weaponTemplates ?? undefined,
         );
         infantryList.push(actor);
@@ -1137,8 +1143,8 @@ export function createCompactField({
       engineOn !== lastSentEngineOn ||
       activeWeapon !== lastSentWeapon;
 
-    if (!force && !controlsChanged && clientInputTimer < 0.033) return;
-    clientInputTimer = force || controlsChanged ? 0 : Math.min(0.033, clientInputTimer - 0.033);
+    if (!force && !controlsChanged && clientInputTimer < 0.05) return;
+    clientInputTimer = force || controlsChanged ? 0 : Math.min(0.05, clientInputTimer - 0.05);
 
     const seq = ++clientInputSeq;
     const predPose = inTank ? player.pose : (localInfantry?.pose ?? player.pose);
@@ -1170,9 +1176,9 @@ export function createCompactField({
       round: networkRound,
       throttle,
       steer,
-      aimX: aimPoint.x,
-      aimY: aimPoint.y,
-      aimZ: aimPoint.z,
+      aimX: Number(aimPoint.x.toFixed(2)),
+      aimY: Number(aimPoint.y.toFixed(2)),
+      aimZ: Number(aimPoint.z.toFixed(2)),
       fireSeq: clientFireSeq,
       fireCoaxHeld,
       activeWeapon,
@@ -1182,7 +1188,7 @@ export function createCompactField({
       jumpSeq: clientJumpSeq,
       stance: myStance,
       sprint: mySprint,
-      camYaw: aimYaw,
+      camYaw: Number(aimYaw.toFixed(4)),
       engineOn,
     });
   }

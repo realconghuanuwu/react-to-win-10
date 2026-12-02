@@ -77,9 +77,9 @@ export const INFANTRY_SPECS: Record<InfantryId, InfantrySpec> = {
 
 export interface InfantryNetSnapshot {
   id: string;
-  name: string;
-  faction: Faction;
-  peerId: string | null;
+  name?: string;
+  faction?: Faction;
+  peerId?: string | null;
   x: number;
   z: number;
   yaw: number;
@@ -91,7 +91,7 @@ export interface InfantryNetSnapshot {
   alive: boolean;
   respawnTimer: number;
   inVehicleId: string | null;
-  assignedTankId: string;
+  assignedTankId?: string;
   kills: number;
   deaths: number;
   assists: number;
@@ -628,13 +628,13 @@ export class InfantryActor {
   applyNetworkSnapshot(snap: InfantryNetSnapshot, immediate = false, skipPose = false) {
     const wasAlive = this.alive;
     const prevVehicle = this.inVehicleId;
-    this.name = snap.name;
-    this.peerId = snap.peerId;
+    if (snap.name !== undefined) this.name = snap.name;
+    if (snap.peerId !== undefined) this.peerId = snap.peerId;
     this.hp = snap.hp;
     this.alive = snap.alive;
     this.respawnTimer = snap.respawnTimer;
     this.inVehicleId = snap.inVehicleId;
-    this.assignedTankId = snap.assignedTankId;
+    if (snap.assignedTankId !== undefined) this.assignedTankId = snap.assignedTankId;
     this.kills = snap.kills;
     this.deaths = snap.deaths;
     this.assists = snap.assists;
