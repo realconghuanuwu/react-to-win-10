@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { createViewportOcclusion } from './viewportOcclusion';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { fetchCachedModelBuffer } from './gltfCache';
 import { SpatialGrid } from './spatialGrid';
@@ -129,9 +130,11 @@ function buildTerrainMesh(): THREE.Mesh {
   geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   geo.computeVertexNormals();
 
-  const mat = new THREE.MeshLambertMaterial({
+  const mat = new THREE.MeshStandardMaterial({
     vertexColors: true,
     map: buildRoadTexture(),
+    roughness: 0.96,
+    metalness: 0.02,
   });
   // Draw the thin markings at screen resolution on the same ground as the road.
   mat.onBeforeCompile = (shader) => {
@@ -671,12 +674,22 @@ function disposeObjectTree(root: THREE.Object3D) {
   disposeMaterialSet(materials);
 }
 
-function normalizeAsset(root: THREE.Object3D, alignToGround = true): NormalizedAsset | null {
+function normalizeAsset(
+  root: THREE.Object3D,
+  alignToGround = true,
+  materialSource?: THREE.Object3D,
+): NormalizedAsset | null {
   root.updateWorldMatrix(true, true);
   const parts: NormalizedAsset = [];
   const totalBox = new THREE.Box3();
+  let missingMaterial = false;
   root.traverse((obj) => {
     if (!(obj instanceof THREE.Mesh)) return;
+    const source = materialSource ? materialSource.getObjectByName(obj.name) : obj;
+    if (!(source instanceof THREE.Mesh)) {
+      missingMaterial = true;
+      return;
+    }
     const geo = obj.geometry.clone();
     geo.applyMatrix4(obj.matrixWorld);
     fixGeometryWinding(geo, obj.matrixWorld.determinant() < 0);
@@ -684,14 +697,18 @@ function normalizeAsset(root: THREE.Object3D, alignToGround = true): NormalizedA
       geo.computeBoundingBox();
       if (geo.boundingBox) totalBox.union(geo.boundingBox);
     }
-    for (const mat of Array.isArray(obj.material) ? obj.material : [obj.material]) {
+    for (const mat of Array.isArray(source.material) ? source.material : [source.material]) {
       if (alignToGround) {
         mat.side = THREE.DoubleSide;
       }
       configureFoliageMaterial(mat);
     }
-    parts.push({ geometry: geo, material: obj.material });
+    parts.push({ geometry: geo, material: source.material });
   });
+  if (missingMaterial) {
+    for (const { geometry } of parts) geometry.dispose();
+    return null;
+  }
   if (alignToGround && Number.isFinite(totalBox.min.y) && totalBox.min.y !== 0) {
     for (const part of parts) part.geometry.translate(0, -totalBox.min.y, 0);
   }
@@ -741,15 +758,13 @@ export interface BattlefieldTerrain {
   dispose: () => void;
 }
 
-function buildScaledGrassGeometry(): THREE.BufferGeometry {
-  // 32 slender, sharp tapered grass blades per tuft (1 crisp triangle per blade for 4x density + high FPS)
+function buildScaledGrassGeometry(bladesPerTuft: number, bladeWidth: number): THREE.BufferGeometry {
   const positions: number[] = [];
   const colors: number[] = [];
   const indices: number[] = [];
 
   const rootCol = new THREE.Color('#4a5a26');
   const tipCol = new THREE.Color('#a4be4d');
-  const bladesPerTuft = 32;
   let vertOffset = 0;
 
   for (let t = 0; t < bladesPerTuft; t++) {
@@ -763,7 +778,7 @@ function buildScaledGrassGeometry(): THREE.BufferGeometry {
     const ang = t * 1.31;
     const cos = Math.cos(ang);
     const sin = Math.sin(ang);
-    const w0 = 0.022;
+    const w0 = 0.022 * bladeWidth;
     const h2 = 0.245 * hScale;
     const lean = 0.045 + (t % 4) * 0.012;
 
@@ -790,8 +805,7 @@ function buildScaledGrassGeometry(): THREE.BufferGeometry {
   return geo;
 }
 
-function buildWheatGeometry(): THREE.BufferGeometry {
-  // 16 wheat stalks per clump: taller straw stems + leaf blades + plump crossed golden wheat ears
+function buildWheatGeometry(stalksPerClump: number, stalkWidth: number): THREE.BufferGeometry {
   const positions: number[] = [];
   const colors: number[] = [];
   const indices: number[] = [];
@@ -800,7 +814,6 @@ function buildWheatGeometry(): THREE.BufferGeometry {
   const stemTopCol = new THREE.Color('#c8a852');
   const earBaseCol = new THREE.Color('#e2c46a');
   const earTipCol = new THREE.Color('#f7e6a0');
-  const stalksPerClump = 16;
   let vertOffset = 0;
 
   for (let t = 0; t < stalksPerClump; t++) {
@@ -813,7 +826,7 @@ function buildWheatGeometry(): THREE.BufferGeometry {
     const ang = t * 1.47;
     const cos = Math.cos(ang);
     const sin = Math.sin(ang);
-    const stemW = 0.011;
+    const stemW = 0.011 * stalkWidth;
     const stemH = 0.30 * hScale;
     const earH = 0.165 * hScale;
     const earMidY = stemH + earH * 0.48;
@@ -840,7 +853,7 @@ function buildWheatGeometry(): THREE.BufferGeometry {
     indices.push(sBase, sBase + 1, sBase + 2);
 
     // Crossed plump wheat ear (2 orthogonal diamond blades so head reads 3D from all angles)
-    const earW = 0.026;
+    const earW = 0.026 * stalkWidth;
     for (let plane = 0; plane < 2; plane++) {
       const pCos = plane === 0 ? cos : -sin;
       const pSin = plane === 0 ? sin : cos;
@@ -881,6 +894,7 @@ const BUSH_VARIANTS = [
 export function buildBattlefield(
   scene: THREE.Scene,
   signal: AbortSignal,
+  occlusion: Pick<ReturnType<typeof createViewportOcclusion>, 'add' | 'markOccluders'>,
   onPlantKnocked?: (key: number, dirX: number, dirZ: number) => void,
 ): BattlefieldTerrain {
   const colliders = getCompoundBuildingColliders();
@@ -893,16 +907,23 @@ export function buildBattlefield(
   const utilityPoles = buildUtilityPoles();
   root.add(
     terrainMesh,
-    utilityPoles.group,
     ruralBuildings,
     buildMilitaryBases(colliders),
     baseHangars,
   );
+  occlusion.markOccluders(root);
+  root.add(utilityPoles.group);
   scene.add(root);
 
   const natureGroup = new THREE.Group();
   scene.add(natureGroup);
-  const plantDetailChunks = new Map<number, { x: number; z: number; near: THREE.Group; far: THREE.Group }>();
+  const plantDetailChunks = new Map<number, {
+    x: number;
+    z: number;
+    near: THREE.Group;
+    far: THREE.Group;
+    bounds: THREE.Box3;
+  }>();
 
   const rand = seededRandom(481516);
   interface KnockablePlant {
@@ -1080,44 +1101,40 @@ export function buildBattlefield(
     }
   }
 
-  // 5. Biome-aware grass and wheat in distance- and frustum-culled chunks
+  // 5. Keep rooted cover at every distance and simplify individual tufts farther away.
   const grassTimeUniform = { value: 0 };
-  const grassCamPosUniform = { value: new THREE.Vector3() };
-  const grassMaxDistUniform = { value: 65 };
 
-  const attachWindAndFade = (mat: THREE.MeshLambertMaterial, swayAmp: number, tipMin: number, tipMax: number) => {
+  const attachWind = (mat: THREE.MeshLambertMaterial, swayAmp: number, tipMin: number, tipMax: number) => {
+    mat.customProgramCacheKey = () => `compact-field-wind-${swayAmp}-${tipMin}-${tipMax}`;
     mat.onBeforeCompile = (shader) => {
       shader.uniforms.uTime = grassTimeUniform;
-      shader.uniforms.uCamPos = grassCamPosUniform;
-      shader.uniforms.uMaxDist = grassMaxDistUniform;
-      shader.vertexShader = `uniform float uTime;\nuniform vec3 uCamPos;\nuniform float uMaxDist;\n${shader.vertexShader}`.replace(
+      shader.vertexShader = `uniform float uTime;\n${shader.vertexShader}`.replace(
         '#include <begin_vertex>',
         `#include <begin_vertex>
         vec4 instPos = instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0);
-        float camDist = length(instPos.xz - uCamPos.xz);
-        float distFade = 1.0 - smoothstep(uMaxDist * 0.65, uMaxDist, camDist);
-        transformed *= distFade;
         float tipWeight = smoothstep(${tipMin.toFixed(2)}, ${tipMax.toFixed(2)}, position.y);
-        float sway = sin(uTime * 1.8 + instPos.x * 0.4 + instPos.z * 0.32) * ${swayAmp.toFixed(3)} * tipWeight * distFade;
+        float sway = sin(uTime * 1.8 + instPos.x * 0.4 + instPos.z * 0.32) * ${swayAmp.toFixed(3)} * tipWeight;
         transformed.x += sway;
         transformed.z += sway * 0.6;`,
       );
     };
   };
 
-  const tallGrassGeo = buildScaledGrassGeometry();
+  const tallGrassGeo = buildScaledGrassGeometry(32, 1);
+  const farGrassGeo = buildScaledGrassGeometry(8, 3);
   const tallGrassMat = new THREE.MeshLambertMaterial({
     vertexColors: true,
     side: THREE.DoubleSide,
   });
-  attachWindAndFade(tallGrassMat, 0.032, 0.02, 0.18);
+  attachWind(tallGrassMat, 0.032, 0.02, 0.18);
 
-  const wheatGeo = buildWheatGeometry();
+  const wheatGeo = buildWheatGeometry(16, 1);
+  const farWheatGeo = buildWheatGeometry(5, 2.5);
   const wheatMat = new THREE.MeshLambertMaterial({
     vertexColors: true,
     side: THREE.DoubleSide,
   });
-  attachWindAndFade(wheatMat, 0.048, 0.04, 0.36);
+  attachWind(wheatMat, 0.048, 0.04, 0.36);
 
   const CHUNKS = 20;
   const chunkSize = (MAP_HALF * 2) / CHUNKS;
@@ -1181,7 +1198,7 @@ export function buildBattlefield(
     }
   }
 
-  // Shuffle each grass chunk so distance-based prefix culling stays spatially uniform
+  // Preserve the seeded random sequence used to place the wheat below.
   for (let b = 0; b < grassBuckets.length; b++) {
     const bucket = grassBuckets[b];
     for (let i = bucket.length - 1; i > 0; i--) {
@@ -1231,28 +1248,27 @@ export function buildBattlefield(
     }
   }
 
-  // Shuffle wheat chunks too so distance-based prefix culling stays spatially uniform
-  for (let b = 0; b < wheatBuckets.length; b++) {
-    const bucket = wheatBuckets[b];
-    for (let i = bucket.length - 1; i > 0; i--) {
-      const j = Math.floor(rand() * (i + 1));
-      const tmp = bucket[i];
-      bucket[i] = bucket[j];
-      bucket[j] = tmp;
-    }
-  }
-
-  const grassChunks: Array<{ inst: THREE.InstancedMesh; fullCount: number; cx: number; cz: number }> = [];
+  const grassChunks: Array<{
+    inst: THREE.InstancedMesh;
+    near: THREE.BufferGeometry;
+    far: THREE.BufferGeometry;
+    cx: number;
+    cz: number;
+  }> = [];
   const grassDummy = new THREE.Object3D();
   const buildFoliageChunks = (
     buckets: GrassItem[][],
-    geo: THREE.BufferGeometry,
+    near: THREE.BufferGeometry,
+    far: THREE.BufferGeometry,
     mat: THREE.MeshLambertMaterial,
   ) => {
+    near.computeBoundingBox();
+    far.computeBoundingBox();
+    far.scale(1, near.boundingBox!.max.y / far.boundingBox!.max.y, 1);
     for (let idx = 0; idx < buckets.length; idx++) {
       const bucket = buckets[idx];
       if (!bucket.length) continue;
-      const inst = new THREE.InstancedMesh(geo, mat, bucket.length);
+      const inst = new THREE.InstancedMesh(near, mat, bucket.length);
       inst.castShadow = false;
       inst.receiveShadow = true;
       inst.frustumCulled = true;
@@ -1268,19 +1284,25 @@ export function buildBattlefield(
       inst.instanceMatrix.needsUpdate = true;
       if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
       inst.computeBoundingSphere();
+      inst.computeBoundingBox();
+      // Cover the wider distant blades and shader wind in both culling bounds.
+      if (inst.boundingSphere) inst.boundingSphere.radius += 0.25;
+      if (inst.boundingBox) occlusion.add(inst, inst.boundingBox.expandByScalar(0.25));
+      inst.geometry = far;
       natureGroup.add(inst);
       const czIdx = Math.floor(idx / CHUNKS);
       const cxIdx = idx % CHUNKS;
       grassChunks.push({
         inst,
-        fullCount: bucket.length,
+        near,
+        far,
         cx: -MAP_HALF + (cxIdx + 0.5) * chunkSize,
         cz: -MAP_HALF + (czIdx + 0.5) * chunkSize,
       });
     }
   };
-  buildFoliageChunks(grassBuckets, tallGrassGeo, tallGrassMat);
-  buildFoliageChunks(wheatBuckets, wheatGeo, wheatMat);
+  buildFoliageChunks(grassBuckets, tallGrassGeo, farGrassGeo, tallGrassMat);
+  buildFoliageChunks(wheatBuckets, wheatGeo, farWheatGeo, wheatMat);
 
   // Build spatial grids for O(1) collision and plant-hit lookups
   const colliderGrid = new SpatialGrid<ObstacleCollider>(12);
@@ -1331,65 +1353,55 @@ export function buildBattlefield(
   const upVec = new THREE.Vector3(0, 1, 0);
 
   void (async () => {
-    const plantPack = fetchCachedModelBuffer(`${base}/gravel-rally-spring.glb`)
+    const loadPlantPack = (file: string) => fetchCachedModelBuffer(`${base}/${file}`)
       .then((buffer) => {
         if (signal.aborted) return null;
         return loader.parseAsync(buffer, '').then((gltf) => gltf.scene);
       })
       .catch(() => null);
-    const [packedScene, lowTrees, lowBushes, rocks] = await Promise.all([
-      plantPack,
-      Promise.all(TREE_VARIANTS.map(([, file]) => loadNormalizedAsset(loader, `${base}/${file}`))),
-      Promise.all(BUSH_VARIANTS.map(([, file]) => loadNormalizedAsset(loader, `${base}/${file}`))),
+    const [packedScene, lodScene, rocks] = await Promise.all([
+      loadPlantPack('gravel-rally-spring.glb'),
+      loadPlantPack('gravel-rally-spring-lod.glb'),
       Promise.all(rockUrls.map((f) => loadNormalizedAsset(loader, `${base}/${f}`))),
     ]);
-    const loadDetail = (variants: ReadonlyArray<readonly [string, string]>) => variants.map(([species]) => {
+    const loadPlants = (variants: ReadonlyArray<readonly [string, string]>) => Promise.all(variants.map(async ([species, file]) => {
       const plant = packedScene?.getObjectByName(species);
       // Packed models already have their pivot at the foot of the trunk.
-      return plant ? normalizeAsset(plant, false) : null;
-    });
-    const trees = loadDetail(TREE_VARIANTS);
-    const bushes = loadDetail(BUSH_VARIANTS);
-    if (packedScene) {
-      packedScene.traverse((obj) => {
+      const detailed = plant ? normalizeAsset(plant, false) : null;
+      const lod = lodScene?.getObjectByName(species);
+      return {
+        near: detailed ?? (signal.aborted ? null : await loadNormalizedAsset(loader, `${base}/${file}`)),
+        far: detailed && plant && lod ? normalizeAsset(lod, false, plant) : null,
+      };
+    }));
+    const [trees, bushes] = await Promise.all([loadPlants(TREE_VARIANTS), loadPlants(BUSH_VARIANTS)]);
+    for (const pack of [packedScene, lodScene]) {
+      pack?.traverse((obj) => {
         if (obj instanceof THREE.Mesh) obj.geometry.dispose();
       });
     }
     if (signal.aborted) {
-      disposeNormalizedAssets([...trees, ...bushes, ...lowTrees, ...lowBushes, ...rocks]);
+      disposeNormalizedAssets([...trees, ...bushes].flatMap(({ near, far }) => [near, far]).concat(rocks));
       return;
     }
 
     const dummy = new THREE.Object3D();
+    const boundPoint = new THREE.Vector3();
     const NATURE_CHUNKS = 8;
     const natureChunkSize = (MAP_HALF * 2) / NATURE_CHUNKS;
 
-    const sizeOf = (asset: NormalizedAsset) => {
-      const bounds = new THREE.Box3();
-      for (const { geometry } of asset) {
-        geometry.computeBoundingBox();
-        if (geometry.boundingBox) bounds.union(geometry.boundingBox);
-      }
-      return bounds.getSize(new THREE.Vector3());
-    };
-
     const spawnChunkedKnockables = (
-      detailed: Array<NormalizedAsset | null>,
-      simplified: Array<NormalizedAsset | null>,
+      assets: Array<{ near: NormalizedAsset | null; far: NormalizedAsset | null }>,
       items: KnockablePlant[],
       castShadow: boolean,
     ) => {
-      for (let k = 0; k < detailed.length; k++) {
-        const nearAsset = detailed[k];
-        const farAsset = simplified[k];
-        const availableAsset = nearAsset ?? farAsset;
-        if (!availableAsset) continue;
-        if (nearAsset && farAsset) {
-          const farSize = sizeOf(farAsset);
-          if (farSize.x > 0 && farSize.y > 0 && farSize.z > 0) {
-            const scale = sizeOf(nearAsset).divide(farSize);
-            for (const { geometry } of farAsset) geometry.scale(scale.x, scale.y, scale.z);
-          }
+      for (const [k, { near: nearAsset, far: farAsset }] of assets.entries()) {
+        if (!nearAsset) continue;
+        let fallRadius = 0;
+        for (const { geometry } of farAsset ?? []) {
+          geometry.computeBoundingSphere();
+          const sphere = geometry.boundingSphere!;
+          fallRadius = Math.max(fallRadius, sphere.center.length() + sphere.radius);
         }
         const buckets: KnockablePlant[][] = Array.from({ length: NATURE_CHUNKS * NATURE_CHUNKS }, () => []);
         for (const p of items) {
@@ -1421,7 +1433,7 @@ export function buildBattlefield(
               group.add(inst);
             }
           };
-          if (nearAsset && farAsset) {
+          if (farAsset) {
             let chunk = plantDetailChunks.get(cell);
             if (!chunk) {
               chunk = {
@@ -1429,6 +1441,7 @@ export function buildBattlefield(
                 z: -MAP_HALF + (Math.floor(cell / NATURE_CHUNKS) + 0.5) * natureChunkSize,
                 near: new THREE.Group(),
                 far: new THREE.Group(),
+                bounds: new THREE.Box3(),
               };
               chunk.near.visible = false;
               natureGroup.add(chunk.near, chunk.far);
@@ -1436,15 +1449,22 @@ export function buildBattlefield(
             }
             addInstances(nearAsset, chunk.near, castShadow);
             addInstances(farAsset, chunk.far, false);
+            // Include the full swept volume of trees tipping over around their roots.
+            for (const plant of subset) {
+              const radius = fallRadius * plant.scale;
+              chunk.bounds.expandByPoint(boundPoint.set(plant.x - radius, plant.y - radius, plant.z - radius));
+              chunk.bounds.expandByPoint(boundPoint.set(plant.x + radius, plant.y + radius, plant.z + radius));
+            }
           } else {
-            addInstances(availableAsset, natureGroup, castShadow);
+            addInstances(nearAsset, natureGroup, castShadow);
           }
         }
       }
     };
 
-    spawnChunkedKnockables(trees, lowTrees, treePlacements, true);
-    spawnChunkedKnockables(bushes, lowBushes, bushPlacements, false);
+    spawnChunkedKnockables(trees, treePlacements, true);
+    spawnChunkedKnockables(bushes, bushPlacements, false);
+    for (const { far, bounds } of plantDetailChunks.values()) occlusion.add(far, bounds);
 
     if (pendingKnockedKeys.size > 0) {
       for (const key of pendingKnockedKeys) {
@@ -1490,7 +1510,11 @@ export function buildBattlefield(
   })();
 
   return {
-    setRuralBuildings: (pack) => placeRuralBuildings(ruralBuildings, baseHangars, pack),
+    setRuralBuildings(pack) {
+      placeRuralBuildings(ruralBuildings, baseHangars, pack);
+      occlusion.markOccluders(ruralBuildings);
+      occlusion.markOccluders(baseHangars);
+    },
     colliders,
     queryColliders: (x, z, radius, out) => colliderGrid.queryRadius(x, z, radius, out),
     testSoftObstacleSegment(ax, ay, az, bx, by, bz, isTracer = false) {
@@ -1550,21 +1574,12 @@ export function buildBattlefield(
           near.visible = dx * dx + dz * dz <= range * range;
           far.visible = !near.visible;
         }
-        const maxDist = zoomed ? 105 : 65;
-        grassCamPosUniform.value.copy(camPos);
-        grassMaxDistUniform.value = maxDist;
-        const cullLimitSq = (maxDist + 24) * (maxDist + 24);
-        for (let i = 0; i < grassChunks.length; i++) {
-          const chunk = grassChunks[i];
-          const dx = chunk.cx - camPos.x;
-          const dz = chunk.cz - camPos.z;
-          const distanceSq = dx * dx + dz * dz;
-          chunk.inst.visible = distanceSq <= cullLimitSq;
-          if (chunk.inst.visible) {
-            // Instances are already shuffled, so a prefix stays evenly scattered.
-            const density = 1 - 0.82 * THREE.MathUtils.smoothstep(Math.sqrt(distanceSq), 26, maxDist);
-            chunk.inst.count = Math.ceil(chunk.fullCount * density);
-          }
+        const range = zoomed ? 75 : 42;
+        for (const { inst, near, far, cx, cz } of grassChunks) {
+          const dx = Math.max(0, Math.abs(cx - camPos.x) - chunkSize / 2);
+          const dz = Math.max(0, Math.abs(cz - camPos.z) - chunkSize / 2);
+          const threshold = range + (inst.geometry === near ? 5 : 0);
+          inst.geometry = dx * dx + dz * dz <= threshold * threshold ? near : far;
         }
       }
 
@@ -1692,8 +1707,10 @@ export function buildBattlefield(
       disposeObjectTree(root);
       disposeObjectTree(natureGroup);
       tallGrassGeo.dispose();
+      farGrassGeo.dispose();
       tallGrassMat.dispose();
       wheatGeo.dispose();
+      farWheatGeo.dispose();
       wheatMat.dispose();
       scene.remove(root, natureGroup);
     },

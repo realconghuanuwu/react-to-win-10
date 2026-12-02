@@ -3,9 +3,12 @@ import { useAuthStore } from '../../../store/useAuthStore';
 import { useDesktopStore } from '../../../store/useDesktopStore';
 import {
   createCompactField,
+  DEFAULT_FPS_LIMIT,
+  FPS_LIMITS,
   type BattleSlot,
   type DebugEnemyMode,
   type Faction,
+  type FpsLimit,
   type FullSyncPacket,
   type MapMode,
   type MatchHudSnapshot,
@@ -93,6 +96,16 @@ type MenuScreen = 'main' | 'single' | 'multiplayer' | 'settings' | 'debug';
 type HangarMode = 'single' | 'multiplayer' | 'debug';
 
 const SENSITIVITY_STORAGE_KEY = 'compact-field-mouse-sensitivity';
+const FPS_LIMIT_STORAGE_KEY = 'compact-field-fps-limit';
+
+function loadFpsLimit(): FpsLimit {
+  try {
+    const stored = Number(window.localStorage.getItem(FPS_LIMIT_STORAGE_KEY));
+    return FPS_LIMITS.find((limit) => limit === stored) ?? DEFAULT_FPS_LIMIT;
+  } catch {
+    return DEFAULT_FPS_LIMIT;
+  }
+}
 
 function loadMouseSensitivity(): number {
   try {
@@ -132,6 +145,8 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
   const [debugConsoleOpen, setDebugConsoleOpen] = useState(false);
   const [debugEnemyMode, setDebugEnemyMode] = useState<DebugEnemyMode>('idle');
   const [mouseSensitivity, setMouseSensitivity] = useState<number>(loadMouseSensitivity);
+  const [fpsLimit, setFpsLimit] = useState(loadFpsLimit);
+  const fpsLimitRef = useRef(fpsLimit);
   const [faction, setFaction] = useState<Faction>('soviet');
   const [started, setStarted] = useState(false);
   const [paused, setPaused] = useState(false);
@@ -433,6 +448,7 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
     game.current = createCompactField({
       viewport: viewport.current,
       faction,
+      fpsLimit: fpsLimitRef.current,
       mapMode,
       networkRole: mp.networkRole,
       myPeerId: mp.peerId,
@@ -612,6 +628,30 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
     lockPointer(viewport.current);
   }
 
+  const fpsLimitSetting = (
+    <label className="setting-row setting-inline">
+      <span className="setting-label">FPS limit</span>
+      <select
+        className="setting-select"
+        value={fpsLimit}
+        onChange={(event) => {
+          const nextLimit = FPS_LIMITS.find((limit) => String(limit) === event.target.value);
+          if (nextLimit === undefined) return;
+          fpsLimitRef.current = nextLimit;
+          setFpsLimit(nextLimit);
+          game.current?.setFpsLimit(nextLimit);
+          try {
+            window.localStorage.setItem(FPS_LIMIT_STORAGE_KEY, String(nextLimit));
+          } catch {
+            // The setting still applies for the current session.
+          }
+        }}
+      >
+        {FPS_LIMITS.map((limit) => <option key={limit} value={limit}>{limit} FPS</option>)}
+      </select>
+    </label>
+  );
+
   return (
     <div ref={appRoot} className="compact-field" data-touch={touchMode} lang="en"
       onPointerDownCapture={(event) => { if (event.pointerType === 'touch') setTouchMode(true); }}
@@ -764,7 +804,7 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
             <div className="perf-hud-pill" aria-label="Performance and network stats">
               <span>
                 FPS{' '}
-                <b className={(hud?.fps ?? 60) >= 50 ? 'is-good' : (hud?.fps ?? 60) >= 30 ? 'is-warn' : 'is-bad'}>
+                <b className={(hud?.fps ?? 60) >= Math.min(50, fpsLimit * 0.9) ? 'is-good' : (hud?.fps ?? 60) >= 30 ? 'is-warn' : 'is-bad'}>
                   {hud?.fps ?? 0}
                 </b>
               </span>
@@ -1191,6 +1231,7 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
                         onChange={(e) => setMouseSensitivity(Number(e.target.value))}
                       />
                     </label>
+                    {fpsLimitSetting}
                     <div className="setting-row setting-inline">
                       <div className="setting-label">
                         <span>Fullscreen mode</span>
@@ -1295,6 +1336,7 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
                   </button>
                 </div>
               )}
+              {fpsLimitSetting}
               <div className="pause-actions">
                 <button
                   type="button"

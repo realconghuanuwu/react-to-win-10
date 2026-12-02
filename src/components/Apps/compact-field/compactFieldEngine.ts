@@ -3,6 +3,7 @@ import type { GLTF } from 'three/addons/loaders/GLTFLoader.js';
 import { clearAiBrain, computeAiCommand, resetAiState } from './aiController';
 import { createDominationSystem, type DominationSnapshot } from './domination';
 import { loadCachedGltf } from './gltfCache';
+import { createViewportOcclusion } from './viewportOcclusion';
 import {
   INFANTRY_SPECS,
   INFANTRY_WEAPON_URLS,
@@ -39,6 +40,9 @@ export type WeaponSlot = 'cannon' | 'coax';
 export type InfantryAimMode = 'noscope' | 'soft' | 'ads';
 export type MapMode = 'domination' | 'debug';
 export type DebugEnemyMode = 'idle' | 'patrol' | 'ai';
+export const FPS_LIMITS = [30, 60, 120, 144, 165, 240, 360] as const;
+export type FpsLimit = (typeof FPS_LIMITS)[number];
+export const DEFAULT_FPS_LIMIT = 60;
 
 export interface MinimapUnit {
   id: string;
@@ -155,6 +159,7 @@ export interface MatchHudSnapshot {
 interface FieldOptions {
   viewport: HTMLDivElement;
   faction: Faction;
+  fpsLimit?: FpsLimit;
   mapMode?: MapMode;
   networkRole?: NetworkRole;
   myPeerId?: string | null;
@@ -200,6 +205,7 @@ function disposeSceneResources(root: THREE.Object3D) {
 export function createCompactField({
   viewport,
   faction,
+  fpsLimit = DEFAULT_FPS_LIMIT,
   mapMode = 'domination',
   networkRole: initialNetworkRole = 'offline',
   myPeerId: initialPeerId = null,
@@ -266,6 +272,7 @@ export function createCompactField({
   viewport.append(renderer.domElement);
 
   const scene = new THREE.Scene();
+  const occlusion = createViewportOcclusion(renderer, scene);
   scene.background = new THREE.Color('#cbd1cf');
   scene.fog = new THREE.FogExp2('#cbd1cf', 0.0028);
   scene.add(new THREE.HemisphereLight('#e9eeed', '#4c533c', 1.9));
@@ -1014,7 +1021,7 @@ export function createCompactField({
     syncSun();
     frameCamera(1, 0);
     emitHud();
-    renderer.render(scene, camera);
+    occlusion.render(camera);
   }
 
   function raymarchTerrain(ray: THREE.Ray, maxDist: number): number | null {
@@ -1395,7 +1402,7 @@ export function createCompactField({
     camera.aspect = width / height;
     updateFov();
     renderer.setSize(width, height, false);
-    renderer.render(scene, camera);
+    occlusion.render(camera);
   }
 
   resize();
@@ -1698,7 +1705,7 @@ export function createCompactField({
   }
 
   function renderFrame(now: number) {
-    renderer.render(scene, camera);
+    occlusion.render(camera);
     fpsFrames++;
     const elapsedMs = now - fpsWindowStart;
     if (elapsedMs >= 500) {
@@ -1708,18 +1715,19 @@ export function createCompactField({
     }
   }
 
-  const frameIntervalMs = 1000 / 60;
-  let nextFrameAt = 0;
+  let frameIntervalMs = 1000 / fpsLimit;
+  let nextFrameAt: number | undefined;
   let previousFrame: number | undefined;
   renderer.setAnimationLoop((now) => {
     if (!player || !battlefield) return;
     if (networkRole === 'offline' && (!isActive() || document.hidden)) {
       if (previousFrame !== undefined) stop();
       previousFrame = undefined;
+      nextFrameAt = undefined;
       return;
     }
 
-    if (previousFrame === undefined) {
+    if (nextFrameAt === undefined) {
       nextFrameAt = now;
       fpsFrames = 0;
       fpsWindowStart = now;
@@ -2334,7 +2342,7 @@ export function createCompactField({
     await nextFrame();
     if (controller.signal.aborted) return;
 
-    battlefield = buildBattlefield(scene, controller.signal, (key, dx, dz) => {
+    battlefield = buildBattlefield(scene, controller.signal, occlusion, (key, dx, dz) => {
       if (networkRole === 'host') {
         onHostTreeKnock?.({ type: 'tree_knock', key, dx, dz });
       }
@@ -2634,6 +2642,10 @@ export function createCompactField({
 
   return {
     reset: resetMatch,
+    setFpsLimit(limit: FpsLimit) {
+      frameIntervalMs = 1000 / limit;
+      nextFrameAt = undefined;
+    },
     orbit(dx: number, dy: number) {
       if (!player || !isActive()) return;
       const cdx = THREE.MathUtils.clamp(dx, -90, 90);
@@ -2664,7 +2676,7 @@ export function createCompactField({
       if (zoomed) zoomed = false;
       updateFov();
       frameCamera(1, 0);
-      renderer.render(scene, camera);
+      occlusion.render(camera);
       onViewChange?.(viewMode, zoomed);
       emitHud();
       return viewMode;
@@ -2680,7 +2692,7 @@ export function createCompactField({
           }
           updateFov();
           frameCamera(1, 0);
-          renderer.render(scene, camera);
+          occlusion.render(camera);
           onViewChange?.(infantryAimMode === 'ads' ? '1p' : '3p', infantryAimMode !== 'noscope');
           emitHud();
           return infantryAimMode !== 'noscope';
@@ -2690,7 +2702,7 @@ export function createCompactField({
       zoomed = !zoomed;
       updateFov();
       frameCamera(1, 0);
-      renderer.render(scene, camera);
+      occlusion.render(camera);
       onViewChange?.(viewMode, zoomed);
       emitHud();
       return zoomed;
@@ -3307,6 +3319,7 @@ export function createCompactField({
       wrecks.dispose();
       sound.dispose();
       sun.shadow.dispose();
+      occlusion.dispose();
       disposeSceneResources(scene);
       renderer.dispose();
       renderer.domElement.remove();
