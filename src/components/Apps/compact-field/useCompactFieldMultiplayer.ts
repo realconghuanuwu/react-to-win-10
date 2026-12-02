@@ -212,7 +212,8 @@ export function useCompactFieldMultiplayer(callbacks: Callbacks) {
   function sendReliableMessage(targetPeerId: string, message: GameMessage, serialized?: string) {
     const payload = serialized ?? JSON.stringify(message);
     if (sendOnChannel(reliableRef.current, targetPeerId, payload)) return;
-    if (!relayPeersRef.current.has(targetPeerId)) return;
+    const isHandshake = message.type === 'sync_request' || message.type === 'full_sync';
+    if (!relayPeersRef.current.has(targetPeerId) && !isHandshake) return;
     const active = roomRef.current;
     if (!active) return;
     void sendRtcRelay(active.roomCode, {
@@ -244,10 +245,8 @@ export function useCompactFieldMultiplayer(callbacks: Callbacks) {
 
   function activateRelayFallback(remotePeerId: string) {
     if (relayPeersRef.current.has(remotePeerId)) return;
-    const hasOpenDc =
-      reliableRef.current.get(remotePeerId)?.readyState === 'open' ||
-      unreliableRef.current.get(remotePeerId)?.readyState === 'open';
-    if (hasOpenDc) return;
+    const hasOpenReliable = reliableRef.current.get(remotePeerId)?.readyState === 'open';
+    if (hasOpenReliable) return;
 
     relayPeersRef.current.add(remotePeerId);
     setConnectedMap((prev) => (prev[remotePeerId] ? prev : { ...prev, [remotePeerId]: true }));
@@ -342,9 +341,11 @@ export function useCompactFieldMultiplayer(callbacks: Callbacks) {
     }
 
     const handleOpen = () => {
-      window.clearTimeout(fallbackTimersRef.current.get(remotePeerId));
-      fallbackTimersRef.current.delete(remotePeerId);
-      relayPeersRef.current.delete(remotePeerId);
+      if (ch.label === 'reliable') {
+        window.clearTimeout(fallbackTimersRef.current.get(remotePeerId));
+        fallbackTimersRef.current.delete(remotePeerId);
+        relayPeersRef.current.delete(remotePeerId);
+      }
       setConnectedMap((prev) => (prev[remotePeerId] ? prev : { ...prev, [remotePeerId]: true }));
       void inspectConnectionType(remotePeerId, pc);
       const currentRoom = roomRef.current;
@@ -411,13 +412,11 @@ export function useCompactFieldMultiplayer(callbacks: Callbacks) {
     const pc = new RTCPeerConnection(ICE_CONFIG);
     pcsRef.current.set(remotePeerId, pc);
 
-    // Automatic relay fallback if P2P DataChannel doesn't open within 3.5s (same as Piano Tiles)
+    // Automatic relay fallback if reliable DataChannel doesn't open within 3.5s (same as Piano Tiles)
     const timer = window.setTimeout(() => {
       if (pcsRef.current.get(remotePeerId) !== pc) return;
-      const hasOpenDc =
-        reliableRef.current.get(remotePeerId)?.readyState === 'open' ||
-        unreliableRef.current.get(remotePeerId)?.readyState === 'open';
-      if (!hasOpenDc) {
+      const hasOpenReliable = reliableRef.current.get(remotePeerId)?.readyState === 'open';
+      if (!hasOpenReliable) {
         activateRelayFallback(remotePeerId);
       }
     }, 3500);
