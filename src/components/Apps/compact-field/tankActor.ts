@@ -191,6 +191,7 @@ export class TankActor {
 
   private readonly hitboxes: ArmorBox[] = [];
   private readonly marker: THREE.Sprite;
+  private readonly trackBatches: Array<{ mesh: THREE.InstancedMesh; links: THREE.Mesh[] }> = [];
   private netTarget: {
     x: number;
     z: number;
@@ -399,6 +400,29 @@ export class TankActor {
     this.marker.position.set(0, 1.55, 0);
     this.marker.scale.set(0.55, 0.55, 0.55);
     this.marker.visible = false;
+    for (const side of ['L', 'R']) {
+      const track = model.getObjectByName(`Track_${side}`);
+      if (!track) continue;
+      const links = track.children.filter(
+        (child): child is THREE.Mesh => child instanceof THREE.Mesh && child.name.startsWith(`Tread_${side}_`),
+      );
+      const first = links[0];
+      if (links.length < 2 || links.some((link) => link.geometry !== first.geometry || link.material !== first.material)) continue;
+
+      const mesh = new THREE.InstancedMesh(first.geometry, first.material, links.length);
+      mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      mesh.castShadow = mesh.receiveShadow = true;
+      // The original links still supply exact face normals for the aim readout.
+      mesh.raycast = () => {};
+      for (const link of links) link.visible = false;
+      track.add(mesh);
+      this.trackBatches.push({ mesh, links });
+    }
+    this.syncTrackBatches();
+    for (const { mesh } of this.trackBatches) {
+      mesh.computeBoundingSphere();
+      if (mesh.boundingSphere) mesh.boundingSphere.radius += 0.25;
+    }
     this.root.add(this.marker);
 
     this.spawn();
@@ -549,7 +573,23 @@ export class TankActor {
     this.leftTrack.setEffectiveTimeScale(this.leftSpeed / this.referenceSpeed);
     this.rightTrack.setEffectiveTimeScale(this.rightSpeed / this.referenceSpeed);
     this.mixer.update(dt);
+    this.syncTrackBatches();
     this.syncTransform();
+  }
+
+  private syncTrackBatches() {
+    for (const { mesh, links } of this.trackBatches) {
+      for (let i = 0; i < links.length; i++) {
+        links[i].updateMatrix();
+        mesh.setMatrixAt(i, links[i].matrix);
+      }
+      mesh.instanceMatrix.needsUpdate = true;
+    }
+  }
+
+  dispose() {
+    this.mixer.stopAllAction();
+    for (const { mesh } of this.trackBatches) mesh.dispose();
   }
 
   setCustomSpawn(x: number, z: number, yaw: number) {
@@ -828,6 +868,7 @@ export class TankActor {
     this.leftTrack.setEffectiveTimeScale(this.leftSpeed / this.referenceSpeed);
     this.rightTrack.setEffectiveTimeScale(this.rightSpeed / this.referenceSpeed);
     this.mixer.update(dt);
+    this.syncTrackBatches();
     this.syncTransform();
     return linearSpeed;
   }

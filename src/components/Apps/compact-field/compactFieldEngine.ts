@@ -1697,14 +1697,7 @@ export function createCompactField({
     }
   }
 
-  const renderIntervalMs = 1000 / 60;
-  let nextRenderAt = 0;
-
   function renderFrame(now: number) {
-    // Allow for timestamp jitter on displays running at exactly 60 Hz.
-    if (now + 0.5 < nextRenderAt) return;
-    if (now - nextRenderAt >= renderIntervalMs) nextRenderAt = now;
-    nextRenderAt += renderIntervalMs;
     renderer.render(scene, camera);
     fpsFrames++;
     const elapsedMs = now - fpsWindowStart;
@@ -1715,6 +1708,8 @@ export function createCompactField({
     }
   }
 
+  const frameIntervalMs = 1000 / 60;
+  let nextFrameAt = 0;
   let previousFrame: number | undefined;
   renderer.setAnimationLoop((now) => {
     if (!player || !battlefield) return;
@@ -1723,6 +1718,16 @@ export function createCompactField({
       previousFrame = undefined;
       return;
     }
+
+    if (previousFrame === undefined) {
+      nextFrameAt = now;
+      fpsFrames = 0;
+      fpsWindowStart = now;
+    }
+    // Keep the frame deadline on cadence when a display refresh arrives late.
+    const timeFromDeadline = now - nextFrameAt;
+    if (timeFromDeadline < -1) return;
+    nextFrameAt += (1 + Math.max(0, Math.floor(timeFromDeadline / frameIntervalMs))) * frameIntervalMs;
 
     const inputActive = isActive() && !document.hidden;
     if (!inputActive && networkRole !== 'offline') {
@@ -3294,7 +3299,7 @@ export function createCompactField({
       controller.abort();
       observer.disconnect();
       renderer.setAnimationLoop(null);
-      for (const t of tanks) t.mixer.stopAllAction();
+      for (const t of tanks) t.dispose();
       for (const inf of infantryList) inf.mixer.stopAllAction();
       battlefield?.dispose();
       domination.dispose();

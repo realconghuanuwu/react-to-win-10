@@ -129,11 +129,9 @@ function buildTerrainMesh(): THREE.Mesh {
   geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   geo.computeVertexNormals();
 
-  const mat = new THREE.MeshStandardMaterial({
+  const mat = new THREE.MeshLambertMaterial({
     vertexColors: true,
     map: buildRoadTexture(),
-    roughness: 0.96,
-    metalness: 0.02,
   });
   // Draw the thin markings at screen resolution on the same ground as the road.
   mat.onBeforeCompile = (shader) => {
@@ -663,6 +661,7 @@ function disposeObjectTree(root: THREE.Object3D) {
   const materials = new Set<THREE.Material>();
   root.traverse((obj) => {
     if (!(obj instanceof THREE.Mesh)) return;
+    if (obj instanceof THREE.InstancedMesh) obj.dispose();
     geometries.add(obj.geometry);
     for (const mat of Array.isArray(obj.material) ? obj.material : [obj.material]) {
       materials.add(mat);
@@ -903,6 +902,7 @@ export function buildBattlefield(
 
   const natureGroup = new THREE.Group();
   scene.add(natureGroup);
+  const plantDetailChunks = new Map<number, { x: number; z: number; near: THREE.Group; far: THREE.Group }>();
 
   const rand = seededRandom(481516);
   interface KnockablePlant {
@@ -1080,10 +1080,10 @@ export function buildBattlefield(
     }
   }
 
-  // 5. Biome-aware, track-height grass carpet & rowed wheat plots in 12x12 distance- & frustum-culled chunks
+  // 5. Biome-aware grass and wheat in distance- and frustum-culled chunks
   const grassTimeUniform = { value: 0 };
   const grassCamPosUniform = { value: new THREE.Vector3() };
-  const grassMaxDistUniform = { value: 85.0 };
+  const grassMaxDistUniform = { value: 65 };
 
   const attachWindAndFade = (mat: THREE.MeshLambertMaterial, swayAmp: number, tipMin: number, tipMax: number) => {
     mat.onBeforeCompile = (shader) => {
@@ -1337,26 +1337,26 @@ export function buildBattlefield(
         return loader.parseAsync(buffer, '').then((gltf) => gltf.scene);
       })
       .catch(() => null);
-    const loadPlants = (variants: ReadonlyArray<readonly [string, string]>) =>
-      Promise.all(variants.map(async ([species, fallback]) => {
-        const plant = (await plantPack)?.getObjectByName(species);
-        // Packed models already have their pivot at the foot of the trunk.
-        return (plant && normalizeAsset(plant, false))
-          || loadNormalizedAsset(loader, `${base}/${fallback}`);
-      }));
-    const [trees, bushes, rocks] = await Promise.all([
-      loadPlants(TREE_VARIANTS),
-      loadPlants(BUSH_VARIANTS),
+    const [packedScene, lowTrees, lowBushes, rocks] = await Promise.all([
+      plantPack,
+      Promise.all(TREE_VARIANTS.map(([, file]) => loadNormalizedAsset(loader, `${base}/${file}`))),
+      Promise.all(BUSH_VARIANTS.map(([, file]) => loadNormalizedAsset(loader, `${base}/${file}`))),
       Promise.all(rockUrls.map((f) => loadNormalizedAsset(loader, `${base}/${f}`))),
     ]);
-    const packedScene = await plantPack;
+    const loadDetail = (variants: ReadonlyArray<readonly [string, string]>) => variants.map(([species]) => {
+      const plant = packedScene?.getObjectByName(species);
+      // Packed models already have their pivot at the foot of the trunk.
+      return plant ? normalizeAsset(plant, false) : null;
+    });
+    const trees = loadDetail(TREE_VARIANTS);
+    const bushes = loadDetail(BUSH_VARIANTS);
     if (packedScene) {
       packedScene.traverse((obj) => {
         if (obj instanceof THREE.Mesh) obj.geometry.dispose();
       });
     }
     if (signal.aborted) {
-      disposeNormalizedAssets([...trees, ...bushes, ...rocks]);
+      disposeNormalizedAssets([...trees, ...bushes, ...lowTrees, ...lowBushes, ...rocks]);
       return;
     }
 
@@ -1364,14 +1364,33 @@ export function buildBattlefield(
     const NATURE_CHUNKS = 8;
     const natureChunkSize = (MAP_HALF * 2) / NATURE_CHUNKS;
 
+    const sizeOf = (asset: NormalizedAsset) => {
+      const bounds = new THREE.Box3();
+      for (const { geometry } of asset) {
+        geometry.computeBoundingBox();
+        if (geometry.boundingBox) bounds.union(geometry.boundingBox);
+      }
+      return bounds.getSize(new THREE.Vector3());
+    };
+
     const spawnChunkedKnockables = (
-      assets: Array<NormalizedAsset | null>,
+      detailed: Array<NormalizedAsset | null>,
+      simplified: Array<NormalizedAsset | null>,
       items: KnockablePlant[],
       castShadow: boolean,
     ) => {
-      for (let k = 0; k < assets.length; k++) {
-        const asset = assets[k];
-        if (!asset) continue;
+      for (let k = 0; k < detailed.length; k++) {
+        const nearAsset = detailed[k];
+        const farAsset = simplified[k];
+        const availableAsset = nearAsset ?? farAsset;
+        if (!availableAsset) continue;
+        if (nearAsset && farAsset) {
+          const farSize = sizeOf(farAsset);
+          if (farSize.x > 0 && farSize.y > 0 && farSize.z > 0) {
+            const scale = sizeOf(nearAsset).divide(farSize);
+            for (const { geometry } of farAsset) geometry.scale(scale.x, scale.y, scale.z);
+          }
+        }
         const buckets: KnockablePlant[][] = Array.from({ length: NATURE_CHUNKS * NATURE_CHUNKS }, () => []);
         for (const p of items) {
           if (p.kind !== k) continue;
@@ -1380,33 +1399,52 @@ export function buildBattlefield(
           buckets[cz * NATURE_CHUNKS + cx].push(p);
         }
 
-        for (const subset of buckets) {
+        for (const [cell, subset] of buckets.entries()) {
           if (!subset.length) continue;
-          for (const part of asset) {
-            const inst = new THREE.InstancedMesh(part.geometry, part.material, subset.length);
-            inst.castShadow = castShadow;
-            inst.receiveShadow = true;
-            inst.frustumCulled = true;
-            for (let idx = 0; idx < subset.length; idx++) {
-              const item = subset[idx];
-              item.instIdx = idx;
-              item.meshes.push(inst);
-              dummy.position.set(item.x, item.y, item.z);
-              dummy.rotation.set(0, item.rotY, 0);
-              dummy.scale.setScalar(item.scale);
-              dummy.updateMatrix();
-              inst.setMatrixAt(idx, dummy.matrix);
+          const addInstances = (asset: NormalizedAsset, group: THREE.Group, shadow: boolean) => {
+            for (const part of asset) {
+              const inst = new THREE.InstancedMesh(part.geometry, part.material, subset.length);
+              inst.castShadow = shadow;
+              inst.receiveShadow = true;
+              for (let idx = 0; idx < subset.length; idx++) {
+                const item = subset[idx];
+                item.instIdx = idx;
+                item.meshes.push(inst);
+                dummy.position.set(item.x, item.y, item.z);
+                dummy.rotation.set(0, item.rotY, 0);
+                dummy.scale.setScalar(item.scale);
+                dummy.updateMatrix();
+                inst.setMatrixAt(idx, dummy.matrix);
+              }
+              inst.instanceMatrix.needsUpdate = true;
+              inst.computeBoundingSphere();
+              group.add(inst);
             }
-            inst.instanceMatrix.needsUpdate = true;
-            inst.computeBoundingSphere();
-            natureGroup.add(inst);
+          };
+          if (nearAsset && farAsset) {
+            let chunk = plantDetailChunks.get(cell);
+            if (!chunk) {
+              chunk = {
+                x: -MAP_HALF + (cell % NATURE_CHUNKS + 0.5) * natureChunkSize,
+                z: -MAP_HALF + (Math.floor(cell / NATURE_CHUNKS) + 0.5) * natureChunkSize,
+                near: new THREE.Group(),
+                far: new THREE.Group(),
+              };
+              chunk.near.visible = false;
+              natureGroup.add(chunk.near, chunk.far);
+              plantDetailChunks.set(cell, chunk);
+            }
+            addInstances(nearAsset, chunk.near, castShadow);
+            addInstances(farAsset, chunk.far, false);
+          } else {
+            addInstances(availableAsset, natureGroup, castShadow);
           }
         }
       }
     };
 
-    spawnChunkedKnockables(trees, treePlacements, true);
-    spawnChunkedKnockables(bushes, bushPlacements, false);
+    spawnChunkedKnockables(trees, lowTrees, treePlacements, true);
+    spawnChunkedKnockables(bushes, lowBushes, bushPlacements, false);
 
     if (pendingKnockedKeys.size > 0) {
       for (const key of pendingKnockedKeys) {
@@ -1505,7 +1543,14 @@ export function buildBattlefield(
       grassTimeUniform.value = timeSec;
 
       if (camPos) {
-        const maxDist = zoomed ? 135 : 85;
+        for (const { x, z, near, far } of plantDetailChunks.values()) {
+          const dx = x - camPos.x;
+          const dz = z - camPos.z;
+          const range = (zoomed ? 110 : 70) + (near.visible ? 10 : 0);
+          near.visible = dx * dx + dz * dz <= range * range;
+          far.visible = !near.visible;
+        }
+        const maxDist = zoomed ? 105 : 65;
         grassCamPosUniform.value.copy(camPos);
         grassMaxDistUniform.value = maxDist;
         const cullLimitSq = (maxDist + 24) * (maxDist + 24);
@@ -1517,7 +1562,7 @@ export function buildBattlefield(
           chunk.inst.visible = distanceSq <= cullLimitSq;
           if (chunk.inst.visible) {
             // Instances are already shuffled, so a prefix stays evenly scattered.
-            const density = 1 - 0.60 * THREE.MathUtils.smoothstep(Math.sqrt(distanceSq), 42, 85);
+            const density = 1 - 0.82 * THREE.MathUtils.smoothstep(Math.sqrt(distanceSq), 26, maxDist);
             chunk.inst.count = Math.ceil(chunk.fullCount * density);
           }
         }
