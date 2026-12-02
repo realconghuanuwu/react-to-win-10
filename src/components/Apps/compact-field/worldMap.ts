@@ -69,7 +69,7 @@ export function intersectSegmentVerticalCylinder(
   return t;
 }
 
-export type BuildingKind = 'cottage' | 'barn' | 'warehouse' | 'bunker' | 'wall';
+export type BuildingKind = 'shop' | 'house' | 'cabin' | 'trailer';
 
 export interface BuildingDef {
   x: number;
@@ -78,10 +78,19 @@ export interface BuildingDef {
   h: number;
   d: number;
   rotY: number;
-  kind?: BuildingKind;
+  kind: BuildingKind;
+  model: string;
 }
 
+type DirtSegment = readonly [ax: number, az: number, bx: number, bz: number, halfWidth?: number];
+
 export const MAP_HALF = 300;
+export const TERRAIN_SEGMENTS = 320;
+export const ROAD_CURVE = {
+  broadAmplitude: 18, broadFrequency: 0.011,
+  shortAmplitude: 8, shortFrequency: 0.025,
+} as const;
+
 export const ROAD_HALF_WIDTH = 3.4;
 export const DIRT_HALF_WIDTH = 2.25;
 
@@ -126,7 +135,7 @@ export function getMilitaryBaseColliders(): ObstacleCollider[] {
         list.push({ x: BASE_GATE_X * s, z, radius: 0.75, height: 2.2 });
       }
     }
-    // Compound side walls (z = ±BASE_HALF_Z)
+    // Compound side walls (z = Ã‚Â±BASE_HALF_Z)
     for (let x = BASE_GATE_X + 2.5; x <= BASE_BACK_X - 2.5; x += 2.5) {
       list.push({ x: x * s, z: -BASE_HALF_Z, radius: 0.75, height: 2.2 });
       list.push({ x: x * s, z: BASE_HALF_Z, radius: 0.75, height: 2.2 });
@@ -164,8 +173,63 @@ export const SPAWN_POINTS: Record<Faction, ReadonlyArray<{ x: number; z: number;
   ],
 };
 
+// Storefronts sit back from the pavement with short dirt access aprons.
+function roadsideBuilding(
+  z: number, side: -1 | 1, kind: 'house' | 'shop', model: string, w: number, d: number, h: number,
+): BuildingDef {
+  const heading = Math.atan2(getRoadCenterX(z + 1) - getRoadCenterX(z - 1), 2);
+  return {
+    x: getRoadCenterX(z) + side * (ROAD_HALF_WIDTH + 3.4 + d * 0.5),
+    z, w, h, d, rotY: heading - side * Math.PI / 2, kind, model,
+  };
+}
+
+const roadsideBuildings = [
+  roadsideBuilding(-102, 1, 'house', 'Rural_HouseOld_1', 5.2, 5.9, 3.6),
+  roadsideBuilding(-86, 1, 'shop', 'Rural_Diner_1', 9.4, 4.6, 2.7),
+  roadsideBuilding(-71, 1, 'shop', 'Rural_StoreSmall_2', 4.8, 9.9, 2.9),
+  roadsideBuilding(-53, 1, 'shop', 'Rural_StoreSmall_7', 4.1, 10.7, 2.5),
+  roadsideBuilding(-36, 1, 'shop', 'Rural_Diner_2', 8.0, 4.7, 2.9),
+  roadsideBuilding(-17, -1, 'house', 'Rural_WoodenBuilding_2', 5.4, 5.9, 3.3),
+  roadsideBuilding(16, 1, 'shop', 'Rural_StoreSmall_5', 4.2, 10.1, 3.0),
+  roadsideBuilding(30, 1, 'shop', 'Rural_StoreSmall_6', 6.1, 10.8, 3.0),
+  roadsideBuilding(46, 1, 'house', 'Rural_WoodenBuilding_1', 8.4, 6.9, 4.1),
+  roadsideBuilding(65, -1, 'house', 'Rural_HouseOld_1', 5.2, 5.9, 3.6),
+  roadsideBuilding(80, -1, 'shop', 'Rural_Diner_2', 8.0, 4.7, 2.9),
+];
+
+const westernForestBuildings: readonly BuildingDef[] = [
+  { x: -232, z: -49, w: 5.4, h: 3.3, d: 5.9, rotY: 1.05, kind: 'cabin', model: 'Rural_WoodenBuilding_2' },
+  { x: -236, z: -70, w: 2.8, h: 2.6, d: 7.6, rotY: 1.25, kind: 'trailer', model: 'Rural_TrailerH_1' },
+  { x: -208, z: -124, w: 4.7, h: 2.4, d: 8, rotY: Math.PI, kind: 'trailer', model: 'Rural_UnmobileHome_1' },
+  { x: -223, z: -151, w: 5.2, h: 3.6, d: 5.9, rotY: -0.25, kind: 'cabin', model: 'Rural_HouseOld_1' },
+];
+
+export const COMPOUND_BUILDINGS: readonly BuildingDef[] = [
+  ...roadsideBuildings,
+  ...westernForestBuildings,
+  ...westernForestBuildings.map((b) => ({ ...b, x: -b.x, z: -b.z, rotY: b.rotY + Math.PI })),
+];
+
+const westernForestTrails: readonly DirtSegment[] = [
+  [-202, -6, -214, -28, 1.35],
+  [-214, -28, -224, -48, 1.35],
+  [-224, -48, -227, -70, 1.35],
+  [-227, -70, -231, -76, 1.35],
+  [-158, -112, -181, -120, 1.35],
+  [-181, -120, -203, -132, 1.35],
+  [-203, -132, -224, -143, 1.35],
+];
+
+const westernForestDriveways: readonly DirtSegment[] = [
+  [-224, -48, -229.4, -47.5, 1.15],
+  [-227, -70, -232.4, -68.8, 1.15],
+  [-203, -132, -208, -128, 1.15],
+  [-224, -143, -224.4, -148.2, 1.15],
+];
+
 // Point-symmetric curved dirt road network preventing base-to-point direct sightlines
-export const DIRT_SEGMENTS: ReadonlyArray<readonly [number, number, number, number]> = [
+export const DIRT_SEGMENTS: readonly DirtSegment[] = [
   // West (Soviet) approaches
   [-240, 0, -202, -6],      // Soviet gate -> west fork (curves around screening hill)
   [-202, -6, -152, -24],    // -> west ridge pass
@@ -199,68 +263,15 @@ export const DIRT_SEGMENTS: ReadonlyArray<readonly [number, number, number, numb
   [96, -58, 74, 58],        // C -> D industrial cut
   [74, 58, 54, 126],        // -> D
   [54, 126, 24, 184],       // -> D
-];
-
-// 46 balanced compounds: central crossroads village, checkpoint bunkers, B/C hamlets, A farmland village & D industrial depot
-export const COMPOUND_BUILDINGS: readonly BuildingDef[] = [
-  // 1. Central Crossroads Town (0, 0)
-  { x: -13, z: -12, w: 6.4, h: 2.5, d: 4.2, rotY: 0.08, kind: 'cottage' },
-  { x: -24, z: -9, w: 8.5, h: 3.1, d: 5.2, rotY: -0.15, kind: 'barn' },
-  { x: -16.5, z: -24, w: 6.5, h: 1.4, d: 0.7, rotY: 0.1, kind: 'wall' },
-  { x: 13, z: 12, w: 6.4, h: 2.5, d: 4.2, rotY: 0.08 + Math.PI, kind: 'cottage' },
-  { x: 24, z: 9, w: 8.5, h: 3.1, d: 5.2, rotY: -0.15 + Math.PI, kind: 'barn' },
-  { x: 16.5, z: 24, w: 6.5, h: 1.4, d: 0.7, rotY: 0.1 + Math.PI, kind: 'wall' },
-  { x: 16, z: -26, w: 7.4, h: 2.9, d: 4.8, rotY: 1.42, kind: 'warehouse' },
-  { x: -16, z: 26, w: 7.4, h: 2.9, d: 4.8, rotY: 1.42 + Math.PI, kind: 'warehouse' },
-
-  // 2. West Screening Checkpoint (-166, 26) & East Screening Checkpoint (+166, -26)
-  { x: -172, z: 22, w: 5.6, h: 1.9, d: 4.2, rotY: -0.35, kind: 'bunker' },
-  { x: -160, z: 32, w: 5.6, h: 1.9, d: 4.2, rotY: 0.25, kind: 'bunker' },
-  { x: -176, z: 38, w: 7.2, h: 2.6, d: 4.4, rotY: 0.4, kind: 'warehouse' },
-  { x: -162, z: 12, w: 7.5, h: 1.35, d: 0.7, rotY: 0.85, kind: 'wall' },
-  { x: -150, z: 26, w: 5.0, h: 2.2, d: 3.4, rotY: -0.5, kind: 'cottage' },
-
-  { x: 172, z: -22, w: 5.6, h: 1.9, d: 4.2, rotY: -0.35 + Math.PI, kind: 'bunker' },
-  { x: 160, z: -32, w: 5.6, h: 1.9, d: 4.2, rotY: 0.25 + Math.PI, kind: 'bunker' },
-  { x: 176, z: -38, w: 7.2, h: 2.6, d: 4.4, rotY: 0.4 + Math.PI, kind: 'warehouse' },
-  { x: 162, z: -12, w: 7.5, h: 1.35, d: 0.7, rotY: 0.85 + Math.PI, kind: 'wall' },
-  { x: 150, z: -26, w: 5.0, h: 2.2, d: 3.4, rotY: -0.5 + Math.PI, kind: 'cottage' },
-
-  // 3. West Ridge Hamlet around B (-96, 58) & East Hill Garrison around C (+96, -58)
-  { x: -75, z: 66, w: 5.8, h: 2.4, d: 3.8, rotY: -0.4, kind: 'cottage' },
-  { x: -116, z: 60, w: 8.2, h: 3.0, d: 4.8, rotY: 1.45, kind: 'barn' },
-  { x: -108, z: 77, w: 5.2, h: 2.2, d: 3.5, rotY: 0.65, kind: 'cottage' },
-  { x: -96, z: 24, w: 5.4, h: 1.85, d: 4.0, rotY: 0.12, kind: 'bunker' },
-  { x: -114, z: 45, w: 6.4, h: 1.35, d: 0.7, rotY: 0.9, kind: 'wall' },
-  { x: -66, z: 51, w: 6.4, h: 1.35, d: 0.7, rotY: 1.25, kind: 'wall' },
-
-  { x: 75, z: -66, w: 5.8, h: 2.4, d: 3.8, rotY: -0.4 + Math.PI, kind: 'cottage' },
-  { x: 116, z: -60, w: 8.2, h: 3.0, d: 4.8, rotY: 1.45 + Math.PI, kind: 'barn' },
-  { x: 108, z: -77, w: 5.2, h: 2.2, d: 3.5, rotY: 0.65 + Math.PI, kind: 'cottage' },
-  { x: 96, z: -24, w: 5.4, h: 1.85, d: 4.0, rotY: 0.12 + Math.PI, kind: 'bunker' },
-  { x: 114, z: -45, w: 6.4, h: 1.35, d: 0.7, rotY: 0.9 + Math.PI, kind: 'wall' },
-  { x: 66, z: -51, w: 6.4, h: 1.35, d: 0.7, rotY: 1.25 + Math.PI, kind: 'wall' },
-
-  // 4. North Farming Village around A (-24, -184) & South Tank Depot around D (+24, +184)
-  { x: 8, z: -186, w: 6.2, h: 2.4, d: 4.0, rotY: 0.15, kind: 'cottage' },
-  { x: 14, z: -195, w: 9.0, h: 3.2, d: 5.4, rotY: -0.1, kind: 'barn' },
-  { x: 2, z: -162, w: 6.8, h: 1.35, d: 0.7, rotY: 0.3, kind: 'wall' },
-  { x: -46, z: -196, w: 8.6, h: 3.0, d: 5.0, rotY: 0.45, kind: 'barn' },
-  { x: -42, z: -166, w: 5.4, h: 2.2, d: 3.6, rotY: -0.25, kind: 'cottage' },
-  { x: -20, z: -206, w: 5.6, h: 1.9, d: 4.0, rotY: 0.05, kind: 'bunker' },
-
-  { x: -8, z: 186, w: 6.2, h: 2.4, d: 4.0, rotY: 0.15 + Math.PI, kind: 'cottage' },
-  { x: -14, z: 195, w: 9.0, h: 3.2, d: 5.4, rotY: -0.1 + Math.PI, kind: 'warehouse' },
-  { x: -2, z: 162, w: 6.8, h: 1.35, d: 0.7, rotY: 0.3 + Math.PI, kind: 'wall' },
-  { x: 46, z: 196, w: 8.6, h: 3.0, d: 5.0, rotY: 0.45 + Math.PI, kind: 'warehouse' },
-  { x: 42, z: 166, w: 5.4, h: 2.2, d: 3.6, rotY: -0.25 + Math.PI, kind: 'cottage' },
-  { x: 20, z: 206, w: 5.6, h: 1.9, d: 4.0, rotY: 0.05 + Math.PI, kind: 'bunker' },
-
-  // 5. Highway Outposts
-  { x: -34, z: -86, w: 6.0, h: 2.3, d: 3.8, rotY: 0.2, kind: 'cottage' },
-  { x: -27, z: -76, w: 5.2, h: 1.85, d: 3.8, rotY: -0.35, kind: 'bunker' },
-  { x: 34, z: 86, w: 6.0, h: 2.3, d: 3.8, rotY: 0.2 + Math.PI, kind: 'cottage' },
-  { x: 27, z: 76, w: 5.2, h: 1.85, d: 3.8, rotY: -0.35 + Math.PI, kind: 'bunker' },
+  ...westernForestTrails,
+  ...westernForestTrails.map(([ax, az, bx, bz, width]): DirtSegment => [-ax, -az, -bx, -bz, width]),
+  ...westernForestDriveways,
+  ...westernForestDriveways.map(([ax, az, bx, bz, width]): DirtSegment => [-ax, -az, -bx, -bz, width]),
+  ...roadsideBuildings.map(({ x, z, d, rotY, w }): DirtSegment => [
+    getRoadCenterX(z) + Math.sign(x - getRoadCenterX(z)) * (ROAD_HALF_WIDTH - 0.4), z,
+    x + Math.sin(rotY) * d * 0.5, z + Math.cos(rotY) * d * 0.5,
+    Math.min(3.4, w * 0.45),
+  ]),
 ];
 
 export const FARMLAND_RECTS = {
@@ -271,7 +282,8 @@ export const FARMLAND_RECTS = {
 } as const;
 
 export function getRoadCenterX(z: number): number {
-  return 18 * Math.sin(z * 0.011) + 8 * Math.sin(z * 0.025);
+  return ROAD_CURVE.broadAmplitude * Math.sin(z * ROAD_CURVE.broadFrequency)
+    + ROAD_CURVE.shortAmplitude * Math.sin(z * ROAD_CURVE.shortFrequency);
 }
 
 function distToSegment(px: number, pz: number, ax: number, az: number, bx: number, bz: number): number {
@@ -286,8 +298,8 @@ function distToSegment(px: number, pz: number, ax: number, az: number, bx: numbe
 
 export function getDirtTrailDistance(x: number, z: number): number {
   let minD = Infinity;
-  for (const [ax, az, bx, bz] of DIRT_SEGMENTS) {
-    const d = distToSegment(x, z, ax, az, bx, bz);
+  for (const [ax, az, bx, bz, halfWidth = DIRT_HALF_WIDTH] of DIRT_SEGMENTS) {
+    const d = distToSegment(x, z, ax, az, bx, bz) + DIRT_HALF_WIDTH - halfWidth;
     if (d < minD) minD = d;
   }
   return minD;
@@ -324,7 +336,7 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
   return t * t * (3 - 2 * t);
 }
 
-export function getTerrainHeight(x: number, z: number): number {
+function getBaseTerrainHeight(x: number, z: number): number {
   // Broad, sweeping point-symmetric rolling hills across 600x600 terrain
   const broadHill1 = Math.cos(x * 0.0115) * Math.cos(z * 0.0105) * 3.8;
   const broadHill2 = Math.sin(x * 0.019) * Math.sin(z * 0.017) * 2.1;
@@ -344,26 +356,11 @@ export function getTerrainHeight(x: number, z: number): number {
   const southFarmFactor = smoothstep(75, 115, z) * (1 - smoothstep(75, 130, Math.abs(x)));
   h = THREE.MathUtils.lerp(h, 1.85 + Math.cos(x * 0.02) * 0.35, southFarmFactor * 0.78);
 
-  // Smooth central highway corridor
-  const roadDist = Math.abs(x - getRoadCenterX(z));
-  const roadBlend = 1 - smoothstep(ROAD_HALF_WIDTH + 1.4, ROAD_HALF_WIDTH + 13.0, roadDist);
-  const roadHeight = 2.0 + Math.cos(z * 0.014) * 0.95;
-  h = THREE.MathUtils.lerp(h, roadHeight, roadBlend);
-
   // Flatten Central Crossroads village pad gently
   const centerDist = Math.hypot(x, z);
   if (centerDist < 38) {
     const b = 1 - smoothstep(20, 38, centerDist);
     h = THREE.MathUtils.lerp(h, 2.75, b * 0.92);
-  }
-
-  // Subtle roadside ditch/berm along dirt trails
-  const dirtDist = getDirtTrailDistance(x, z);
-  if (dirtDist < DIRT_HALF_WIDTH + 4.5) {
-    const bedFlatten = 1 - smoothstep(DIRT_HALF_WIDTH * 0.8, DIRT_HALF_WIDTH + 3.2, dirtDist);
-    const ditchDip = (1 - smoothstep(DIRT_HALF_WIDTH + 0.3, DIRT_HALF_WIDTH + 1.8, dirtDist)) * 0.14;
-    const bankRise = Math.exp(-Math.pow((dirtDist - (DIRT_HALF_WIDTH + 2.1)) / 1.1, 2)) * 0.22;
-    h = h - ditchDip * bedFlatten + bankRise;
   }
 
   // Flatten capture pads gently so flags/tanks sit cleanly
@@ -389,6 +386,130 @@ export function getTerrainHeight(x: number, z: number): number {
   }
 
   return h;
+}
+
+function highwayHeight(z: number): number {
+  return 2.0 + Math.cos(z * 0.014) * 0.95;
+}
+
+function gradeHighway(x: number, z: number, ground: number): number {
+  const offset = Math.abs(x - getRoadCenterX(z));
+  const blend = 1 - smoothstep(ROAD_HALF_WIDTH + 1.25, ROAD_HALF_WIDTH + 12, offset);
+  return THREE.MathUtils.lerp(ground, highwayHeight(z), blend);
+}
+
+const BUILDING_PADS = COMPOUND_BUILDINGS.map((b, i) => {
+  let y = highwayHeight(b.z);
+  if (i >= roadsideBuildings.length) {
+    const [x, z] = westernForestDriveways[(i - roadsideBuildings.length) % westernForestDriveways.length];
+    const mirror = b.x < 0 ? 1 : -1;
+    y = getBaseTerrainHeight(x * mirror, z * mirror);
+  }
+  return { ...b, y, cos: Math.cos(b.rotY), sin: Math.sin(b.rotY) };
+});
+
+export function isInsideBuilding(x: number, z: number, margin = 0.75): boolean {
+  return BUILDING_PADS.some((b) => {
+    const dx = x - b.x;
+    const dz = z - b.z;
+    return Math.abs(dx * b.cos - dz * b.sin) < b.w * 0.5 + margin
+      && Math.abs(dx * b.sin + dz * b.cos) < b.d * 0.5 + margin;
+  });
+}
+
+function gradeBuildingPads(x: number, z: number, ground: number): number {
+  let y = ground;
+  for (const b of BUILDING_PADS) {
+    const dx = x - b.x;
+    const dz = z - b.z;
+    if (Math.abs(dx) > b.w + b.d + 4 || Math.abs(dz) > b.w + b.d + 4) continue;
+    const outside = Math.max(
+      Math.abs(dx * b.cos - dz * b.sin) - b.w * 0.5,
+      Math.abs(dx * b.sin + dz * b.cos) - b.d * 0.5,
+    );
+    if (outside < 4) y = THREE.MathUtils.lerp(y, b.y, 1 - smoothstep(0.9, 4, outside));
+  }
+  return y;
+}
+
+function roadAnchorHeight(x: number, z: number): number {
+  return gradeHighway(x, z, gradeBuildingPads(x, z, getBaseTerrainHeight(x, z)));
+}
+
+const DIRT_GRADES = DIRT_SEGMENTS.map(([ax, az, bx, bz, halfWidth = DIRT_HALF_WIDTH], i) => {
+  const dx = bx - ax;
+  const dz = bz - az;
+  const apron = roadsideBuildings[i - (DIRT_SEGMENTS.length - roadsideBuildings.length)];
+  const ay = apron ? highwayHeight(apron.z) : roadAnchorHeight(ax, az);
+  const by = apron ? ay : roadAnchorHeight(bx, bz);
+  const outer = halfWidth + 5.5;
+  return {
+    ax, az, dx, dz, ay, by, halfWidth, outer, invLengthSq: 1 / (dx * dx + dz * dz),
+    minX: Math.min(ax, bx) - outer, maxX: Math.max(ax, bx) + outer,
+    minZ: Math.min(az, bz) - outer, maxZ: Math.max(az, bz) + outer,
+  };
+});
+
+function getGradedTerrainHeight(x: number, z: number): number {
+  let roadHeight = 0;
+  let totalWeight = 0;
+  let roadBlend = 0;
+  for (const road of DIRT_GRADES) {
+    if (x < road.minX || x > road.maxX || z < road.minZ || z > road.maxZ) continue;
+    const t = THREE.MathUtils.clamp(((x - road.ax) * road.dx + (z - road.az) * road.dz) * road.invLengthSq, 0, 1);
+    const distance = Math.hypot(x - road.ax - t * road.dx, z - road.az - t * road.dz);
+    const blend = 1 - smoothstep(road.halfWidth + 1.25, road.outer, distance);
+    const weight = blend / (distance * distance + 0.5);
+    roadHeight += THREE.MathUtils.lerp(road.ay, road.by, t) * weight;
+    totalWeight += weight;
+    roadBlend = Math.max(roadBlend, blend);
+  }
+
+  const ground = getBaseTerrainHeight(x, z);
+  const graded = totalWeight > 0 ? THREE.MathUtils.lerp(ground, roadHeight / totalWeight, roadBlend) : ground;
+  return gradeHighway(x, z, gradeBuildingPads(x, z, graded));
+}
+
+const TERRAIN_ROW = TERRAIN_SEGMENTS + 1;
+const TERRAIN_STEP = MAP_HALF * 2 / TERRAIN_SEGMENTS;
+const TERRAIN_HEIGHTS = new Float32Array(TERRAIN_ROW * TERRAIN_ROW);
+for (let iz = 0; iz < TERRAIN_ROW; iz++) {
+  for (let ix = 0; ix < TERRAIN_ROW; ix++) {
+    TERRAIN_HEIGHTS[iz * TERRAIN_ROW + ix] = getGradedTerrainHeight(ix * TERRAIN_STEP - MAP_HALF, iz * TERRAIN_STEP - MAP_HALF);
+  }
+}
+
+// Physics uses the same triangle heights and diagonal as the rendered terrain grid.
+export function getTerrainHeight(x: number, z: number): number {
+  if (Math.abs(x) > MAP_HALF || Math.abs(z) > MAP_HALF) return getGradedTerrainHeight(x, z);
+  const gx = (x + MAP_HALF) / TERRAIN_STEP;
+  const gz = (z + MAP_HALF) / TERRAIN_STEP;
+  const ix = Math.min(TERRAIN_SEGMENTS - 1, Math.floor(gx));
+  const iz = Math.min(TERRAIN_SEGMENTS - 1, Math.floor(gz));
+  const fx = gx - ix;
+  const fz = gz - iz;
+  const a = iz * TERRAIN_ROW + ix;
+  const right = TERRAIN_HEIGHTS[a + 1];
+  const below = TERRAIN_HEIGHTS[a + TERRAIN_ROW];
+  if (fx + fz <= 1) return (1 - fx - fz) * TERRAIN_HEIGHTS[a] + fx * right + fz * below;
+  return (fx + fz - 1) * TERRAIN_HEIGHTS[a + TERRAIN_ROW + 1] + (1 - fz) * right + (1 - fx) * below;
+}
+
+export function getCompoundBuildingColliders(): ObstacleCollider[] {
+  const colliders: ObstacleCollider[] = [];
+  for (const { x, z, w, d, h, cos, sin } of BUILDING_PADS) {
+    const radius = Math.min(w, d) * 0.48;
+    const nx = Math.max(2, Math.ceil(w / (radius * 1.45)));
+    const nz = Math.max(2, Math.ceil(d / (radius * 1.45)));
+    for (let ix = 0; ix < nx; ix++) {
+      const lx = (ix / (nx - 1) - 0.5) * (w - 2 * radius);
+      for (let iz = 0; iz < nz; iz++) {
+        const lz = (iz / (nz - 1) - 0.5) * (d - 2 * radius);
+        colliders.push({ x: x + lx * cos + lz * sin, z: z - lx * sin + lz * cos, radius, height: h });
+      }
+    }
+  }
+  return colliders;
 }
 
 export function getTerrainNormal(x: number, z: number, out = new THREE.Vector3()): THREE.Vector3 {

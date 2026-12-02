@@ -26,10 +26,10 @@ function canUseDebugConsole(state: ReturnType<typeof useAuthStore.getState>) {
 }
 
 const STATUS = {
-  loading: 'Đang tải chiến trường',
-  ready: 'Sẵn sàng chiến đấu',
-  'model-error': 'Không tải được dữ liệu trận đấu',
-  'webgl-error': 'Trình duyệt chưa chạy được WebGL',
+  loading: 'Loading battlefield',
+  ready: 'Ready for battle',
+  'model-error': 'Could not load match data',
+  'webgl-error': 'WebGL is unavailable in this browser',
 };
 
 const FACTION_CARDS: ReadonlyArray<{
@@ -55,8 +55,8 @@ const FACTION_CARDS: ReadonlyArray<{
     title: 'SOVIET',
     tier: 'V',
     tank: 'T-34',
-    gun: '76mm F-34 · Căn cứ Tây',
-    specs: '51.1 km/h · Nạp đạn 7.0s · HP 820 · DMG 195',
+    gun: '76mm F-34 · West Base',
+    specs: '51.1 km/h · Reload 7.0s · HP 820 · DMG 195',
     stats: {
       firepower: 72,
       hp: 68,
@@ -73,8 +73,8 @@ const FACTION_CARDS: ReadonlyArray<{
     title: 'GERMANY',
     tier: 'VII',
     tank: 'Tiger I',
-    gun: '88mm KwK36 · Căn cứ Đông',
-    specs: '38.0 km/h · Nạp đạn 7.84s · HP 1150 · DMG 250',
+    gun: '88mm KwK36 · East Base',
+    specs: '38.0 km/h · Reload 7.84s · HP 1150 · DMG 250',
     stats: {
       firepower: 92,
       hp: 95,
@@ -132,6 +132,8 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
   const [viewMode, setViewMode] = useState<ViewMode>('3p');
   const [zoomed, setZoomed] = useState(false);
   const [status, setStatus] = useState<keyof typeof STATUS>('loading');
+  const [loadProgress, setLoadProgress] = useState(0);
+  const [loadLabel, setLoadLabel] = useState('Initializing...');
   const [hud, setHud] = useState<MatchHudSnapshot | null>(null);
   const [attempt, setAttempt] = useState(0);
 
@@ -162,6 +164,8 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
       debugConsoleOpenRef.current = false;
       setIsMultiplayer(true);
       setPaused(false);
+      setLoadProgress(4);
+      setLoadLabel('Connecting to match...');
       setStatus('loading');
       setHud(null);
       setStarted(true);
@@ -189,9 +193,6 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
     },
     onTreeKnock: (packet) => {
       game.current?.applyRemoteTreeKnock(packet);
-    },
-    onPingsUpdated: (pings) => {
-      game.current?.updatePings(pings);
     },
     onRoomExited: () => {
       if (document.pointerLockElement === viewport.current) {
@@ -274,6 +275,18 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
   }, []);
 
   useEffect(() => {
+    if (!started || status !== 'loading') return;
+    const timer = window.setInterval(() => {
+      setLoadProgress((prev) => {
+        if (prev >= 92) return prev;
+        const step = prev < 35 ? 3 : prev < 65 ? 2 : 1;
+        return Math.min(92, prev + step);
+      });
+    }, 180);
+    return () => window.clearInterval(timer);
+  }, [started, status]);
+
+  useEffect(() => {
     if (!started || !viewport.current) return;
     const isActive = () => {
       if (pausedRef.current) return false;
@@ -304,6 +317,10 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
       },
       onMatchUpdate: setHud,
       onClientInput: (input) => rtcRef.current.sendClientInput(input),
+      onLoadProgress: (progress, label) => {
+        setLoadProgress((prev) => Math.max(prev, progress));
+        setLoadLabel(label);
+      },
       onStatus: (nextStatus) => {
         loaded = nextStatus === 'ready';
         setStatus(nextStatus);
@@ -437,20 +454,22 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
     setMapMode(hangarMode === 'debug' && canUseDebugMap ? 'debug' : 'domination');
     setDebugEnemyMode(hangarMode === 'debug' && canUseDebugMap ? 'idle' : 'ai');
     setDebugConsole(false);
+    setLoadProgress(4);
+    setLoadLabel('Initializing...');
     setStatus('loading');
     setStarted(true);
     lockPointer(viewport.current);
   }
 
   return (
-    <div ref={appRoot} className="compact-field" lang="vi">
-      <section className="stage" aria-label="Chiến trường Domination">
+    <div ref={appRoot} className="compact-field" lang="en">
+      <section className="stage" aria-label="Domination battlefield">
         <div
           ref={viewport}
           className="viewport"
           data-aiming={started && !paused && !debugConsoleOpen ? 'true' : 'false'}
           data-sniper={viewMode === '1p' || zoomed ? 'true' : 'false'}
-          aria-label="Cảnh 3D xe tăng"
+          aria-label="3D tank scene"
           onContextMenu={(event) => event.preventDefault()}
           onWheel={(event) => {
             if (!started || paused || debugConsoleOpen) return;
@@ -526,12 +545,12 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
               </div>
             </div>
 
-            <div className="capture-strip" aria-label="Trạng thái 4 cứ điểm">
+            <div className="capture-strip" aria-label="Capture point status">
               {hud.domination.zones.map((z) => (
                 <div
                   key={z.id}
                   className={`cap-badge owner-${z.owner}${z.contested ? ' contested' : ''}`}
-                  title={`Cứ điểm ${z.id}: ${z.owner}`}
+                  title={`Capture point ${z.id}: ${z.owner}`}
                 >
                   <span>{z.id}</span>
                   <div className="cap-progress">
@@ -558,7 +577,7 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
         )}
 
         {started && hud && hud.killfeed.length > 0 && (
-          <ul className="killfeed" aria-label="Nhật ký hạ gục">
+          <ul className="killfeed" aria-label="Kill feed">
             {hud.killfeed.map((k) => (
               <li key={k.id} className={`kf-${k.killerFaction}`}>
                 <b>{k.killer}</b> <span>✕</span> {k.victim}
@@ -569,7 +588,7 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
 
         {started && (
           <div className="top-left-hud">
-            <div className="perf-hud-pill" aria-label="Thông số hiệu năng và mạng">
+            <div className="perf-hud-pill" aria-label="Performance and network stats">
               <span>
                 FPS{' '}
                 <b className={(hud?.fps ?? 60) >= 50 ? 'is-good' : (hud?.fps ?? 60) >= 30 ? 'is-warn' : 'is-bad'}>
@@ -580,14 +599,10 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
                 PING{' '}
                 <b
                   className={
-                    !isMultiplayer || rtc.myPing <= 60
-                      ? 'is-good'
-                      : rtc.myPing <= 130
-                        ? 'is-warn'
-                        : 'is-bad'
+                    rtc.myPing ? (rtc.myPing <= 60 ? 'is-good' : rtc.myPing <= 130 ? 'is-warn' : 'is-bad') : undefined
                   }
                 >
-                  {isMultiplayer && (rtc.gameConnection !== 'connected' || !rtc.myPing) ? '—' : `${rtc.myPing}ms`}
+                  {rtc.gameConnection === 'connected' && rtc.myPing ? `${rtc.myPing}ms` : '—'}
                 </b>
               </span>
               <span>
@@ -606,25 +621,72 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
               </span>
             </div>
             {isMultiplayer && rtc.roomCode && (
-              <div className="mp-hud-pill" aria-label="Thông tin phòng trực tuyến">
-                <span>PHÒNG {rtc.roomCode}</span>
-                <b>{rtc.gameConnection === 'connected' ? 'MÁY CHỦ' : 'ĐANG KẾT NỐI'}</b>
-                <span>{rtc.peers.length}/12 NGƯỜI</span>
+              <div className="mp-hud-pill" aria-label="Online room information">
+                <span>ROOM {rtc.roomCode}</span>
+                <b>{rtc.gameConnection === 'connected' ? 'SERVER' : 'CONNECTING'}</b>
+                <span>{rtc.peers.length}/12 PLAYERS</span>
               </div>
             )}
           </div>
         )}
 
         {started && !ready && (
-          <div className="range-label">
-            <p className="status" role="status" data-state={error ? 'error' : status}>{STATUS[status]}</p>
-            {error && (
-              <button className="retry" type="button" onClick={() => {
-                setStatus('loading');
-                setAttempt((value) => value + 1);
-              }}>
-                Tải lại
-              </button>
+          <div className="loading-screen" role="status" aria-live="polite" aria-label="Loading battlefield">
+            <div className="loading-backdrop-grid" aria-hidden="true" />
+            <div className="loading-center">
+              <span className="loading-eyebrow">
+                {mapMode === 'debug' ? 'TEST RANGE' : isMultiplayer ? '6V6 ONLINE DOMINATION' : '4V4 DOMINATION'}
+              </span>
+              <h2>COMPACT FIELD</h2>
+              <p className="loading-sub">
+                {activeFactionCard.title} · {activeFactionCard.tank} ({activeFactionCard.gun})
+              </p>
+              {error && (
+                <div className="loading-error-box">
+                  <p>{STATUS[status]}</p>
+                  <div className="loading-error-actions">
+                    <button
+                      type="button"
+                      className="menu-back-btn"
+                      onClick={() => {
+                        setStarted(false);
+                        setIsMultiplayer(false);
+                        setStatus('loading');
+                        setMenuScreen('main');
+                      }}
+                    >
+                      Return to Hangar
+                    </button>
+                    <button
+                      type="button"
+                      className="start-battle-btn"
+                      onClick={() => {
+                        setLoadProgress(4);
+                        setLoadLabel('Retrying...');
+                        setStatus('loading');
+                        setAttempt((value) => value + 1);
+                      }}
+                    >
+                      Retry
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {!error && (
+              <div className="loading-bottom-bar">
+                <div className="loading-meta-row">
+                  <span className="loading-stage-label">{loadLabel}</span>
+                  <span className="loading-pct">{loadProgress}%</span>
+                </div>
+                <div className="loading-progress-track">
+                  <div className="loading-progress-fill" style={{ width: `${loadProgress}%` }} />
+                </div>
+                <div className="loading-tip">
+                  <span>WASD</span> Drive / Move · <span>LMB</span> Fire · <span>RMB</span> Zoom · <span>F</span> Enter / Exit Tank · <span>R</span> Repair
+                </div>
+              </div>
             )}
           </div>
         )}
@@ -644,7 +706,7 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
                 </div>
                 <div className="hangar-brand-text">
                   <strong>COMPACT FIELD</strong>
-                  <span>DOMINATION · 4 CỨ ĐIỂM</span>
+                  <span>DOMINATION · 4 CAPTURE POINTS</span>
                 </div>
               </div>
 
@@ -654,9 +716,9 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
                   className="hangar-battle-btn"
                   onClick={handleHangarBattleClick}
                 >
-                  {hangarMode === 'multiplayer' ? 'PHÒNG ĐẤU' : 'VÀO TRẬN!'}
+                  {hangarMode === 'multiplayer' ? 'MATCH LOBBY' : 'JOIN BATTLE!'}
                 </button>
-                <div className="hangar-mode-switch" role="group" aria-label="Chế độ chơi">
+                <div className="hangar-mode-switch" role="group" aria-label="Game mode">
                   <button
                     type="button"
                     className={`hangar-mode-btn${hangarMode === 'single' ? ' active' : ''}`}
@@ -696,8 +758,8 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
                 <button
                   type="button"
                   className={`hangar-icon-btn${menuScreen === 'settings' ? ' active' : ''}`}
-                  title="Cài đặt & Điều khiển"
-                  aria-label="Cài đặt & Điều khiển"
+                  title="Settings & Controls"
+                  aria-label="Settings & Controls"
                   onClick={() => setMenuScreen((prev) => (prev === 'settings' ? 'main' : 'settings'))}
                 >
                   <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
@@ -708,8 +770,8 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
                 <button
                   type="button"
                   className={`hangar-icon-btn${isFullscreen ? ' active' : ''}`}
-                  title={isFullscreen ? 'Thoát toàn màn hình' : 'Toàn màn hình'}
-                  aria-label="Toàn màn hình"
+                  title={isFullscreen ? 'Exit fullscreen' : 'Fullscreen'}
+                  aria-label="Fullscreen"
                   onClick={() => {
                     if (document.fullscreenElement) {
                       void document.exitFullscreen?.();
@@ -726,12 +788,12 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
             </header>
 
             {/* Left Vertical Icon Rail */}
-            <nav className="hangar-rail" aria-label="Điều hướng Hangar">
+            <nav className="hangar-rail" aria-label="Hangar navigation">
               <button
                 type="button"
                 className={`hangar-rail-btn${menuScreen === 'main' && hangarMode !== 'debug' ? ' active' : ''}`}
-                title="Hangar · Chơi đơn 4v4"
-                aria-label="Hangar · Chơi đơn 4v4"
+                title="Hangar · Singleplayer 4v4"
+                aria-label="Hangar · Singleplayer 4v4"
                 onClick={() => {
                   setHangarMode('single');
                   setMenuScreen('main');
@@ -744,8 +806,8 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
               <button
                 type="button"
                 className={`hangar-rail-btn${menuScreen === 'multiplayer' || (menuScreen === 'main' && hangarMode === 'multiplayer') ? ' active' : ''}`}
-                title="Multiplayer · Phòng đấu 6v6"
-                aria-label="Multiplayer · Phòng đấu 6v6"
+                title="Multiplayer · 6v6 lobby"
+                aria-label="Multiplayer · 6v6 lobby"
                 onClick={() => {
                   setHangarMode('multiplayer');
                   setMenuScreen('multiplayer');
@@ -761,8 +823,8 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
               <button
                 type="button"
                 className={`hangar-rail-btn${menuScreen === 'settings' ? ' active' : ''}`}
-                title="Cài đặt & Điều khiển"
-                aria-label="Cài đặt & Điều khiển"
+                title="Settings & Controls"
+                aria-label="Settings & Controls"
                 onClick={() => setMenuScreen((prev) => (prev === 'settings' ? 'main' : 'settings'))}
               >
                 <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
@@ -801,7 +863,7 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
             </nav>
 
             {/* Right Compact Tank Spec Strip */}
-            <aside className="hangar-spec-panel" aria-label="Thông số xe tăng">
+            <aside className="hangar-spec-panel" aria-label="Tank stats">
               <div className="hangar-spec-head">
                 <strong>{activeFactionCard.tank}</strong>
                 <span className={`hangar-spec-nation ${activeFactionCard.id}`}>
@@ -811,27 +873,27 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
               <div className="hangar-spec-gun">{activeFactionCard.gun}</div>
               <div className="hangar-stat-list">
                 <div className="hangar-stat-row">
-                  <div className="hangar-stat-label"><span>Hỏa lực</span><b>{activeFactionCard.stats.dmgLabel} DMG</b></div>
+                  <div className="hangar-stat-label"><span>Firepower</span><b>{activeFactionCard.stats.dmgLabel} DMG</b></div>
                   <div className="hangar-stat-track"><i style={{ width: `${activeFactionCard.stats.firepower}%` }} /></div>
                 </div>
                 <div className="hangar-stat-row">
-                  <div className="hangar-stat-label"><span>Sinh tồn</span><b>{activeFactionCard.stats.hpLabel} HP</b></div>
+                  <div className="hangar-stat-label"><span>Survivability</span><b>{activeFactionCard.stats.hpLabel} HP</b></div>
                   <div className="hangar-stat-track"><i style={{ width: `${activeFactionCard.stats.hp}%` }} /></div>
                 </div>
                 <div className="hangar-stat-row">
-                  <div className="hangar-stat-label"><span>Tốc độ</span><b>{activeFactionCard.stats.speedLabel}</b></div>
+                  <div className="hangar-stat-label"><span>Speed</span><b>{activeFactionCard.stats.speedLabel}</b></div>
                   <div className="hangar-stat-track"><i style={{ width: `${activeFactionCard.stats.speed}%` }} /></div>
                 </div>
                 <div className="hangar-stat-row">
-                  <div className="hangar-stat-label"><span>Nạp đạn</span><b>{activeFactionCard.stats.reloadLabel}</b></div>
+                  <div className="hangar-stat-label"><span>Reload</span><b>{activeFactionCard.stats.reloadLabel}</b></div>
                   <div className="hangar-stat-track"><i style={{ width: `${activeFactionCard.stats.reload}%` }} /></div>
                 </div>
               </div>
-              <div className="hangar-orbit-hint">Kéo chuột để xoay · Cuộn để zoom</div>
+              <div className="hangar-orbit-hint">Drag to rotate · Scroll to zoom</div>
             </aside>
 
             {/* Bottom Horizontal Tank Carousel */}
-            <div className="hangar-carousel" role="group" aria-label="Chọn xe tăng">
+            <div className="hangar-carousel" role="group" aria-label="Select a tank">
               {FACTION_CARDS.map((card) => (
                 <button
                   key={card.id}
@@ -909,21 +971,21 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
                 <div className="hangar-modal-card">
                   <div className="hangar-modal-head">
                     <div>
-                      <h2>CÀI ĐẶT &amp; ĐIỀU KHIỂN</h2>
-                      <p className="briefing-sub">Tùy chỉnh âm thanh, độ nhạy chuột và hiển thị</p>
+                      <h2>SETTINGS &amp; CONTROLS</h2>
+                      <p className="briefing-sub">Adjust audio, mouse sensitivity, and display</p>
                     </div>
                     <button
                       type="button"
                       className="menu-back-btn"
                       onClick={() => setMenuScreen('main')}
                     >
-                      Đóng
+                      Close
                     </button>
                   </div>
                   <div className="settings-list">
                     <label className="setting-row">
                       <div className="setting-label">
-                        <span>Âm lượng trò chơi</span>
+                        <span>Game volume</span>
                         <b>{appVolume}%</b>
                       </div>
                       <input
@@ -937,7 +999,7 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
                     </label>
                     <label className="setting-row">
                       <div className="setting-label">
-                        <span>Độ nhạy chuột</span>
+                        <span>Mouse sensitivity</span>
                         <b>{mouseSensitivity.toFixed(1)}x</b>
                       </div>
                       <input
@@ -951,8 +1013,8 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
                     </label>
                     <div className="setting-row setting-inline">
                       <div className="setting-label">
-                        <span>Chế độ toàn màn hình</span>
-                        <b>{isFullscreen ? 'Bật' : 'Tắt'}</b>
+                        <span>Fullscreen mode</span>
+                        <b>{isFullscreen ? 'On' : 'Off'}</b>
                       </div>
                       <button
                         type="button"
@@ -965,29 +1027,35 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
                           }
                         }}
                       >
-                        {isFullscreen ? 'Thoát Fullscreen' : 'Bật Fullscreen'}
+                        {isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}
                       </button>
                     </div>
                   </div>
-                  <div className="controls-hint-grid" aria-label="Hướng dẫn phím">
-                    <div><span>WASD / Shift</span> Đi bộ / Chạy</div>
-                    <div><span>Space / C / Z</span> Nhảy / Ngồi / Nằm</div>
-                    <div><span>Chuột trái</span> Bắn</div>
-                    <div><span>Chuột phải / Cuộn</span> Zoom</div>
-                    <div><span>1 / 2</span> Pháo / Súng máy</div>
-                    <div><span>C</span> Đổi góc nhìn (Trong xe)</div>
-                    <div><span>F</span> Lên / Xuống xe</div>
-                    <div><span>R</span> Sửa xe (Ngoài xe nhanh ×4)</div>
-                    <div><span>M</span> Phóng to bản đồ</div>
-                    <div><span>Tab / ESC</span> Điểm / Tạm dừng</div>
+                  <div className="controls-hint-grid" aria-label="Key bindings">
+                    <div><span>WASD / Shift</span> Walk / Sprint</div>
+                    <div><span>Space / C / Z</span> Jump / Crouch / Go prone</div>
+                    <div><span>Left mouse</span> Fire</div>
+                    <div><span>Right mouse / Scroll</span> Zoom</div>
+                    <div><span>1 / 2</span> Main gun / Machine gun</div>
+                    <div><span>C</span> Switch tank view</div>
+                    <div><span>F</span> Enter / Exit tank</div>
+                    <div><span>R</span> Repair tank (4× faster from outside)</div>
+                    <div><span>M</span> Expand map</div>
+                    <div><span>Tab / ESC</span> Scoreboard / Pause</div>
                   </div>
                   <p className="asset-credit">
-                    Cây và bụi từ{' '}
+                    Trees and bushes from{' '}
                     <a href="https://sketchfab.com/3d-models/gravel-rally-tree-pack-27-trees-3-seasons-65da19fc1a4449a988f8dbaf2513ae59" target="_blank" rel="noreferrer">
                       Gravel Rally Tree Pack
                     </a>{' '}
-                    của deni_spa · <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">CC BY 4.0</a> ·
-                    Đã lọc biến thể mùa xuân và chỉnh kích thước cho game.
+                    by deni_spa · <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">CC BY 4.0</a> ·
+                    Spring variants selected and resized for the game.
+                  <br />
+                    Buildings from{' '}
+                    <a href="https://sketchfab.com/3d-models/rural-buildings-set-low-poly-models-51ab7e74bac347a89725f1d22b928edf" target="_blank" rel="noreferrer">
+                      Rural Buildings Set
+                    </a>{' '}
+                    by Daniel Zhabotinsky · <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">CC BY 4.0</a> · Selected models resized and textures optimized.
                   </p>
                 </div>
               </div>
@@ -1006,10 +1074,10 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
             }}
           >
             <div className="respawn-card pause-card">
-              <h3>{isMultiplayer ? `TRẬN ĐẤU · PHÒNG ${rtc.roomCode ?? ''}` : 'TẠM DỪNG'}</h3>
-              <p>Nhấn <b>ESC</b> hoặc click ra ngoài để tiếp tục</p>
+              <h3>{isMultiplayer ? `MATCH · ROOM ${rtc.roomCode ?? ''}` : 'PAUSED'}</h3>
+              <p>Press <b>Esc</b> or click outside to resume</p>
               {!isMultiplayer && (
-                <div className="tank-switcher" role="group" aria-label="Chọn phe">
+                <div className="tank-switcher" role="group" aria-label="Select a faction">
                   <button
                     type="button"
                     className={`tank-option${faction === 'soviet' ? ' active' : ''}`}
@@ -1047,7 +1115,7 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
                     lockPointer(viewport.current);
                   }}
                 >
-                  Tiếp tục
+                  Resume
                 </button>
                 {!isMultiplayer && (
                   <button
@@ -1061,7 +1129,7 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
                     }}
                   >
                     <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M4 11a8 8 0 1 1 2.3 6.7M4 5v6h6" /></svg>
-                    Đặt lại
+                    Reset match
                   </button>
                 )}
                 {isMultiplayer && (
@@ -1081,7 +1149,7 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
                       setMenuScreen('multiplayer');
                     }}
                   >
-                    Rời phòng (AI sẽ thế chỗ)
+                    Leave room (AI takes over)
                   </button>
                 )}
                 <button
@@ -1095,8 +1163,31 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
                     }
                   }}
                 >
-                  {isFullscreen ? 'Thoát Fullscreen' : 'Fullscreen'}
+                  {isFullscreen ? 'Exit fullscreen' : 'Fullscreen'}
                 </button>
+                {!isMultiplayer && (
+                  <button
+                    type="button"
+                    className="menu-back-btn"
+                    onClick={() => {
+                      if (document.pointerLockElement === viewport.current) {
+                        document.exitPointerLock?.();
+                      }
+                      clearInputState();
+                      mpSessionRef.current = { networkRole: 'offline', peerId: null, slots: [], fullSync: null };
+                      setStarted(false);
+                      setIsMultiplayer(false);
+                      setPaused(false);
+                      setShowScoreboard(false);
+                      setShowLargeMap(false);
+                      setHud(null);
+                      setDebugConsole(false);
+                      setMenuScreen('main');
+                    }}
+                  >
+                    Return to Hangar
+                  </button>
+                )}
                 <button
                   type="button"
                   className="pause-exit-btn"
@@ -1108,7 +1199,7 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
                     useDesktopStore.getState().closeWindow(windowId);
                   }}
                 >
-                  Thoát
+                  Exit game
                 </button>
               </div>
             </div>
@@ -1116,11 +1207,11 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
         )}
 
         {started && showLargeMap && !paused && hud && (
-          <div className="large-map-overlay" aria-label="Bản đồ chiến thuật phóng to">
+          <div className="large-map-overlay" aria-label="Expanded tactical map">
             <div className="large-map-card">
               <div className="large-map-header">
-                <span>BẢN ĐỒ CHIẾN THUẬT</span>
-                <small>Nhấn M để đóng</small>
+                <span>TACTICAL MAP</span>
+                <small>Press M to close</small>
               </div>
               <TacticalMinimap hud={hud} playerFaction={faction} size={460} expanded />
             </div>
@@ -1128,11 +1219,11 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
         )}
 
         {started && showScoreboard && !paused && hud && (
-          <div className="scoreboard-overlay" aria-label="Bảng điểm">
+          <div className="scoreboard-overlay" aria-label="Scoreboard">
             <div className="scoreboard-card">
               <div className="scoreboard-header">
-                <span>BẢNG ĐIỂM TRẬN ĐẤU</span>
-                <small>Giữ TAB để xem</small>
+                <span>MATCH SCOREBOARD</span>
+                <small>Hold Tab to view</small>
               </div>
               <div className="scoreboard-teams">
                 {(['soviet', 'germany'] as const).map((teamFaction) => {
@@ -1151,7 +1242,7 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
                       <table className="scoreboard-table">
                         <thead>
                           <tr>
-                            <th>Người chơi</th>
+                            <th>Player</th>
                             <th>K</th>
                             <th>D</th>
                             <th>A</th>
@@ -1159,18 +1250,21 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
                           </tr>
                         </thead>
                         <tbody>
-                          {teamEntries.map((entry) => (
-                            <tr
-                              key={entry.id}
-                              className={`${entry.isPlayer ? 'is-player' : ''}${!entry.alive ? ' is-dead' : ''}`}
-                            >
-                              <td>{entry.name}</td>
-                              <td>{entry.kills}</td>
-                              <td>{entry.deaths}</td>
-                              <td>{entry.assists}</td>
-                              <td>{entry.isHuman ? `${entry.ping}ms` : 'AI'}</td>
-                            </tr>
-                          ))}
+                          {teamEntries.map((entry) => {
+                            const ping = entry.peerId && rtc.gameConnection === 'connected' ? rtc.pings[entry.peerId] : 0;
+                            return (
+                              <tr
+                                key={entry.id}
+                                className={`${entry.isPlayer ? 'is-player' : ''}${!entry.alive ? ' is-dead' : ''}`}
+                              >
+                                <td>{entry.name}</td>
+                                <td>{entry.kills}</td>
+                                <td>{entry.deaths}</td>
+                                <td>{entry.assists}</td>
+                                <td>{entry.isHuman ? (ping ? `${ping}ms` : '—') : 'AI'}</td>
+                              </tr>
+                            );
+                          })}
                         </tbody>
                       </table>
                     </div>
@@ -1184,8 +1278,8 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
         {started && hud && !hud.player.alive && !winner && (
           <div className="respawn-overlay">
             <div className="respawn-card">
-              <h3>{isInfantryMode ? 'BỘ BINH ĐÃ HY SINH' : 'XE TĂNG ĐÃ BỊ PHÁ HỦY'}</h3>
-              <p>Hồi sinh tại căn cứ sau <b>{Math.ceil(hud.player.respawnTimer)}s</b></p>
+              <h3>{isInfantryMode ? 'SOLDIER KILLED' : 'TANK DESTROYED'}</h3>
+              <p>Respawning at base in <b>{Math.ceil(hud.player.respawnTimer)}s</b></p>
             </div>
           </div>
         )}
@@ -1193,14 +1287,14 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
         {started && winner && (
           <div className="respawn-overlay">
             <div className="respawn-card victory">
-              <h3>{winner === faction ? 'CHIẾN THẮNG!' : 'THẤT BẠI'}</h3>
+              <h3>{winner === faction ? 'VICTORY!' : 'DEFEAT'}</h3>
               <p>
-                Phe <b>{winner === 'soviet' ? 'Soviet' : 'Germany'}</b> đã giành quyền kiểm soát chiến trường · Hạ gục: <b>{hud?.player.kills ?? 0}</b>
+                <b>{winner === 'soviet' ? 'Soviet' : 'Germany'}</b> secured the battlefield · Kills: <b>{hud?.player.kills ?? 0}</b>
               </p>
               <div className="victory-actions">
                 {!isMultiplayer ? (
                   <button type="button" className="start-battle-btn" onClick={() => game.current?.reset()}>
-                    Chơi lại
+                    Play again
                   </button>
                 ) : (
                   <>
@@ -1217,7 +1311,7 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
                         setMenuScreen('multiplayer');
                       }}
                     >
-                      Rời phòng
+                      Leave room
                     </button>
                     {rtc.isHost ? (
                       <button
@@ -1225,10 +1319,10 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
                         className="start-battle-btn"
                         onClick={rtc.resetMatch}
                       >
-                        Chơi lại (Toàn phòng)
+                        Rematch
                       </button>
                     ) : (
-                      <span className="mp-wait-host">Đang chờ chủ phòng bắt đầu ván mới...</span>
+                      <span className="mp-wait-host">Waiting for the host to start a new match…</span>
                     )}
                   </>
                 )}
@@ -1238,7 +1332,7 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
         )}
 
         {started && hud && hud.player.alive && hud.player.repairing && (
-          <div className="repair-overlay" aria-live="polite" aria-label="Đang sửa xe">
+          <div className="repair-overlay" aria-live="polite" aria-label="Repairing tank">
             <div className="repair-ring-wrap">
               <svg className="repair-ring-svg" viewBox="0 0 84 84" width="84" height="84" aria-hidden="true">
                 <circle className="repair-ring-track" cx="42" cy="42" r="34" />
@@ -1253,7 +1347,7 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
               </svg>
               <span className="repair-ring-time">{hud.player.repairRemaining.toFixed(1)}s</span>
             </div>
-            <div className="repair-ring-label">ĐANG SỬA · {hud.player.repairLabel}</div>
+            <div className="repair-ring-label">REPAIRING · {hud.player.repairLabel}</div>
           </div>
         )}
 
@@ -1264,7 +1358,7 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
                 type="button"
                 className="debug-toggle-pill"
                 onClick={() => setDebugConsole(true)}
-                title="Mở Debug Console (~ hoặc F9)"
+                title="Open debug console (~ or F9)"
               >
                 [~ / F9] DEBUG CONSOLE
               </button>
@@ -1277,59 +1371,59 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
                     className="debug-close-btn"
                     onClick={() => setDebugConsole(false)}
                   >
-                    Đóng [~]
+                    Close [~]
                   </button>
                 </div>
 
                 {hud && (
                   <div className="debug-telemetry">
-                    <span>{isInfantryMode ? `BỘ BINH (${hud.player.infantryId.toUpperCase()})` : 'TRONG XE TĂNG'}</span>
+                    <span>{isInfantryMode ? `INFANTRY (${hud.player.infantryId.toUpperCase()})` : 'IN TANK'}</span>
                     <span>
                       {isInfantryMode
-                        ? `Bộ binh HP ${hud.player.infantryHp}/${hud.player.infantryMaxHp} · Tank HP ${hud.player.hp}/${hud.player.maxHp}`
+                        ? `Infantry HP ${hud.player.infantryHp}/${hud.player.infantryMaxHp} · Tank HP ${hud.player.hp}/${hud.player.maxHp}`
                         : `HP ${hud.player.hp}/${hud.player.maxHp}`}
                     </span>
                     <span>{Math.round(hud.player.speedKmh)} km/h</span>
                     <span>
-                      {hud.player.engineDamaged ? 'Động cơ: HỎNG' : 'Động cơ: OK'} ·{' '}
-                      {hud.player.leftTrackDamaged ? 'Xích T: HỎNG' : 'Xích T: OK'} ·{' '}
-                      {hud.player.rightTrackDamaged ? 'Xích P: HỎNG' : 'Xích P: OK'}
+                      {hud.player.engineDamaged ? 'Engine: DAMAGED' : 'Engine: OK'} ·{' '}
+                      {hud.player.leftTrackDamaged ? 'Left track: DAMAGED' : 'Left track: OK'} ·{' '}
+                      {hud.player.rightTrackDamaged ? 'Right track: DAMAGED' : 'Right track: OK'}
                     </span>
                   </div>
                 )}
 
                 <div className="debug-section">
-                  <span className="debug-section-title">Tự gây sát thương (Tank của bạn)</span>
+                  <span className="debug-section-title">Player tank damage</span>
                   <div className="debug-btn-grid">
                     <button type="button" onClick={() => game.current?.debugDamagePlayer('hp')}>
                       -100 HP
                     </button>
                     <button type="button" onClick={() => game.current?.debugDamagePlayer('engine')}>
-                      Hư Động cơ
+                      Damage engine
                     </button>
                     <button type="button" onClick={() => game.current?.debugDamagePlayer('leftTrack')}>
-                      Hư Xích trái
+                      Damage left track
                     </button>
                     <button type="button" onClick={() => game.current?.debugDamagePlayer('rightTrack')}>
-                      Hư Xích phải
+                      Damage right track
                     </button>
                     <button type="button" className="is-good" onClick={() => game.current?.debugFullRestorePlayer()}>
-                      Hồi đầy &amp; Sửa hết
+                      Restore HP &amp; repair
                     </button>
                     <button type="button" className="is-danger" onClick={() => game.current?.debugDamagePlayer('kill')}>
-                      Tự hủy xe
+                      Destroy player tank
                     </button>
                   </div>
                 </div>
 
                 {mapMode === 'debug' && (
                   <div className="debug-section">
-                    <span className="debug-section-title">Hành vi Tank địch</span>
+                    <span className="debug-section-title">Enemy tank behavior</span>
                     <div className="debug-mode-row">
                       {([
-                        ['idle', 'Đứng yên'],
-                        ['patrol', 'Tuần tra'],
-                        ['ai', 'AI chiến đấu'],
+                        ['idle', 'Idle'],
+                        ['patrol', 'Patrol'],
+                        ['ai', 'Combat AI'],
                       ] as const).map(([mode, label]) => (
                         <button
                           key={mode}
@@ -1348,19 +1442,19 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
                 )}
 
                 <div className="debug-section">
-                  <span className="debug-section-title">Reset &amp; Môi trường</span>
+                  <span className="debug-section-title">Reset &amp; Environment</span>
                   <div className="debug-btn-grid">
                     <button type="button" onClick={() => game.current?.debugRespawnEnemies()}>
-                      Hồi sinh địch
+                      Respawn enemies
                     </button>
                     <button type="button" onClick={() => game.current?.debugResetTrees()}>
-                      Reset cây &amp; cột
+                      Reset trees &amp; poles
                     </button>
                     <button type="button" onClick={() => game.current?.debugClearWrecks()}>
-                      Xóa xác xe
+                      Clear wrecks
                     </button>
                     <button type="button" className="is-accent" onClick={() => game.current?.reset()}>
-                      Reset toàn bộ
+                      Reset everything
                     </button>
                   </div>
                 </div>
@@ -1374,14 +1468,14 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
             {isInfantryMode ? (
               <>
                 {hud.player.nearbyEnterTankLabel && (
-                  <span className="interaction-pill is-enter">[F] Lên xe · {hud.player.nearbyEnterTankLabel}</span>
+                  <span className="interaction-pill is-enter">[F] Enter tank · {hud.player.nearbyEnterTankLabel}</span>
                 )}
                 {hud.player.nearbyRepairTankLabel && (
-                  <span className="interaction-pill is-repair">[R] Sửa xe · {hud.player.nearbyRepairTankLabel} (1×)</span>
+                  <span className="interaction-pill is-repair">[R] Repair tank · {hud.player.nearbyRepairTankLabel} (1×)</span>
                 )}
               </>
             ) : (
-              <span className="interaction-pill is-exit">[F] Xuống xe</span>
+              <span className="interaction-pill is-exit">[F] Exit tank</span>
             )}
           </div>
         )}
@@ -1397,18 +1491,18 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
                 <div className="tank-vitals">
                   {!isInfantryMode && (hud.player.engineDamaged || hud.player.leftTrackDamaged || hud.player.rightTrackDamaged || hud.player.hp < hud.player.maxHp) && (
                     <div className="module-alerts">
-                      {hud.player.engineDamaged && <span className="module-alert">ĐỘNG CƠ HỎNG</span>}
-                      {hud.player.leftTrackDamaged && <span className="module-alert">XÍCH TRÁI HỎNG</span>}
-                      {hud.player.rightTrackDamaged && <span className="module-alert">XÍCH PHẢI HỎNG</span>}
+                      {hud.player.engineDamaged && <span className="module-alert">ENGINE DAMAGED</span>}
+                      {hud.player.leftTrackDamaged && <span className="module-alert">LEFT TRACK DAMAGED</span>}
+                      {hud.player.rightTrackDamaged && <span className="module-alert">RIGHT TRACK DAMAGED</span>}
                       {!hud.player.repairing && (
-                        <span className="module-alert is-repair-hint">[R] SỬA TRONG XE (×4 CHẬM)</span>
+                        <span className="module-alert is-repair-hint">[R] REPAIR FROM INSIDE (¼ SPEED)</span>
                       )}
                     </div>
                   )}
                   <div className="vital-box">
                     <span>
                       {isInfantryMode
-                        ? `${hud.player.infantryId === 'azusa' ? 'AZUSA' : 'KOHARU'} (${hud.player.infantryStance === 'prone' ? 'NẰM' : hud.player.infantryStance === 'crouch' ? 'NGỒI' : 'ĐỨNG'}) · HP ${hud.player.infantryHp}/${hud.player.infantryMaxHp}`
+                        ? `${hud.player.infantryId === 'azusa' ? 'AZUSA' : 'KOHARU'} (${hud.player.infantryStance === 'prone' ? 'PRONE' : hud.player.infantryStance === 'crouch' ? 'CROUCHING' : 'STANDING'}) · HP ${hud.player.infantryHp}/${hud.player.infantryMaxHp}`
                         : `HP ${hud.player.hp}/${hud.player.maxHp}`}
                     </span>
                     <div className="vital-bar hp"><i style={{ width: `${hpPct}%` }} /></div>

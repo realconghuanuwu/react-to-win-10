@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
-import { GLTFLoader, type GLTF } from 'three/addons/loaders/GLTFLoader.js';
+import { loadCachedGltf, prefetchGltfModels } from './gltfCache';
+import { INFANTRY_SPECS, INFANTRY_WEAPON_URLS } from './infantryActor';
 import { TANK_SPECS } from './tankActor';
 import type { Faction } from './worldMap';
 
@@ -133,30 +134,16 @@ export function HangarScene({ faction }: HangarSceneProps) {
     tankPivot.position.y = 0.1;
     scene.add(tankPivot);
 
-    const cache = new Map<Faction, GLTF>();
-    const loader = new GLTFLoader();
     let activeModel: THREE.Object3D | null = null;
     let targetCamDist = 5.4;
     let currentCamDist = 5.4;
 
-    async function loadTankGltf(targetFaction: Faction): Promise<GLTF> {
-      const cached = cache.get(targetFaction);
-      if (cached) return cached;
-      const spec = targetFaction === 'soviet' ? TANK_SPECS.t34 : TANK_SPECS.tiger1;
-      const url = `${import.meta.env.BASE_URL}${spec.url}`;
-      const res = await fetch(url, { signal: controller.signal });
-      if (!res.ok) throw new Error(`Failed to load hangar tank (${res.status})`);
-      const buf = await res.arrayBuffer();
-      if (controller.signal.aborted) throw new Error('Aborted');
-      const gltf = await loader.parseAsync(buf, '');
-      cache.set(targetFaction, gltf);
-      return gltf;
-    }
-
     async function showFactionTank(targetFaction: Faction) {
       setLoadingModel(true);
       try {
-        const gltf = await loadTankGltf(targetFaction);
+        const spec = targetFaction === 'soviet' ? TANK_SPECS.t34 : TANK_SPECS.tiger1;
+        const url = `${import.meta.env.BASE_URL}${spec.url}`;
+        const gltf = await loadCachedGltf(url, controller.signal);
         if (disposed || factionRef.current !== targetFaction) return;
 
         if (activeModel) {
@@ -203,6 +190,22 @@ export function HangarScene({ faction }: HangarSceneProps) {
       void showFactionTank(nextFaction);
     };
     void showFactionTank(factionRef.current);
+
+    // Warm remaining battle models in the background while the user is in the Hangar
+    const prefetchTimer = window.setTimeout(() => {
+      if (disposed) return;
+      const base = import.meta.env.BASE_URL;
+      prefetchGltfModels([
+        `${base}${TANK_SPECS.t34.url}`,
+        `${base}${TANK_SPECS.tiger1.url}`,
+        `${base}${INFANTRY_SPECS.azusa.url}`,
+        `${base}${INFANTRY_SPECS.koharu.url}`,
+        `${base}${INFANTRY_WEAPON_URLS.ak47}`,
+        `${base}${INFANTRY_WEAPON_URLS.m4a1}`,
+        `${base}${INFANTRY_WEAPON_URLS.at4}`,
+        `${base}assets/compact-field/rural-buildings.glb`,
+      ]);
+    }, 600);
 
     // Orbit controls state (lightweight, zero external dependency)
     let yaw = 0.62;
@@ -290,6 +293,7 @@ export function HangarScene({ faction }: HangarSceneProps) {
 
     return () => {
       disposed = true;
+      window.clearTimeout(prefetchTimer);
       swapModelRef.current = null;
       controller.abort();
       cancelAnimationFrame(rafId);
@@ -321,8 +325,8 @@ export function HangarScene({ faction }: HangarSceneProps) {
   }, [faction]);
 
   return (
-    <div className="hangar-viewport" ref={containerRef} aria-label="Xưởng xe tăng 3D">
-      {loadingModel && <div className="hangar-loading-pill">Đang tải mô hình xe tăng...</div>}
+    <div className="hangar-viewport" ref={containerRef} aria-label="3D tank hangar">
+      {loadingModel && <div className="hangar-loading-pill">Loading tank model…</div>}
     </div>
   );
 }

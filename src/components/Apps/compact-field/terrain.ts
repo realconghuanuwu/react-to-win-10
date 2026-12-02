@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { fetchCachedModelBuffer } from './gltfCache';
 import { SpatialGrid } from './spatialGrid';
 import {
   BASE_BACK_X,
@@ -12,8 +13,11 @@ import {
   COMPOUND_BUILDINGS,
   DIRT_HALF_WIDTH,
   DIRT_SEGMENTS,
+  FARMLAND_RECTS,
   getDirtTrailDistance,
   getMilitaryBaseColliders,
+  getCompoundBuildingColliders,
+  isInsideBuilding,
   getRoadCenterX,
   getTerrainHeight,
   getZoneBiome,
@@ -22,8 +26,10 @@ import {
   isInFactionSafezone,
   isWestStubbleField,
   MAP_HALF,
+  ROAD_CURVE,
   ROAD_HALF_WIDTH,
   SPAWN_POINTS,
+  TERRAIN_SEGMENTS,
   type ObstacleCollider,
 } from './worldMap';
 
@@ -65,7 +71,7 @@ function getWheatPlotInfo(x: number, z: number) {
 
 function buildTerrainMesh(): THREE.Mesh {
   const size = MAP_HALF * 2;
-  const segs = 256;
+  const segs = TERRAIN_SEGMENTS;
   const geo = new THREE.PlaneGeometry(size, size, segs, segs);
   geo.rotateX(-Math.PI / 2);
 
@@ -102,7 +108,7 @@ function buildTerrainMesh(): THREE.Mesh {
       }
     }
     if (trailDist < DIRT_HALF_WIDTH + 1.1) {
-      tmp.lerp(cDirt, Math.max(0, 1 - trailDist / (DIRT_HALF_WIDTH + 1.1)));
+      tmp.lerp(cDirt, THREE.MathUtils.clamp(1 - trailDist / (DIRT_HALF_WIDTH + 1.1), 0, 1));
     }
     if (roadDist < ROAD_HALF_WIDTH + 1.2) {
       tmp.lerp(cDirt, 0.72);
@@ -125,146 +131,65 @@ function buildTerrainMesh(): THREE.Mesh {
 
   const mat = new THREE.MeshStandardMaterial({
     vertexColors: true,
+    map: buildRoadTexture(),
     roughness: 0.96,
     metalness: 0.02,
   });
+  // Draw the thin markings at screen resolution on the same ground as the road.
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.roadMarkingColor = { value: new THREE.Color('#c4b88e') };
+    shader.fragmentShader = ('uniform vec3 roadMarkingColor;\n' + shader.fragmentShader)
+      .replace('#include <map_fragment>', '')
+      .replace('#include <color_fragment>', [
+        '#include <color_fragment>',
+        'vec4 roadPaint = texture2D(map, vMapUv);',
+        'diffuseColor.rgb = mix(diffuseColor.rgb, roadPaint.rgb, roadPaint.a);',
+        `vec2 roadPosition = (vMapUv - 0.5) * vec2(${MAP_HALF * 2}.0, -${MAP_HALF * 2}.0);`,
+        `float roadCenter = ${ROAD_CURVE.broadAmplitude}.0 * sin(roadPosition.y * ${ROAD_CURVE.broadFrequency}) + ${ROAD_CURVE.shortAmplitude}.0 * sin(roadPosition.y * ${ROAD_CURVE.shortFrequency});`,
+        'float lateral = roadPosition.x - roadCenter;',
+        'vec2 dashEdge = vec2(abs(lateral) - 0.12, abs(mod(roadPosition.y, 1.6) - 0.8) - 0.24);',
+        'vec2 pixel = max(vec2(fwidth(lateral), fwidth(roadPosition.y)) * 0.5, vec2(0.001));',
+        'vec2 dash = 1.0 - smoothstep(-pixel, pixel, dashEdge);',
+        'diffuseColor.rgb = mix(diffuseColor.rgb, roadMarkingColor, dash.x * dash.y * roadPaint.a);',
+      ].join('\n'));
+  };
   const mesh = new THREE.Mesh(geo, mat);
   mesh.receiveShadow = true;
   return mesh;
 }
 
-function buildAsphaltRoad(): THREE.Group {
-  const group = new THREE.Group();
-  const steps = 420;
-  const zStart = -MAP_HALF;
-  const zEnd = MAP_HALF;
-  const dz = (zEnd - zStart) / steps;
+function buildRoadTexture(): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 2048;
+  const context = canvas.getContext('2d')!;
+  const scale = canvas.width / (MAP_HALF * 2);
+  context.setTransform(scale, 0, 0, scale, canvas.width * 0.5, canvas.height * 0.5);
+  context.lineCap = 'round';
 
-  const positions: number[] = [];
-  const indices: number[] = [];
-  const dashPositions: number[] = [];
-  const dashIndices: number[] = [];
-
-  for (let i = 0; i <= steps; i++) {
-    const z = zStart + i * dz;
-    const cx = getRoadCenterX(z);
-    const zNext = z + 0.5;
-    const dx = getRoadCenterX(zNext) - cx;
-    const len = Math.hypot(dx, 0.5);
-    const nx = 0.5 / len;
-    const nz = -dx / len;
-
-    const lx = cx - nx * ROAD_HALF_WIDTH;
-    const lz = z - nz * ROAD_HALF_WIDTH;
-    const rx = cx + nx * ROAD_HALF_WIDTH;
-    const rz = z + nz * ROAD_HALF_WIDTH;
-    const ly = getTerrainHeight(lx, lz) + 0.035;
-    const ry = getTerrainHeight(rx, rz) + 0.035;
-
-    positions.push(lx, ly, lz, rx, ry, rz);
-    if (i < steps) {
-      const a = i * 2;
-      indices.push(a, a + 2, a + 1, a + 1, a + 2, a + 3);
-    }
-
-    if (i < steps && i % 2 === 0) {
-      const z2 = z + dz * 0.55;
-      const cx2 = getRoadCenterX(z2);
-      const y1 = getTerrainHeight(cx, z) + 0.045;
-      const y2 = getTerrainHeight(cx2, z2) + 0.045;
-      const base = dashPositions.length / 3;
-      const hw = 0.08;
-      dashPositions.push(
-        cx - hw, y1, z,
-        cx + hw, y1, z,
-        cx2 - hw, y2, z2,
-        cx2 + hw, y2, z2,
-      );
-      dashIndices.push(base, base + 2, base + 1, base + 1, base + 2, base + 3);
-    }
+  for (const [ax, az, bx, bz, halfWidth = DIRT_HALF_WIDTH] of DIRT_SEGMENTS) {
+    context.beginPath();
+    context.moveTo(ax, az);
+    context.lineTo(bx, bz);
+    context.lineWidth = halfWidth * 2;
+    context.strokeStyle = '#695942';
+    context.stroke();
   }
 
-  const roadGeo = new THREE.BufferGeometry();
-  roadGeo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  roadGeo.setIndex(indices);
-  roadGeo.computeVertexNormals();
-  const roadMesh = new THREE.Mesh(
-    roadGeo,
-    new THREE.MeshStandardMaterial({ color: '#333638', roughness: 0.9, metalness: 0.05 }),
-  );
-  roadMesh.receiveShadow = true;
-  group.add(roadMesh);
-
-  const dashGeo = new THREE.BufferGeometry();
-  dashGeo.setAttribute('position', new THREE.Float32BufferAttribute(dashPositions, 3));
-  dashGeo.setIndex(dashIndices);
-  dashGeo.computeVertexNormals();
-  const dashMesh = new THREE.Mesh(
-    dashGeo,
-    new THREE.MeshStandardMaterial({ color: '#c4b88e', roughness: 0.9 }),
-  );
-  dashMesh.receiveShadow = true;
-  group.add(dashMesh);
-
-  return group;
-}
-
-function buildDirtRoads(): THREE.Mesh {
-  const positions: number[] = [];
-  const colors: number[] = [];
-  const indices: number[] = [];
-  const centerCol = new THREE.Color('#695942');
-  const rutCol = new THREE.Color('#574936');
-
-  for (const [ax, az, bx, bz] of DIRT_SEGMENTS) {
-    const segLen = Math.hypot(bx - ax, bz - az);
-    const steps = Math.max(8, Math.ceil(segLen / 2.2));
-    const dirX = (bx - ax) / segLen;
-    const dirZ = (bz - az) / segLen;
-    const nx = -dirZ;
-    const nz = dirX;
-    const baseVert = positions.length / 3;
-
-    for (let i = 0; i <= steps; i++) {
-      const t = i / steps;
-      const cx = ax + (bx - ax) * t;
-      const cz = az + (bz - az) * t;
-      const lx = cx - nx * DIRT_HALF_WIDTH;
-      const lz = cz - nz * DIRT_HALF_WIDTH;
-      const rx = cx + nx * DIRT_HALF_WIDTH;
-      const rz = cz + nz * DIRT_HALF_WIDTH;
-
-      positions.push(
-        lx, getTerrainHeight(lx, lz) + 0.022, lz,
-        cx, getTerrainHeight(cx, cz) + 0.028, cz,
-        rx, getTerrainHeight(rx, rz) + 0.022, rz,
-      );
-      colors.push(
-        rutCol.r, rutCol.g, rutCol.b,
-        centerCol.r, centerCol.g, centerCol.b,
-        rutCol.r, rutCol.g, rutCol.b,
-      );
-
-      if (i < steps) {
-        const row = baseVert + i * 3;
-        const next = row + 3;
-        indices.push(row, next, row + 1, row + 1, next, next + 1);
-        indices.push(row + 1, next + 1, row + 2, row + 2, next + 1, next + 2);
-      }
-    }
+  context.beginPath();
+  context.moveTo(getRoadCenterX(-MAP_HALF - 1), -MAP_HALF - 1);
+  for (let z = -MAP_HALF; z <= MAP_HALF + 1; z++) {
+    context.lineTo(getRoadCenterX(z), z);
   }
+  context.lineCap = 'butt';
+  context.lineJoin = 'round';
+  context.lineWidth = ROAD_HALF_WIDTH * 2;
+  context.strokeStyle = '#333638';
+  context.stroke();
 
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
-  geo.setIndex(indices);
-  geo.computeVertexNormals();
-  const mesh = new THREE.Mesh(
-    geo,
-    new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.98, metalness: 0.0 }),
-  );
-  mesh.receiveShadow = true;
-  return mesh;
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.anisotropy = 8;
+  return texture;
 }
 
 interface BuiltUtilityPoles {
@@ -338,248 +263,60 @@ function buildUtilityPoles(): BuiltUtilityPoles {
   return { group, poleInst, armInst, poles };
 }
 
-function addBuildingColliders(
-  colliders: ObstacleCollider[],
-  x: number,
-  z: number,
-  w: number,
-  d: number,
-  rotY: number,
-  height: number,
-) {
-  const cos = Math.cos(rotY);
-  const sin = Math.sin(rotY);
-  const r = Math.max(0.32, Math.min(w, d) * 0.48);
-  const nx = Math.max(1, Math.round(w / (r * 1.45)));
-  const nz = Math.max(1, Math.round(d / (r * 1.45)));
-  for (let ix = 0; ix < nx; ix++) {
-    const lx = nx === 1 ? 0 : -(w * 0.5 - r) + (ix / (nx - 1)) * (w - 2 * r);
-    for (let iz = 0; iz < nz; iz++) {
-      const lz = nz === 1 ? 0 : -(d * 0.5 - r) + (iz / (nz - 1)) * (d - 2 * r);
-      const wx = x + lx * cos + lz * sin;
-      const wz = z - lx * sin + lz * cos;
-      colliders.push({ x: wx, z: wz, radius: r, height });
+const BASE_PAD_HEIGHT = 2.7;
+const QUONSET_HANGAR_MODEL = 'Rural_QuonsetHut_1';
+
+function fitBuilding(source: THREE.Object3D, w: number, h: number, d: number): THREE.Group {
+  const model = source.clone();
+  model.position.set(0, 0, 0);
+  const bounds = new THREE.Box3().setFromObject(model, true);
+  const center = bounds.getCenter(new THREE.Vector3());
+  const size = bounds.getSize(new THREE.Vector3());
+
+  const fitted = new THREE.Group();
+  fitted.add(model);
+  fitted.name = source.name;
+  model.position.set(-center.x, -bounds.min.y, -center.z);
+  fitted.scale.set(w / size.x, h / size.y, d / size.z);
+  fitted.traverse((object) => {
+    if (object instanceof THREE.Mesh) {
+      object.castShadow = true;
+      object.receiveShadow = true;
     }
-  }
+  });
+  return fitted;
 }
 
-function buildRuralBuildings(colliders: ObstacleCollider[]): THREE.Group {
-  const group = new THREE.Group();
-  const wallMat = new THREE.MeshStandardMaterial({ color: '#d4ccb8', roughness: 0.9 });
-  const barnWoodMat = new THREE.MeshStandardMaterial({ color: '#7a452d', roughness: 0.88 });
-  const warehouseWallMat = new THREE.MeshStandardMaterial({ color: '#7a807a', roughness: 0.86, metalness: 0.12 });
-  const concreteMat = new THREE.MeshStandardMaterial({ color: '#6b6f68', roughness: 0.92 });
-  const brickWallMat = new THREE.MeshStandardMaterial({ color: '#8d5b4a', roughness: 0.92 });
-  const plinthMat = new THREE.MeshStandardMaterial({ color: '#5c5e57', roughness: 0.94 });
-  const timberMat = new THREE.MeshStandardMaterial({ color: '#4d3a28', roughness: 0.88 });
-  const roofMat = new THREE.MeshStandardMaterial({ color: '#6e3f33', roughness: 0.84, side: THREE.DoubleSide });
-  const slateRoofMat = new THREE.MeshStandardMaterial({ color: '#42494d', roughness: 0.78, metalness: 0.18, side: THREE.DoubleSide });
-  const chimneyMat = new THREE.MeshStandardMaterial({ color: '#7a4b3c', roughness: 0.9 });
-  const darkRecessMat = new THREE.MeshStandardMaterial({ color: '#181a18', roughness: 0.95 });
-  const glassMat = new THREE.MeshStandardMaterial({ color: '#4c6778', roughness: 0.3, metalness: 0.25 });
-
-  for (const b of COMPOUND_BUILDINGS) {
-    const kind = b.kind ?? 'cottage';
-    const building = new THREE.Group();
-    const cos = Math.cos(b.rotY);
-    const sin = Math.sin(b.rotY);
-    const sampleCornerY = (lx: number, lz: number) =>
-      getTerrainHeight(b.x + lx * cos + lz * sin, b.z - lx * sin + lz * cos);
-    const centerY = getTerrainHeight(b.x, b.z);
-    const minCornerY = Math.min(
-      centerY,
-      sampleCornerY(-b.w * 0.5, -b.d * 0.5),
-      sampleCornerY(b.w * 0.5, -b.d * 0.5),
-      sampleCornerY(-b.w * 0.5, b.d * 0.5),
-      sampleCornerY(b.w * 0.5, b.d * 0.5),
-    );
-    const y = centerY;
-    const skirtDepth = Math.max(0.25, y - minCornerY + 0.22);
-    building.position.set(b.x, y, b.z);
-    building.rotation.y = b.rotY;
-
-    let totalHeight = b.h + 0.8;
-
-    if (kind === 'wall') {
-      // Low brick/stone perimeter cover wall with pillars & coping cap
-      const wallH = b.h;
-      const body = new THREE.Mesh(new THREE.BoxGeometry(b.w, wallH + skirtDepth, b.d), brickWallMat);
-      body.position.y = (wallH - skirtDepth) * 0.5;
-      const cap = new THREE.Mesh(new THREE.BoxGeometry(b.w + 0.16, 0.14, b.d + 0.16), plinthMat);
-      cap.position.y = wallH + 0.05;
-      const endPillarGeo = new THREE.BoxGeometry(b.d + 0.26, wallH + skirtDepth + 0.18, b.d + 0.26);
-      const pL = new THREE.Mesh(endPillarGeo, plinthMat);
-      pL.position.set(-b.w * 0.5, (wallH - skirtDepth) * 0.5 + 0.08, 0);
-      const pR = new THREE.Mesh(endPillarGeo, plinthMat);
-      pR.position.set(b.w * 0.5, (wallH - skirtDepth) * 0.5 + 0.08, 0);
-      building.add(body, cap, pL, pR);
-      totalHeight = wallH + 0.15;
-    } else if (kind === 'bunker') {
-      // Reinforced concrete pillbox with dark firing embrasure slits & stepped roof slab
-      const plinth = new THREE.Mesh(new THREE.BoxGeometry(b.w + 0.6, skirtDepth + 0.25, b.d + 0.6), concreteMat);
-      plinth.position.y = (0.25 - skirtDepth) * 0.5;
-      const lowerWall = new THREE.Mesh(new THREE.BoxGeometry(b.w, b.h * 0.58, b.d), concreteMat);
-      lowerWall.position.y = 0.2 + b.h * 0.29;
-      const slitBand = new THREE.Mesh(new THREE.BoxGeometry(b.w * 0.94, b.h * 0.2, b.d * 0.94), darkRecessMat);
-      slitBand.position.y = 0.2 + b.h * 0.68;
-      const cornerPostGeo = new THREE.BoxGeometry(0.62, b.h * 0.28, 0.62);
-      for (const cx of [-b.w * 0.44, b.w * 0.44]) {
-        for (const cz of [-b.d * 0.42, b.d * 0.42]) {
-          const post = new THREE.Mesh(cornerPostGeo, concreteMat);
-          post.position.set(cx, 0.2 + b.h * 0.7, cz);
-          building.add(post);
-        }
-      }
-      const roofSlab = new THREE.Mesh(new THREE.BoxGeometry(b.w + 0.5, 0.36, b.d + 0.5), slateRoofMat);
-      roofSlab.position.y = 0.2 + b.h * 0.88;
-      const cupola = new THREE.Mesh(new THREE.CylinderGeometry(0.65, 0.78, 0.26, 8), concreteMat);
-      cupola.position.set(0, 0.2 + b.h * 0.88 + 0.26, 0);
-      building.add(plinth, lowerWall, slitBand, roofSlab, cupola);
-      totalHeight = b.h + 0.55;
-    } else if (kind === 'warehouse') {
-      // Industrial corrugated warehouse / tank depot with buttress columns & barrel roof
-      const plinth = new THREE.Mesh(new THREE.BoxGeometry(b.w + 0.35, skirtDepth + 0.22, b.d + 0.35), plinthMat);
-      plinth.position.y = (0.22 - skirtDepth) * 0.5;
-      const wall = new THREE.Mesh(new THREE.BoxGeometry(b.w, b.h, b.d), warehouseWallMat);
-      wall.position.y = b.h * 0.5 + 0.14;
-      const pilasterGeo = new THREE.BoxGeometry(0.26, b.h + 0.08, b.d + 0.18);
-      for (const px of [-b.w * 0.48, 0, b.w * 0.48]) {
-        const p = new THREE.Mesh(pilasterGeo, plinthMat);
-        p.position.set(px, b.h * 0.5 + 0.14, 0);
-        building.add(p);
-      }
-      const roofH = 0.85;
-      const roofBaseY = b.h + 0.14;
-      const hw = b.w * 0.53;
-      const hd = b.d * 0.54;
-      const slopeLen = Math.hypot(hd, roofH);
-      const slopeAngle = Math.atan2(roofH, hd);
-      const slopeGeo = new THREE.BoxGeometry(hw * 2, 0.1, slopeLen);
-      const rN = new THREE.Mesh(slopeGeo, slateRoofMat);
-      rN.position.set(0, roofBaseY + roofH * 0.5, -hd * 0.5);
-      rN.rotation.x = -slopeAngle;
-      const rS = new THREE.Mesh(slopeGeo, slateRoofMat);
-      rS.position.set(0, roofBaseY + roofH * 0.5, hd * 0.5);
-      rS.rotation.x = slopeAngle;
-      // Large cargo bay doors on both ends
-      const bayDoorGeo = new THREE.BoxGeometry(0.16, b.h * 0.72, b.d * 0.52);
-      const dL = new THREE.Mesh(bayDoorGeo, darkRecessMat);
-      dL.position.set(-b.w * 0.5 - 0.02, b.h * 0.36 + 0.14, 0);
-      const dR = new THREE.Mesh(bayDoorGeo, darkRecessMat);
-      dR.position.set(b.w * 0.5 + 0.02, b.h * 0.36 + 0.14, 0);
-      building.add(plinth, wall, rN, rS, dL, dR);
-      totalHeight = b.h + roofH + 0.2;
-    } else {
-      // 'cottage' or 'barn' (pitched roof, gable ends, plinth extended into slope)
-      const isBarn = kind === 'barn';
-      const bodyMat = isBarn ? barnWoodMat : wallMat;
-      const capMat = isBarn ? slateRoofMat : roofMat;
-
-      const plinth = new THREE.Mesh(new THREE.BoxGeometry(b.w + 0.24, skirtDepth + 0.2, b.d + 0.24), plinthMat);
-      plinth.position.y = (0.2 - skirtDepth) * 0.5;
-      building.add(plinth);
-
-      const wall = new THREE.Mesh(new THREE.BoxGeometry(b.w, b.h, b.d), bodyMat);
-      wall.position.y = b.h * 0.5 + 0.12;
-      building.add(wall);
-
-      const cornerGeo = new THREE.BoxGeometry(0.2, b.h + 0.06, 0.2);
-      for (const cx of [-b.w * 0.5, b.w * 0.5]) {
-        for (const cz of [-b.d * 0.5, b.d * 0.5]) {
-          const post = new THREE.Mesh(cornerGeo, timberMat);
-          post.position.set(cx, b.h * 0.5 + 0.12, cz);
-          building.add(post);
-        }
-      }
-
-      const roofH = isBarn ? 1.25 : 0.98;
-      const roofBaseY = b.h + 0.12;
-      const hw = b.w * 0.54;
-      const hd = b.d * 0.56;
-      const slopeLen = Math.hypot(hd, roofH);
-      const slopeAngle = Math.atan2(roofH, hd);
-
-      const slopeGeo = new THREE.BoxGeometry(hw * 2, 0.09, slopeLen);
-      const roofNorth = new THREE.Mesh(slopeGeo, capMat);
-      roofNorth.position.set(0, roofBaseY + roofH * 0.5, -hd * 0.5);
-      roofNorth.rotation.x = -slopeAngle;
-      const roofSouth = new THREE.Mesh(slopeGeo, capMat);
-      roofSouth.position.set(0, roofBaseY + roofH * 0.5, hd * 0.5);
-      roofSouth.rotation.x = slopeAngle;
-
-      const ridge = new THREE.Mesh(new THREE.BoxGeometry(hw * 2 + 0.06, 0.12, 0.16), timberMat);
-      ridge.position.set(0, roofBaseY + roofH, 0);
-
-      const gableGeo = new THREE.BufferGeometry();
-      const gHalfD = b.d * 0.5;
-      gableGeo.setAttribute('position', new THREE.Float32BufferAttribute([
-        -b.w * 0.5, 0, -gHalfD, -b.w * 0.5, 0, gHalfD, -b.w * 0.5, roofH, 0,
-        b.w * 0.5, 0, gHalfD, b.w * 0.5, 0, -gHalfD, b.w * 0.5, roofH, 0,
-      ], 3));
-      gableGeo.setIndex([0, 1, 2, 3, 4, 5]);
-      gableGeo.computeVertexNormals();
-      const gables = new THREE.Mesh(gableGeo, bodyMat);
-      gables.position.y = roofBaseY;
-      building.add(roofNorth, roofSouth, ridge, gables);
-
-      if (isBarn) {
-        const doubleDoor = new THREE.Mesh(new THREE.BoxGeometry(1.85, b.h * 0.68, 0.14), timberMat);
-        doubleDoor.position.set(0, b.h * 0.34 + 0.12, b.d * 0.5 + 0.03);
-        const silo = new THREE.Mesh(new THREE.CylinderGeometry(0.95, 1.0, b.h + 0.9, 12), concreteMat);
-        silo.position.set(b.w * 0.5 + 1.05, (b.h + 0.9) * 0.5 - 0.1, -b.d * 0.2);
-        const siloCap = new THREE.Mesh(new THREE.ConeGeometry(1.06, 0.65, 12), slateRoofMat);
-        siloCap.position.set(b.w * 0.5 + 1.05, b.h + 0.9 + 0.22, -b.d * 0.2);
-        building.add(doubleDoor, silo, siloCap);
-      } else {
-        const chimney = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.95, 0.42), chimneyMat);
-        chimney.position.set(b.w * 0.24, roofBaseY + roofH * 0.72, -b.d * 0.18);
-        const doorFrame = new THREE.Mesh(new THREE.BoxGeometry(0.82, 1.24, 0.12), timberMat);
-        doorFrame.position.set(0, 0.74, b.d * 0.5 + 0.02);
-        const doorPanel = new THREE.Mesh(new THREE.BoxGeometry(0.68, 1.14, 0.14), chimneyMat);
-        doorPanel.position.set(0, 0.7, b.d * 0.5 + 0.03);
-        const step = new THREE.Mesh(new THREE.BoxGeometry(1.05, 0.14, 0.45), plinthMat);
-        step.position.set(0, 0.07, b.d * 0.5 + 0.22);
-        building.add(chimney, doorFrame, doorPanel, step);
-
-        const addWindow = (wx: number, wy: number, wz: number, rotY: number) => {
-          const win = new THREE.Group();
-          win.position.set(wx, wy, wz);
-          win.rotation.y = rotY;
-          const frame = new THREE.Mesh(new THREE.BoxGeometry(0.72, 0.58, 0.08), timberMat);
-          const pane = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.44, 0.1), glassMat);
-          const sill = new THREE.Mesh(new THREE.BoxGeometry(0.82, 0.07, 0.14), plinthMat);
-          sill.position.y = -0.31;
-          win.add(frame, pane, sill);
-          building.add(win);
-        };
-        const winY = b.h * 0.56 + 0.12;
-        addWindow(-b.w * 0.28, winY, b.d * 0.5 + 0.02, 0);
-        addWindow(b.w * 0.28, winY, b.d * 0.5 + 0.02, 0);
-        addWindow(-b.w * 0.24, winY, -b.d * 0.5 - 0.02, Math.PI);
-        addWindow(b.w * 0.24, winY, -b.d * 0.5 - 0.02, Math.PI);
-        addWindow(-b.w * 0.5 - 0.02, winY, 0, -Math.PI / 2);
-        addWindow(b.w * 0.5 + 0.02, winY, 0, Math.PI / 2);
-      }
-      totalHeight = b.h + roofH + 0.2;
-    }
-
-    building.traverse((m) => {
-      if (m instanceof THREE.Mesh) {
-        m.castShadow = true;
-        m.receiveShadow = true;
-      }
-    });
-
-    group.add(building);
-    addBuildingColliders(colliders, b.x, b.z, b.w, b.d, b.rotY, totalHeight);
+function placeRuralBuildings(group: THREE.Group, baseHangars: THREE.Group, pack: THREE.Object3D) {
+  const names = new Set([...COMPOUND_BUILDINGS.map((b) => b.model), QUONSET_HANGAR_MODEL]);
+  const sources = new Map<string, THREE.Object3D>();
+  for (const name of names) {
+    const source = pack.getObjectByName(name);
+    if (!source) throw new Error(`Missing rural building model: ${name}`);
+    sources.set(name, source);
   }
 
-  return group;
+  for (const b of COMPOUND_BUILDINGS) {
+    const fitted = fitBuilding(sources.get(b.model)!, b.w, b.h, b.d);
+    fitted.position.set(b.x, getTerrainHeight(b.x, b.z) - 0.045, b.z);
+    fitted.rotation.y = b.rotY;
+    group.add(fitted);
+  }
+
+  const hangar = sources.get(QUONSET_HANGAR_MODEL)!;
+  for (const side of [-1, 1]) {
+    for (const z of [-13, 0, 13]) {
+      const fitted = fitBuilding(hangar, 4.7, 2.35, 5);
+      fitted.position.set(side * (BASE_BACK_X - (z === 0 ? 6 : 7)), BASE_PAD_HEIGHT + 0.055, z);
+      fitted.rotation.y = -side * Math.PI / 2;
+      baseHangars.add(fitted);
+    }
+  }
 }
 
 function buildMilitaryBases(colliders: ObstacleCollider[]): THREE.Group {
   const group = new THREE.Group();
-  const baseY = 2.7;
+  const baseY = BASE_PAD_HEIGHT;
 
   const compoundPadMat = new THREE.MeshStandardMaterial({ color: '#6b6f6a', roughness: 0.92, metalness: 0.04 });
   const asphaltMat = new THREE.MeshStandardMaterial({ color: '#2b2e31', roughness: 0.88, metalness: 0.05 });
@@ -588,13 +325,9 @@ function buildMilitaryBases(colliders: ObstacleCollider[]): THREE.Group {
   const pillarMat = new THREE.MeshStandardMaterial({ color: '#3f443d', roughness: 0.9 });
   const quonsetMat = new THREE.MeshStandardMaterial({ color: '#4d5d36', roughness: 0.78 });
   const roofMat = new THREE.MeshStandardMaterial({ color: '#313638', roughness: 0.82 });
-  const doorDarkMat = new THREE.MeshStandardMaterial({ color: '#17191a', roughness: 0.95 });
   const woodCrateMat = new THREE.MeshStandardMaterial({ color: '#8a633b', roughness: 0.88 });
   const ammoCaseMat = new THREE.MeshStandardMaterial({ color: '#4c5b37', roughness: 0.75 });
   const barrierMat = new THREE.MeshStandardMaterial({ color: '#e0b328', roughness: 0.6 });
-
-  const quonsetGeo = new THREE.CylinderGeometry(2.35, 2.35, 5.0, 14, 1, false, 0, Math.PI);
-  quonsetGeo.rotateZ(Math.PI / 2);
 
   const compLenX = BASE_BACK_X - BASE_GATE_X;
   const compSpanZ = BASE_HALF_Z * 2;
@@ -738,26 +471,7 @@ function buildMilitaryBases(colliders: ObstacleCollider[]): THREE.Group {
       }
     }
 
-    // 5. Three arched Quonset hangars at back of base
-    for (const [hx, hz, rotY] of [
-      [(BASE_BACK_X - 7) * s, -13, 0],
-      [(BASE_BACK_X - 7) * s, 13, 0],
-      [(BASE_BACK_X - 6) * s, 0, Math.PI / 2],
-    ] as const) {
-      const hut = new THREE.Group();
-      hut.position.set(hx, baseY + 0.04, hz);
-      hut.rotation.y = rotY;
-      const shell = new THREE.Mesh(quonsetGeo, quonsetMat);
-      shell.rotation.y = Math.PI / 2;
-      shell.castShadow = true;
-      shell.receiveShadow = true;
-      const door = new THREE.Mesh(new THREE.BoxGeometry(1.9, 1.6, 5.08), doorDarkMat);
-      door.position.y = 0.8;
-      hut.add(shell, door);
-      base.add(hut);
-    }
-
-    // 6. Helipad (H) in central yard
+    // 5. Helipad (H) in central yard
     const helipad = new THREE.Mesh(new THREE.BoxGeometry(5.5, 0.05, 5.5), pillarMat);
     helipad.position.set((BASE_CENTER_X + 2) * s, baseY + 0.05, 0);
     helipad.receiveShadow = true;
@@ -769,7 +483,7 @@ function buildMilitaryBases(colliders: ObstacleCollider[]): THREE.Group {
     hBar.position.set((BASE_CENTER_X + 2) * s, baseY + 0.08, 0);
     base.add(helipad, hLeft, hRight, hBar);
 
-    // 7. Wooden supply crates & 105-mm ammo cases tucked at back corners
+    // 6. Wooden supply crates & 105-mm ammo cases tucked at back corners
     for (const cz of [-19.5, 19.5]) {
       const c1 = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.72, 0.9), woodCrateMat);
       c1.position.set((BASE_BACK_X - 4) * s, baseY + 0.36, cz);
@@ -785,22 +499,6 @@ function buildMilitaryBases(colliders: ObstacleCollider[]): THREE.Group {
 
   colliders.push(...getMilitaryBaseColliders());
   return group;
-}
-
-function isInsideBuilding(x: number, z: number, margin = 0.75): boolean {
-  for (let i = 0; i < COMPOUND_BUILDINGS.length; i++) {
-    const b = COMPOUND_BUILDINGS[i];
-    const dx = x - b.x;
-    const dz = z - b.z;
-    const cos = Math.cos(b.rotY);
-    const sin = Math.sin(b.rotY);
-    const lx = dx * cos - dz * sin;
-    const lz = dx * sin + dz * cos;
-    if (Math.abs(lx) < b.w * 0.5 + margin && Math.abs(lz) < b.d * 0.5 + margin) {
-      return true;
-    }
-  }
-  return false;
 }
 
 function isClearZone(x: number, z: number): boolean {
@@ -1003,7 +701,8 @@ function normalizeAsset(root: THREE.Object3D, alignToGround = true): NormalizedA
 
 async function loadNormalizedAsset(loader: GLTFLoader, url: string): Promise<NormalizedAsset | null> {
   try {
-    return normalizeAsset((await loader.loadAsync(url)).scene);
+    const buffer = await fetchCachedModelBuffer(url);
+    return normalizeAsset((await loader.parseAsync(buffer, '')).scene);
   } catch {
     return null;
   }
@@ -1016,6 +715,7 @@ export interface SoftObstacleHit {
 }
 
 export interface BattlefieldTerrain {
+  setRuralBuildings: (pack: THREE.Object3D) => void;
   colliders: ObstacleCollider[];
   queryColliders: (x: number, z: number, radius: number, out?: ObstacleCollider[]) => ObstacleCollider[];
   testSoftObstacleSegment: (
@@ -1092,34 +792,34 @@ function buildScaledGrassGeometry(): THREE.BufferGeometry {
 }
 
 function buildWheatGeometry(): THREE.BufferGeometry {
-  // 12 wheat stalks per clump: slender straw stems + plump crossed golden wheat ears
+  // 16 wheat stalks per clump: taller straw stems + leaf blades + plump crossed golden wheat ears
   const positions: number[] = [];
   const colors: number[] = [];
   const indices: number[] = [];
 
   const stemRootCol = new THREE.Color('#8c6f30');
-  const stemTopCol = new THREE.Color('#c2a34e');
-  const earBaseCol = new THREE.Color('#dfc068');
-  const earTipCol = new THREE.Color('#f6e49c');
-  const stalksPerClump = 12;
+  const stemTopCol = new THREE.Color('#c8a852');
+  const earBaseCol = new THREE.Color('#e2c46a');
+  const earTipCol = new THREE.Color('#f7e6a0');
+  const stalksPerClump = 16;
   let vertOffset = 0;
 
   for (let t = 0; t < stalksPerClump; t++) {
-    const radius = 0.02 + Math.sqrt((t + 0.5) / stalksPerClump) * 0.22;
+    const radius = 0.02 + Math.sqrt((t + 0.5) / stalksPerClump) * 0.25;
     const posAng = t * 2.399963;
     const ox = Math.cos(posAng) * radius;
     const oz = Math.sin(posAng) * radius;
-    const hScale = 0.84 + ((t * 37) % 10) * 0.032;
+    const hScale = 0.80 + ((t * 37) % 10) * 0.038;
 
     const ang = t * 1.47;
     const cos = Math.cos(ang);
     const sin = Math.sin(ang);
-    const stemW = 0.008;
-    const stemH = 0.25 * hScale;
-    const earH = 0.145 * hScale;
+    const stemW = 0.011;
+    const stemH = 0.30 * hScale;
+    const earH = 0.165 * hScale;
     const earMidY = stemH + earH * 0.48;
     const earTopY = stemH + earH;
-    const lean = 0.03 + (t % 3) * 0.014;
+    const lean = 0.036 + (t % 3) * 0.016;
     const stemTopX = ox + cos * lean * 0.45;
     const stemTopZ = oz + sin * lean * 0.45;
     const earMidX = ox + cos * lean * 0.85;
@@ -1141,7 +841,7 @@ function buildWheatGeometry(): THREE.BufferGeometry {
     indices.push(sBase, sBase + 1, sBase + 2);
 
     // Crossed plump wheat ear (2 orthogonal diamond blades so head reads 3D from all angles)
-    const earW = 0.022;
+    const earW = 0.026;
     for (let plane = 0; plane < 2; plane++) {
       const pCos = plane === 0 ? cos : -sin;
       const pSin = plane === 0 ? sin : cos;
@@ -1184,17 +884,20 @@ export function buildBattlefield(
   signal: AbortSignal,
   onPlantKnocked?: (key: number, dirX: number, dirZ: number) => void,
 ): BattlefieldTerrain {
-  const colliders: ObstacleCollider[] = [];
+  const colliders = getCompoundBuildingColliders();
+  const ruralBuildings = new THREE.Group();
+  ruralBuildings.name = 'Rural buildings';
+  const baseHangars = new THREE.Group();
+  baseHangars.name = 'Base hangars';
   const root = new THREE.Group();
   const terrainMesh = buildTerrainMesh();
   const utilityPoles = buildUtilityPoles();
   root.add(
     terrainMesh,
-    buildAsphaltRoad(),
-    buildDirtRoads(),
     utilityPoles.group,
-    buildRuralBuildings(colliders),
+    ruralBuildings,
     buildMilitaryBases(colliders),
+    baseHangars,
   );
   scene.add(root);
 
@@ -1431,9 +1134,16 @@ export function buildBattlefield(
   ] as const;
   const WHEAT_ROW_SPACING = 0.56;
 
+  const rockGrid = new SpatialGrid<(typeof rockPlacements)[number]>(6);
+  for (let i = 0; i < rockPlacements.length; i++) {
+    rockGrid.insert(rockPlacements[i]);
+  }
+  const rockQueryOut: Array<(typeof rockPlacements)[number]> = [];
+
   const isNearRock = (x: number, z: number) => {
-    for (let i = 0; i < rockPlacements.length; i++) {
-      const r = rockPlacements[i];
+    rockGrid.queryRadius(x, z, 0.6, rockQueryOut);
+    for (let i = 0; i < rockQueryOut.length; i++) {
+      const r = rockQueryOut[i];
       const rad = 0.55 * r.scale;
       const dx = x - r.x;
       const dz = z - r.z;
@@ -1443,7 +1153,7 @@ export function buildBattlefield(
   };
 
   // Jittered grid for grass coverage across all non-road / non-building / non-wheat land
-  const GRASS_STEP = 0.48;
+  const GRASS_STEP = 0.78;
   const grassSpan = MAP_HALF - 2;
   for (let gx = -grassSpan; gx <= grassSpan; gx += GRASS_STEP) {
     for (let gz = -grassSpan; gz <= grassSpan; gz += GRASS_STEP) {
@@ -1463,7 +1173,7 @@ export function buildBattlefield(
       grassBuckets[czIdx * CHUNKS + cxIdx].push({
         x,
         z,
-        sx: 1.12 + rand() * 0.48,
+        sx: 1.45 + rand() * 0.55,
         sy: 0.8 + rand() * 0.44,
         rotY: rand() * Math.PI * 2,
         color: biome === 'forest' ? colDeepOlive : colOlive,
@@ -1482,40 +1192,54 @@ export function buildBattlefield(
     }
   }
 
-  // Rowed wheat plots in farmland biome
-  for (let i = 0; i < 260000; i++) {
-    let x = (rand() * 2 - 1) * (MAP_HALF - 2);
-    let z = (rand() * 2 - 1) * (MAP_HALF - 2);
-    const biome = getZoneBiome(x, z);
-    if (biome !== 'farmland') continue;
+  // Dense deterministic furrow-rowed wheat plots in farmland & stubble regions
+  const WHEAT_ALONG_STEP = 0.46;
+  const farmRegions = [
+    { rect: FARMLAND_RECTS.northFarm, isStubble: false },
+    { rect: FARMLAND_RECTS.southField, isStubble: false },
+    { rect: FARMLAND_RECTS.westStubble, isStubble: true },
+    { rect: FARMLAND_RECTS.eastStubble, isStubble: true },
+  ];
+  for (const { rect, isStubble } of farmRegions) {
+    for (let gx = rect.minX; gx <= rect.maxX; gx += WHEAT_ROW_SPACING) {
+      for (let gz = rect.minZ; gz <= rect.maxZ; gz += WHEAT_ALONG_STEP) {
+        const x = gx + (rand() - 0.5) * 0.14;
+        const z = gz + (rand() - 0.5) * 0.18;
+        if (Math.abs(x - getRoadCenterX(z)) < ROAD_HALF_WIDTH + 0.5) continue;
+        if (getDirtTrailDistance(x, z) < DIRT_HALF_WIDTH - 0.1) continue;
+        if (isInsideBuilding(x, z)) continue;
+        if (isNearRock(x, z)) continue;
 
-    if (Math.abs(x - getRoadCenterX(z)) < ROAD_HALF_WIDTH + 0.45) continue;
-    if (getDirtTrailDistance(x, z) < DIRT_HALF_WIDTH - 0.15) continue;
-    if (isInsideBuilding(x, z)) continue;
+        const plot = getWheatPlotInfo(x, z);
+        if (plot.inBorder) continue;
 
-    const plot = getWheatPlotInfo(x, z);
-    if (plot.inBorder) continue;
-    // Align wheat into crisp parallel furrow rows within each plot
-    if (plot.rowsAlongX) {
-      z = Math.round(z / WHEAT_ROW_SPACING) * WHEAT_ROW_SPACING + (rand() - 0.5) * 0.14;
-    } else {
-      x = Math.round(x / WHEAT_ROW_SPACING) * WHEAT_ROW_SPACING + (rand() - 0.5) * 0.14;
+        // Per-plot height variation: 0.6m - 1.5m in-game scale (0.58 - 1.15 world scale)
+        const plotHeightBoost = plot.shadeIdx === 0 ? 1.02 : plot.shadeIdx === 1 ? 0.88 : 0.74;
+        const baseSy = isStubble ? 0.52 + rand() * 0.24 : plotHeightBoost * (0.80 + rand() * 0.34);
+
+        const cxIdx = Math.min(CHUNKS - 1, Math.max(0, Math.floor((x + MAP_HALF) / chunkSize)));
+        const czIdx = Math.min(CHUNKS - 1, Math.max(0, Math.floor((z + MAP_HALF) / chunkSize)));
+        wheatBuckets[czIdx * CHUNKS + cxIdx].push({
+          x,
+          z,
+          sx: 1.02 + rand() * 0.30,
+          sy: baseSy,
+          rotY: rand() * Math.PI * 2,
+          color: colWheatShades[plot.shadeIdx],
+        });
+      }
     }
-    if (getWheatPlotInfo(x, z).inBorder) continue;
-    if (Math.abs(x - getRoadCenterX(z)) < ROAD_HALF_WIDTH + 0.45) continue;
-    if (getDirtTrailDistance(x, z) < DIRT_HALF_WIDTH - 0.15) continue;
-    if (isInsideBuilding(x, z)) continue;
+  }
 
-    const cxIdx = Math.min(CHUNKS - 1, Math.max(0, Math.floor((x + MAP_HALF) / chunkSize)));
-    const czIdx = Math.min(CHUNKS - 1, Math.max(0, Math.floor((z + MAP_HALF) / chunkSize)));
-    wheatBuckets[czIdx * CHUNKS + cxIdx].push({
-      x,
-      z,
-      sx: 0.95 + rand() * 0.25,
-      sy: 0.68 + rand() * 0.34,
-      rotY: rand() * Math.PI * 2,
-      color: colWheatShades[plot.shadeIdx],
-    });
+  // Shuffle wheat chunks too so distance-based prefix culling stays spatially uniform
+  for (let b = 0; b < wheatBuckets.length; b++) {
+    const bucket = wheatBuckets[b];
+    for (let i = bucket.length - 1; i > 0; i--) {
+      const j = Math.floor(rand() * (i + 1));
+      const tmp = bucket[i];
+      bucket[i] = bucket[j];
+      bucket[j] = tmp;
+    }
   }
 
   const grassChunks: Array<{ inst: THREE.InstancedMesh; fullCount: number; cx: number; cz: number }> = [];
@@ -1607,10 +1331,12 @@ export function buildBattlefield(
   const upVec = new THREE.Vector3(0, 1, 0);
 
   void (async () => {
-    const plantPack = loader.loadAsync(`${base}/gravel-rally-spring.glb`).then(
-      (gltf) => gltf.scene,
-      () => null,
-    );
+    const plantPack = fetchCachedModelBuffer(`${base}/gravel-rally-spring.glb`)
+      .then((buffer) => {
+        if (signal.aborted) return null;
+        return loader.parseAsync(buffer, '').then((gltf) => gltf.scene);
+      })
+      .catch(() => null);
     const loadPlants = (variants: ReadonlyArray<readonly [string, string]>) =>
       Promise.all(variants.map(async ([species, fallback]) => {
         const plant = (await plantPack)?.getObjectByName(species);
@@ -1726,6 +1452,7 @@ export function buildBattlefield(
   })();
 
   return {
+    setRuralBuildings: (pack) => placeRuralBuildings(ruralBuildings, baseHangars, pack),
     colliders,
     queryColliders: (x, z, radius, out) => colliderGrid.queryRadius(x, z, radius, out),
     testSoftObstacleSegment(ax, ay, az, bx, by, bz, isTracer = false) {

@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import type { MatchHudSnapshot } from './compactFieldEngine';
-import { BASE_SAFEZONES, CAPTURE_ZONES, COMPOUND_BUILDINGS, DIRT_SEGMENTS, FARMLAND_RECTS, getRoadCenterX, MAP_HALF, type Faction } from './worldMap';
+import { BASE_SAFEZONES, CAPTURE_ZONES, COMPOUND_BUILDINGS, DIRT_HALF_WIDTH, DIRT_SEGMENTS, FARMLAND_RECTS, getRoadCenterX, MAP_HALF, type Faction } from './worldMap';
 
 interface Props {
   hud: MatchHudSnapshot | null;
@@ -45,8 +45,9 @@ function buildStaticBackground(size: number): HTMLCanvasElement {
   }
 
   ctx.strokeStyle = 'rgba(130, 108, 78, 0.78)';
-  ctx.lineWidth = Math.max(1.2, 1.6 * scale);
-  for (const [ax, az, bx, bz] of DIRT_SEGMENTS) {
+  ctx.lineCap = 'round';
+  for (const [ax, az, bx, bz, halfWidth = DIRT_HALF_WIDTH] of DIRT_SEGMENTS) {
+    ctx.lineWidth = Math.max(1, 1.6 * scale * halfWidth / DIRT_HALF_WIDTH);
     ctx.beginPath();
     ctx.moveTo(worldToMap(ax, size), worldToMap(az, size));
     ctx.lineTo(worldToMap(bx, size), worldToMap(bz, size));
@@ -73,7 +74,7 @@ function buildStaticBackground(size: number): HTMLCanvasElement {
     ctx.save();
     ctx.translate(bx, bz);
     ctx.rotate(-b.rotY);
-    ctx.fillStyle = b.kind === 'bunker' ? '#959d93' : b.kind === 'wall' ? '#8c6957' : '#b8bdb5';
+    ctx.fillStyle = b.kind === 'shop' ? '#c3b79d' : b.kind === 'trailer' ? '#a7aaa0' : '#b8bdb5';
     ctx.fillRect(-bw * 0.5, -bd * 0.5, bw, bd);
     ctx.restore();
   }
@@ -213,11 +214,11 @@ export function TacticalMinimap({ hud, playerFaction, size = DEFAULT_SIZE, expan
   }, [hud, playerFaction, size]);
 
   return (
-    <div className={`minimap-panel${expanded ? ' is-expanded' : ''}`} aria-label="Bản đồ chiến thuật 10x10">
+    <div className={`minimap-panel${expanded ? ' is-expanded' : ''}`} aria-label="10×10 tactical map">
       <canvas ref={canvasRef} width={size} height={size} />
       <div className="minimap-legend">
-        <span className="dot-ally">Đồng minh</span>
-        {!expanded && <span className="minimap-key-hint">[M] Phóng to</span>}
+        <span className="dot-ally">Allies</span>
+        {!expanded && <span className="minimap-key-hint">[M] Expand</span>}
       </div>
     </div>
   );

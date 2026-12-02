@@ -911,24 +911,112 @@
   /* =========================================================
      IN-GAME TACTICAL HUD
      ========================================================= */
-  .range-label {
-    position: absolute; top: 64px; left: 50%; transform: translateX(-50%); z-index: 5;
-    display: grid; justify-items: center; gap: 6px;
+  /* Static Loading Screen with Bottom Progress Bar */
+  .loading-screen {
+    position: absolute;
+    inset: 0;
+    z-index: 25;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 28px clamp(16px, 4cqw, 48px) 30px;
+    background:
+      radial-gradient(circle at 50% 42%, rgba(36, 46, 58, 0.48) 0%, rgba(11, 14, 18, 0.96) 72%),
+      #0b0e12;
   }
-  .status {
-    display: flex; align-items: center; gap: 8px; margin: 0;
-    padding: 6px 14px; background: var(--surface); border: 1px solid var(--line);
-    border-radius: var(--radius); backdrop-filter: blur(8px);
-    color: var(--ink); font: 500 12px/1.2 var(--mono);
+  .loading-backdrop-grid {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    opacity: 0.16;
+    background-image:
+      linear-gradient(rgba(255, 255, 255, 0.08) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(255, 255, 255, 0.08) 1px, transparent 1px);
+    background-size: 48px 48px;
+    mask-image: radial-gradient(circle at 50% 45%, #000 10%, transparent 72%);
   }
-  .status::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: var(--good); }
-  .status[data-state=loading]::before { background: var(--warn); }
-  .status[data-state=error]::before { background: var(--bad); }
-  .retry {
-    padding: 6px 14px; background: var(--surface); border: 1px solid var(--cta);
-    color: #ffb066; font: 600 12px/1 var(--mono);
+  .loading-center {
+    position: relative;
+    z-index: 1;
+    display: grid;
+    justify-items: center;
+    gap: 8px;
+    text-align: center;
+    margin-bottom: 36px;
   }
-  .retry:hover { background: var(--cta); color: #140d06; }
+  .loading-eyebrow {
+    padding: 3px 10px;
+    border: 1px solid rgba(245, 130, 31, 0.45);
+    border-radius: 3px;
+    background: rgba(245, 130, 31, 0.12);
+    color: #ffb066;
+    font: 600 11px/1.2 var(--mono);
+    letter-spacing: 0.12em;
+  }
+  .loading-center h2 {
+    margin: 4px 0 0;
+    font: 700 clamp(34px, 5cqw, 52px)/1 var(--display);
+    letter-spacing: 0.12em;
+    color: var(--ink);
+  }
+  .loading-sub {
+    margin: 0;
+    font: 500 13px/1.3 var(--mono);
+    color: var(--quiet);
+  }
+  .loading-error-box {
+    margin-top: 12px;
+    padding: 14px 18px;
+    background: rgba(224, 88, 76, 0.14);
+    border: 1px solid rgba(224, 88, 76, 0.5);
+    border-radius: 6px;
+    display: grid;
+    gap: 12px;
+    justify-items: center;
+  }
+  .loading-error-box p { margin: 0; color: #ffb8b1; font-size: 13px; }
+  .loading-error-actions { display: flex; gap: 10px; }
+
+  .loading-bottom-bar {
+    position: absolute;
+    left: clamp(18px, 4cqw, 48px);
+    right: clamp(18px, 4cqw, 48px);
+    bottom: 24px;
+    z-index: 1;
+    display: grid;
+    gap: 8px;
+  }
+  .loading-meta-row {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    font: 500 12px/1 var(--mono);
+  }
+  .loading-stage-label { color: var(--ink); letter-spacing: 0.03em; }
+  .loading-pct { color: var(--cta); font-weight: 700; }
+  .loading-progress-track {
+    height: 6px;
+    background: rgba(255, 255, 255, 0.1);
+    border-radius: 3px;
+    overflow: hidden;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+  }
+  .loading-progress-fill {
+    height: 100%;
+    background: linear-gradient(90deg, #d87018, var(--cta), #ffb066);
+    border-radius: 3px;
+    transition: width 0.18s ease-out;
+    box-shadow: 0 0 12px rgba(245, 130, 31, 0.45);
+  }
+  .loading-tip {
+    font: 500 11px/1.3 var(--mono);
+    color: var(--quiet);
+    text-align: center;
+    opacity: 0.85;
+  }
+  .loading-tip span { color: var(--ink); font-weight: 600; }
 
   /* Unified Top Domination Bar: SU Tickets | A B C D | DE Tickets */
   .battle-topbar {

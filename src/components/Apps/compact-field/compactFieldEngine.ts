@@ -1,7 +1,8 @@
 import * as THREE from 'three';
-import { GLTFLoader, type GLTF } from 'three/addons/loaders/GLTFLoader.js';
+import type { GLTF } from 'three/addons/loaders/GLTFLoader.js';
 import { clearAiBrain, computeAiCommand, resetAiState } from './aiController';
 import { createDominationSystem, type DominationSnapshot } from './domination';
+import { loadCachedGltf } from './gltfCache';
 import {
   INFANTRY_SPECS,
   INFANTRY_WEAPON_URLS,
@@ -68,7 +69,7 @@ export interface ScoreboardEntry {
   kills: number;
   deaths: number;
   assists: number;
-  ping: number;
+  peerId: string | null;
 }
 
 export interface DamagePopup {
@@ -163,6 +164,7 @@ interface FieldOptions {
   isPressed: (key: string) => boolean;
   clearInput: () => void;
   onStatus: (status: 'ready' | 'model-error' | 'webgl-error') => void;
+  onLoadProgress?: (progress: number, label: string) => void;
   onViewChange?: (viewMode: ViewMode, zoomed: boolean) => void;
   onMatchUpdate?: (snapshot: MatchHudSnapshot) => void;
   onHostWorldState?: (packet: WorldStatePacket) => void;
@@ -207,6 +209,7 @@ export function createCompactField({
   isPressed,
   clearInput,
   onStatus,
+  onLoadProgress,
   onViewChange,
   onMatchUpdate,
   onHostWorldState,
@@ -217,7 +220,7 @@ export function createCompactField({
 }: FieldOptions) {
   let renderer: THREE.WebGLRenderer;
   try {
-    renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
   } catch {
     onStatus('webgl-error');
     return;
@@ -278,11 +281,7 @@ export function createCompactField({
   sun.shadow.bias = -0.0002;
   scene.add(sun, sun.target);
 
-  const battlefield = buildBattlefield(scene, controller.signal, (key, dx, dz) => {
-    if (networkRole === 'host') {
-      onHostTreeKnock?.({ type: 'tree_knock', key, dx, dz });
-    }
-  });
+  let battlefield: ReturnType<typeof buildBattlefield>;
   const domination = createDominationSystem(scene);
   const shots = createRangeShots(scene);
   const wrecks = createTankWrecks(scene);
@@ -590,7 +589,7 @@ export function createCompactField({
       infantry: infantryList.map((inf) => inf.exportSnapshot()),
       domination: domination.snapshot(),
       killfeed: [...killfeed],
-      knockedPlants: battlefield.getKnockedPlantKeys(),
+      knockedPlants: battlefield?.getKnockedPlantKeys() ?? [],
       wrecks: wrecks.exportWrecks(),
     };
   }
@@ -599,7 +598,7 @@ export function createCompactField({
     killfeed.unshift({
       id: killSeq++,
       killer: text,
-      victim: 'Tham chiến',
+      victim: 'Joined the match',
       killerFaction: noticeFaction,
     });
     if (killfeed.length > 4) killfeed.pop();
@@ -867,7 +866,7 @@ export function createCompactField({
       },
       units: hudUnits,
       killfeed: [...killfeed],
-      scoreboard: tanks.map((t, idx) => {
+      scoreboard: tanks.map((t) => {
         const slot = findSlotByTankId(t.id);
         return {
           id: t.id,
@@ -879,9 +878,7 @@ export function createCompactField({
           kills: t.kills,
           deaths: t.deaths,
           assists: t.assists,
-          ping: slot
-            ? (slot.controller === 'human' ? slot.ping : 0)
-            : (t.isPlayer ? 18 : 24 + ((idx * 13) % 35)),
+          peerId: slot?.peerId ?? null,
         };
       }),
       damagePopups: activePopups.flatMap((p) => {
@@ -901,7 +898,7 @@ export function createCompactField({
     shots.reset();
     wrecks.reset();
     domination.reset();
-    battlefield.resetTrees();
+    battlefield?.resetTrees();
     resetAiState();
     killfeed.length = 0;
     activePopups.length = 0;
@@ -998,7 +995,7 @@ export function createCompactField({
         isEnemy: true,
       };
     }
-    if (terrainDist !== null) {
+    if (terrainDist !== null && battlefield) {
       raycaster.ray.at(terrainDist, rayHitPoint);
       return {
         distance: terrainDist,
@@ -1346,7 +1343,7 @@ export function createCompactField({
     radius: number,
     out: ObstacleCollider[] = wreckCollidersOut,
   ): ObstacleCollider[] => {
-    const list = battlefield.queryColliders(x, z, radius, out);
+    const list = battlefield ? battlefield.queryColliders(x, z, radius, out) : [];
     wrecks.appendNearby(x, z, radius, list);
     return list;
   };
@@ -1356,19 +1353,19 @@ export function createCompactField({
     const parts: string[] = [];
     if (tank.engineDamaged) {
       duration += 8.0;
-      parts.push('Động cơ');
+      parts.push('Engine');
     }
     if (tank.leftTrackDamaged) {
       duration += 3.5;
-      parts.push('Xích trái');
+      parts.push('Left track');
     }
     if (tank.rightTrackDamaged) {
       duration += 3.5;
-      parts.push('Xích phải');
+      parts.push('Right track');
     }
     if (duration === 0 && tank.hp < tank.spec.maxHp) {
       duration = 4.0;
-      parts.push('Thân xe');
+      parts.push('Hull');
     }
     return { duration: duration * multiplier, label: parts.join(' + ') };
   }
@@ -1403,7 +1400,7 @@ export function createCompactField({
     if (!tank.alive) {
       runtime.repairTotal = 0;
       runtime.repairRemaining = 0;
-      tank.step(dt, 0, 0, 0, 0, battlefield.queryColliders, tanks);
+      if (battlefield) tank.step(dt, 0, 0, 0, 0, battlefield.queryColliders, tanks);
       return;
     }
 
@@ -1491,7 +1488,7 @@ export function createCompactField({
 
   let previousFrame: number | undefined;
   renderer.setAnimationLoop((now) => {
-    if (!player) return;
+    if (!player || !battlefield) return;
     if (networkRole === 'offline' && (!isActive() || document.hidden)) {
       if (previousFrame !== undefined) stop();
       previousFrame = undefined;
@@ -2075,34 +2072,59 @@ export function createCompactField({
   });
 
   async function loadModel(url: string): Promise<GLTF> {
-    const response = await fetch(url, { signal: controller.signal });
-    if (!response.ok) throw new Error(`Tank model request failed (${response.status})`);
-    const data = await response.arrayBuffer();
-    if (controller.signal.aborted) throw new Error('Aborted');
-    return new GLTFLoader().parseAsync(data, '');
+    return loadCachedGltf(url, controller.signal);
   }
 
+  const nextFrame = () => new Promise<void>((resolve) => {
+    setTimeout(() => requestAnimationFrame(() => resolve()), 0);
+  });
+
   async function initMatch() {
+    onLoadProgress?.(6, 'Preparing renderer...');
+    await nextFrame();
+    if (controller.signal.aborted) return;
+
+    onLoadProgress?.(14, 'Building terrain & foliage...');
+    await nextFrame();
+    if (controller.signal.aborted) return;
+
+    battlefield = buildBattlefield(scene, controller.signal, (key, dx, dz) => {
+      if (networkRole === 'host') {
+        onHostTreeKnock?.({ type: 'tree_knock', key, dx, dz });
+      }
+    });
+
+    onLoadProgress?.(28, 'Loading vehicles, infantry & buildings (0/8)...');
+    await nextFrame();
+    if (controller.signal.aborted) return;
+
     const base = import.meta.env.BASE_URL;
-    const [t34Gltf, tigerGltf, azusaGltf, koharuGltf, ak47Gltf, m4a1Gltf, at4Gltf] = await Promise.all([
-      loadModel(`${base}${TANK_SPECS.t34.url}`),
-      loadModel(`${base}${TANK_SPECS.tiger1.url}`),
-      loadModel(`${base}${INFANTRY_SPECS.azusa.url}`),
-      loadModel(`${base}${INFANTRY_SPECS.koharu.url}`),
-      loadModel(`${base}${INFANTRY_WEAPON_URLS.ak47}`),
-      loadModel(`${base}${INFANTRY_WEAPON_URLS.m4a1}`),
-      loadModel(`${base}${INFANTRY_WEAPON_URLS.at4}`),
+    let loadedModels = 0;
+    const trackLoad = async (url: string) => {
+      const gltf = await loadModel(url);
+      loadedModels++;
+      if (!controller.signal.aborted) {
+        onLoadProgress?.(28 + Math.round((loadedModels / 8) * 50), `Loading 3D assets (${loadedModels}/8)...`);
+      }
+      return gltf;
+    };
+
+    const [t34Gltf, tigerGltf, azusaGltf, koharuGltf, ak47Gltf, m4a1Gltf, at4Gltf, ruralGltf] = await Promise.all([
+      trackLoad(`${base}${TANK_SPECS.t34.url}`),
+      trackLoad(`${base}${TANK_SPECS.tiger1.url}`),
+      trackLoad(`${base}${INFANTRY_SPECS.azusa.url}`),
+      trackLoad(`${base}${INFANTRY_SPECS.koharu.url}`),
+      trackLoad(`${base}${INFANTRY_WEAPON_URLS.ak47}`),
+      trackLoad(`${base}${INFANTRY_WEAPON_URLS.m4a1}`),
+      trackLoad(`${base}${INFANTRY_WEAPON_URLS.at4}`),
+      trackLoad(`${base}assets/compact-field/rural-buildings.glb`),
     ]);
-    if (controller.signal.aborted) {
-      disposeSceneResources(t34Gltf.scene);
-      disposeSceneResources(tigerGltf.scene);
-      disposeSceneResources(azusaGltf.scene);
-      disposeSceneResources(koharuGltf.scene);
-      disposeSceneResources(ak47Gltf.scene);
-      disposeSceneResources(m4a1Gltf.scene);
-      disposeSceneResources(at4Gltf.scene);
-      return;
-    }
+    if (controller.signal.aborted) return;
+
+    battlefield.setRuralBuildings(ruralGltf.scene.clone(true));
+    onLoadProgress?.(82, 'Deploying tanks & infantry...');
+    await nextFrame();
+    if (controller.signal.aborted) return;
 
     const templates: Record<TankId, GLTF> = { t34: t34Gltf, tiger1: tigerGltf };
     infantryTemplates = { azusa: azusaGltf, koharu: koharuGltf };
@@ -2116,7 +2138,7 @@ export function createCompactField({
 
       const playerActor = new TankActor(
         `${faction}-debug-player`,
-        `Bạn (${playerSpec.label})`,
+        `You (${playerSpec.label})`,
         playerSpec,
         templates[playerSpec.id],
         true,
@@ -2131,7 +2153,7 @@ export function createCompactField({
       const infSpecId: InfantryId = faction === 'soviet' ? 'azusa' : 'koharu';
       const playerInf = new InfantryActor(
         `${faction}-debug-infantry`,
-        `Bạn (${INFANTRY_SPECS[infSpecId].label})`,
+        `You (${INFANTRY_SPECS[infSpecId].label})`,
         INFANTRY_SPECS[infSpecId],
         infantryTemplates[infSpecId],
         true,
@@ -2170,7 +2192,7 @@ export function createCompactField({
         const isSovietPlayer = faction === 'soviet' && i === 0;
         const sovietActor = new TankActor(
           `soviet-${i}`,
-          isSovietPlayer ? 'Bạn (T-34)' : `T-34 #${i + 1}`,
+          isSovietPlayer ? 'You (T-34)' : `T-34 #${i + 1}`,
           TANK_SPECS.t34,
           templates.t34,
           isSovietPlayer,
@@ -2183,7 +2205,7 @@ export function createCompactField({
           player = sovietActor;
           const playerInf = new InfantryActor(
             'soviet-inf-0',
-            'Bạn (Azusa)',
+            'You (Azusa)',
             INFANTRY_SPECS.azusa,
             infantryTemplates.azusa,
             true,
@@ -2200,7 +2222,7 @@ export function createCompactField({
         const isGermanyPlayer = faction === 'germany' && i === 0;
         const germanyActor = new TankActor(
           `germany-${i}`,
-          isGermanyPlayer ? 'Bạn (Tiger I)' : `Tiger I #${i + 1}`,
+          isGermanyPlayer ? 'You (Tiger I)' : `Tiger I #${i + 1}`,
           TANK_SPECS.tiger1,
           templates.tiger1,
           isGermanyPlayer,
@@ -2213,7 +2235,7 @@ export function createCompactField({
           player = germanyActor;
           const playerInf = new InfantryActor(
             'germany-inf-0',
-            'Bạn (Koharu)',
+            'You (Koharu)',
             INFANTRY_SPECS.koharu,
             infantryTemplates.koharu,
             true,
@@ -2286,12 +2308,19 @@ export function createCompactField({
       }
     }
 
+    onLoadProgress?.(94, 'Synchronizing battlefield...');
+    await nextFrame();
+    if (controller.signal.aborted) return;
+
     resetMatch();
     syncMarkerVisibility();
     if (networkRole === 'client' && pendingFullSync) {
       applyFullSyncInternal(pendingFullSync, true);
       pendingFullSync = null;
     }
+    onLoadProgress?.(100, 'Ready for deployment');
+    await nextFrame();
+    if (controller.signal.aborted) return;
     onStatus('ready');
   }
 
@@ -2325,8 +2354,8 @@ export function createCompactField({
 
     domination.applySnapshot(packet.domination);
     wrecks.importWrecks(packet.wrecks);
-    if (!roundChanged) battlefield.resetTrees();
-    battlefield.applyKnockedPlantKeys(packet.knockedPlants);
+    if (!roundChanged) battlefield?.resetTrees();
+    battlefield?.applyKnockedPlantKeys(packet.knockedPlants);
 
     killfeed.length = 0;
     for (const k of packet.killfeed) {
@@ -2565,7 +2594,7 @@ export function createCompactField({
         if (duration <= 0) return;
         repairTotal = duration;
         repairRemaining = duration;
-        repairLabel = `${label} (×4 chậm)`;
+        repairLabel = `${label} (¼ speed)`;
         repairTargetTankId = player.id;
         repairSpeedMode = 'inside';
         emitHud();
@@ -2642,7 +2671,7 @@ export function createCompactField({
       emitHud();
     },
     debugResetTrees() {
-      battlefield.resetTrees();
+      battlefield?.resetTrees();
     },
     debugClearWrecks() {
       wrecks.reset();
@@ -2698,13 +2727,6 @@ export function createCompactField({
       }
       emitHud();
     },
-    updatePings(pings: Record<string, number>) {
-      for (const slot of slots) {
-        if (slot.controller === 'human' && slot.peerId && pings[slot.peerId] !== undefined) {
-          slot.ping = pings[slot.peerId];
-        }
-      }
-    },
     replaceAiSlotWithPlayer(peerId: string, name: string, team: Faction): { slot: BattleSlot; fullSync: FullSyncPacket } | null {
       const existing = slots.find((s) => s.peerId === peerId);
       if (existing) {
@@ -2716,7 +2738,7 @@ export function createCompactField({
       targetSlot.controller = 'human';
       targetSlot.peerId = peerId;
       targetSlot.name = name;
-      targetSlot.ping = 25;
+      targetSlot.ping = 0;
 
       const tank = tanks.find((t) => t.id === targetSlot.tankId);
       if (tank) {
@@ -2734,7 +2756,7 @@ export function createCompactField({
         if (tank.isPlayer) player = tank;
       }
 
-      pushKillfeedNotice(`${name} thay thế AI`, team);
+      pushKillfeedNotice(`${name} replaced an AI player`, team);
       emitHud();
       return { slot: { ...targetSlot }, fullSync: exportFullSync() };
     },
@@ -2756,7 +2778,7 @@ export function createCompactField({
         clearAiBrain(tank.id);
         tank.setController({ name: label, isPlayer: false, isHuman: false, peerId: null });
       }
-      pushKillfeedNotice(`${oldName} rời trận (AI thế chỗ)`, slot.faction);
+      pushKillfeedNotice(`${oldName} left the match (AI took over)`, slot.faction);
       emitHud();
       return { ...slot };
     },
@@ -2948,7 +2970,7 @@ export function createCompactField({
     },
     applyRemoteTreeKnock(packet: TreeKnockPacket) {
       if (networkRole !== 'client') return;
-      battlefield.knockPlantByKey(packet.key, packet.dx, packet.dz);
+      battlefield?.knockPlantByKey(packet.key, packet.dx, packet.dz);
     },
     applyClientInput(peerId: string, input: RemoteClientInput) {
       if (networkRole !== 'host') return;
@@ -2987,7 +3009,7 @@ export function createCompactField({
       remoteInputs.clear();
       remoteRuntime.clear();
       syncTankControllersFromSlots();
-      pushKillfeedNotice('Chuyển Host thành công', player?.faction ?? 'soviet');
+      pushKillfeedNotice('Room host changed', player?.faction ?? 'soviet');
       emitHud();
       return slots.map((s) => ({ ...s }));
     },
@@ -3002,7 +3024,7 @@ export function createCompactField({
       renderer.setAnimationLoop(null);
       for (const t of tanks) t.mixer.stopAllAction();
       for (const inf of infantryList) inf.mixer.stopAllAction();
-      battlefield.dispose();
+      battlefield?.dispose();
       domination.dispose();
       shots.dispose();
       wrecks.dispose();

@@ -106,7 +106,7 @@ export function MultiplayerPanel({
   const handleLookupCode = async (rawCode: string) => {
     const code = rawCode.trim().toUpperCase();
     if (!code) {
-      setLookupError('Vui lòng nhập mã phòng 4 ký tự.');
+      setLookupError('Enter a 4-character room code.');
       return;
     }
     setLookingUp(true);
@@ -114,12 +114,12 @@ export function MultiplayerPanel({
     try {
       const info = await getRtcRoomInfo(code);
       if (info.appId && info.appId !== 'compact-field') {
-        setLookupError('Mã phòng này không thuộc Compact Field.');
+        setLookupError('This room code is for a different game.');
         return;
       }
       openTeamPickerForRoom(info);
     } catch (err) {
-      setLookupError(await extractAxiosErrorMessage(err, 'Không tìm thấy phòng hoặc phòng đã hết hạn.'));
+      setLookupError(await extractAxiosErrorMessage(err, 'Room not found or expired.'));
     } finally {
       setLookingUp(false);
     }
@@ -134,9 +134,9 @@ export function MultiplayerPanel({
       <div className="hangar-modal-card mp-card">
         <div className="mp-lobby-head">
           <div className="mp-lobby-title-wrap">
-            <h2>{roomName || `PHÒNG ${roomCode}`}</h2>
+            <h2>{roomName || `ROOM ${roomCode}`}</h2>
             <div className="mp-badges">
-              <span className="mp-badge code">MÃ: {roomCode}</span>
+              <span className="mp-badge code">CODE: {roomCode}</span>
               <button
                 type="button"
                 className="mp-copy-btn"
@@ -146,13 +146,13 @@ export function MultiplayerPanel({
                   window.setTimeout(() => setCopied(false), 1500);
                 }}
               >
-                {copied ? 'Đã chép' : 'Chép mã'}
+                {copied ? 'Copied' : 'Copy code'}
               </button>
               <span className={`mp-badge vis-${visibility}`}>
                 {visibility === 'public' ? 'PUBLIC' : 'PRIVATE'}
               </span>
               <span className="mp-badge count">
-                {peers.length}/12 NGƯỜI · {aiFillCount} AI BÙ SLOT
+                {peers.length}/12 PLAYERS · {aiFillCount} AI FILL
               </span>
             </div>
           </div>
@@ -170,7 +170,7 @@ export function MultiplayerPanel({
               <div key={team.id} className={`mp-team-col ${team.id}`}>
                 <div className="mp-team-header">
                   <span>{team.label}</span>
-                  <b>{team.list.length}/6 người</b>
+                  <b>{team.list.length}/6 players</b>
                 </div>
                 <ul className="mp-slot-list">
                   {Array.from({ length: MAX_TEAM_PLAYERS }, (_, idx) => {
@@ -189,19 +189,19 @@ export function MultiplayerPanel({
                       <li key={occupant.peerId} className={`mp-slot is-human${isMe ? ' is-me' : ''}`}>
                         <span className="mp-slot-name">
                           {occupant.username}
-                          {isMe && <em> (Bạn)</em>}
+                          {isMe && <em> (You)</em>}
                           {occupant.isHost && <b className="mp-host-tag">HOST</b>}
                         </span>
                         <span className="mp-slot-meta">
                           <small className={ready ? 'is-ready' : 'is-wait'}>
-                            {ready ? 'Sẵn sàng' : 'Đang nối'}
+                            {ready ? 'Ready' : 'Connecting'}
                           </small>
                           {isHost && !isMe && (
                             <button
                               type="button"
                               className="mp-kick-btn"
                               onClick={() => void onKickPlayer(occupant.peerId)}
-                              title="Mời ra khỏi phòng"
+                              title="Kick player"
                             >
                               Kick
                             </button>
@@ -217,7 +217,7 @@ export function MultiplayerPanel({
                     className="mp-switch-team-btn"
                     onClick={() => void onSwitchTeam(team.id)}
                   >
-                    Chuyển sang {team.id === 'soviet' ? 'Soviet' : 'Germany'}
+                    Switch to {team.id === 'soviet' ? 'Soviet' : 'Germany'}
                   </button>
                 )}
               </div>
@@ -231,10 +231,10 @@ export function MultiplayerPanel({
             className="menu-back-btn"
             onClick={() => void onLeaveRoom()}
           >
-            Rời phòng
+            Leave room
           </button>
           {roomStatus === 'playing' ? (
-            <span className="mp-wait-host">Đang kết nối máy chủ trận đấu…</span>
+            <span className="mp-wait-host">Connecting to the match server…</span>
           ) : isHost ? (
             <button
               type="button"
@@ -242,10 +242,10 @@ export function MultiplayerPanel({
               disabled={isConnecting}
               onClick={() => void onStartMatch()}
             >
-              BẮT ĐẦU TRẬN (6v6 · {aiFillCount} AI)
+              START MATCH (6v6 · {aiFillCount} AI)
             </button>
           ) : (
-            <span className="mp-wait-host">Đang chờ chủ phòng bắt đầu trận...</span>
+            <span className="mp-wait-host">Waiting for the host to start the match…</span>
           )}
         </div>
       </div>
@@ -256,24 +256,24 @@ export function MultiplayerPanel({
     <div className="hangar-modal-card mp-card">
       <div className="mp-browser-header">
         <div>
-          <h2>MULTIPLAYER · MÁY CHỦ (6v6)</h2>
-          <p className="briefing-sub">Tối đa 12 người/phòng · Thiếu người tự động bù AI · Hỗ trợ vào giữa trận</p>
+          <h2>MULTIPLAYER (6v6)</h2>
+          <p className="briefing-sub">Up to 12 players · AI fills empty slots · Join in progress</p>
         </div>
         <button type="button" className="menu-back-btn" onClick={onBack}>
-          Quay lại
+          Back
         </button>
       </div>
 
       {(error || lookupError) && <p className="mp-error">{error ?? lookupError}</p>}
 
       {pendingJoinRoom && (
-        <div className="mp-join-picker" role="dialog" aria-label="Chọn phe tham chiến">
+        <div className="mp-join-picker" role="dialog" aria-label="Choose a team">
           <div className="mp-join-picker-head">
             <strong>
-              {pendingJoinRoom.roomName || `Phòng ${pendingJoinRoom.roomCode}`} ({pendingJoinRoom.roomCode})
+              {pendingJoinRoom.roomName || `Room ${pendingJoinRoom.roomCode}`} ({pendingJoinRoom.roomCode})
             </strong>
             <span className={`mp-status-pill ${pendingJoinRoom.status === 'playing' ? 'playing' : 'lobby'}`}>
-              {pendingJoinRoom.status === 'playing' ? 'Đang chiến đấu (Thế chỗ AI)' : 'Đang chờ'}
+              {pendingJoinRoom.status === 'playing' ? 'In progress (replace AI)' : 'In lobby'}
             </span>
           </div>
           <div className="faction-grid">
@@ -300,8 +300,8 @@ export function MultiplayerPanel({
                   onClick={() => setSelectedJoinTeam(t.id)}
                 >
                   <span className="fc-tag">{t.title}</span>
-                  <strong>{t.humans}/6 người · {aiSlots} AI</strong>
-                  <small>{full ? 'Đã đủ người chơi thật' : 'Còn slot thế chỗ'}</small>
+                  <strong>{t.humans}/6 players · {aiSlots} AI</strong>
+                  <small>{full ? 'Team full' : 'Slots available'}</small>
                 </button>
               );
             })}
@@ -312,7 +312,7 @@ export function MultiplayerPanel({
               className="menu-back-btn"
               onClick={() => setPendingJoinRoom(null)}
             >
-              Hủy
+              Cancel
             </button>
             <button
               type="button"
@@ -329,7 +329,7 @@ export function MultiplayerPanel({
                 void onJoinRoom(targetCode, selectedJoinTeam);
               }}
             >
-              {pendingJoinRoom.status === 'playing' ? 'THAM CHIẾN NGAY' : 'VÀO PHÒNG'}
+              {pendingJoinRoom.status === 'playing' ? 'JOIN MATCH' : 'JOIN ROOM'}
             </button>
           </div>
         </div>
@@ -338,14 +338,14 @@ export function MultiplayerPanel({
       <div className="mp-browser-grid">
         <section className="mp-panel">
           <div className="mp-panel-head">
-            <h3>DANH SÁCH PHÒNG</h3>
+            <h3>ROOM LIST</h3>
             <button
               type="button"
               className="mp-refresh-btn"
               disabled={loadingRooms}
               onClick={() => void refreshRooms()}
             >
-              {loadingRooms ? 'Đang tải...' : 'Làm mới'}
+              {loadingRooms ? 'Loading…' : 'Refresh'}
             </button>
           </div>
 
@@ -355,8 +355,8 @@ export function MultiplayerPanel({
               maxLength={4}
               value={codeInput}
               onChange={(e) => setCodeInput(e.target.value.toUpperCase())}
-              placeholder="Nhập mã phòng (vd: AB12)"
-              aria-label="Mã phòng"
+              placeholder="Enter room code (e.g. AB12)"
+              aria-label="Room code"
             />
             <button
               type="button"
@@ -364,13 +364,13 @@ export function MultiplayerPanel({
               disabled={lookingUp || isConnecting}
               onClick={() => void handleLookupCode(codeInput)}
             >
-              {lookingUp ? 'Đang tìm...' : 'Vào bằng mã'}
+              {lookingUp ? 'Looking up…' : 'Join by code'}
             </button>
           </div>
 
           <div className="mp-room-list">
             {rooms.length === 0 ? (
-              <div className="mp-empty">Chưa có phòng nào. Hãy tạo phòng mới ở bên cạnh!</div>
+              <div className="mp-empty">No rooms yet. Create a room to get started.</div>
             ) : (
               rooms.map((r, idx) => {
                 const suCount = r.teamCounts?.soviet ?? 0;
@@ -380,16 +380,16 @@ export function MultiplayerPanel({
                   <div key={r.roomCode ?? `priv-${idx}`} className="mp-room-row">
                     <div className="mp-room-info">
                       <div className="mp-room-title">
-                        <strong>{r.roomName || `Phòng của ${r.hostUsername}`}</strong>
+                        <strong>{r.roomName || `${r.hostUsername}'s room`}</strong>
                         <span className={`mp-badge vis-${r.visibility}`}>
                           {r.visibility === 'public' ? (r.roomCode ?? 'PUBLIC') : 'PRIVATE'}
                         </span>
                         <span className={`mp-status-pill ${r.status === 'playing' ? 'playing' : 'lobby'}`}>
-                          {r.status === 'playing' ? 'Đang chơi' : 'Đang chờ'}
+                          {r.status === 'playing' ? 'In progress' : 'In lobby'}
                         </span>
                       </div>
                       <small>
-                        Host: {r.hostUsername} · {r.playerCount}/{r.maxPlayers} người · SU {suCount}/6 · DE {deCount}/6
+                        Host: {r.hostUsername} · {r.playerCount}/{r.maxPlayers} players · SU {suCount}/6 · DE {deCount}/6
                       </small>
                     </div>
                     {r.visibility === 'public' && r.roomCode ? (
@@ -399,10 +399,10 @@ export function MultiplayerPanel({
                         disabled={isFull || isConnecting}
                         onClick={() => openTeamPickerForRoom({ ...r, roomCode: r.roomCode! })}
                       >
-                        {isFull ? 'Đầy' : r.status === 'playing' ? 'Tham chiến' : 'Vào phòng'}
+                        {isFull ? 'Full' : r.status === 'playing' ? 'Join match' : 'Join room'}
                       </button>
                     ) : (
-                      <span className="mp-priv-hint">Cần mã</span>
+                      <span className="mp-priv-hint">Code required</span>
                     )}
                   </div>
                 );
@@ -412,40 +412,40 @@ export function MultiplayerPanel({
         </section>
 
         <section className="mp-panel mp-create-panel">
-          <h3>TẠO PHÒNG MỚI</h3>
+          <h3>CREATE A ROOM</h3>
           <label className="mp-field">
-            <span>Tên phòng (tùy chọn)</span>
+            <span>Room name (optional)</span>
             <input
               type="text"
               maxLength={40}
               value={newRoomName}
               onChange={(e) => setNewRoomName(e.target.value)}
-              placeholder="VD: Chiến trường Đông Tây"
+              placeholder="e.g. East-West Front"
             />
           </label>
 
           <div className="mp-field">
-            <span>Chế độ phòng</span>
+            <span>Room visibility</span>
             <div className="mp-toggle-row">
               <button
                 type="button"
                 className={newVisibility === 'public' ? 'active' : ''}
                 onClick={() => setNewVisibility('public')}
               >
-                Công khai (Public)
+                Public
               </button>
               <button
                 type="button"
                 className={newVisibility === 'private' ? 'active' : ''}
                 onClick={() => setNewVisibility('private')}
               >
-                Riêng tư (Private)
+                Private
               </button>
             </div>
           </div>
 
           <div className="mp-field">
-            <span>Chọn phe của bạn</span>
+            <span>Choose your team</span>
             <div className="mp-toggle-row">
               <button
                 type="button"
@@ -476,7 +476,7 @@ export function MultiplayerPanel({
               })
             }
           >
-            {isConnecting ? 'ĐANG TẠO PHÒNG...' : 'TẠO PHÒNG'}
+            {isConnecting ? 'CREATING ROOM…' : 'CREATE ROOM'}
           </button>
         </section>
       </div>

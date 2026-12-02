@@ -12,8 +12,8 @@ import type {
 } from './multiplayerTypes';
 
 type GameMessage = FullSyncPacket | HitEventPacket | MatchResetPacket | ShotFiredPacket
-  | SlotReplacedPacket | TreeKnockPacket | WorldStatePacket | { type: 'pong'; ts: number }
-  | { type: 'pings_sync'; pings: Record<string, number> };
+  | SlotReplacedPacket | TreeKnockPacket | WorldStatePacket | { type: 'ping'; id: string }
+  | { type: 'pings_sync'; source?: 'game'; pings: Record<string, number> };
 
 interface Callbacks {
   onMatchStarted: (snapshot: FullSyncPacket, myPeerId: string, team: CompactFieldTeam) => void;
@@ -23,7 +23,6 @@ interface Callbacks {
   onShotFired: (packet: ShotFiredPacket) => void;
   onSlotReplaced: (packet: SlotReplacedPacket) => void;
   onTreeKnock: (packet: TreeKnockPacket) => void;
-  onPingsUpdated: (pings: Record<string, number>) => void;
   onRoomExited: () => void;
 }
 
@@ -35,7 +34,7 @@ export function useCompactFieldMultiplayer(callbacks: Callbacks) {
   const socketRef = useRef<WebSocket | null>(null);
   const eventSourceRef = useRef<EventSource | null>(null);
   const requestEpoch = useRef(0);
-  const [myPing, setMyPing] = useState(0);
+  const [pings, setPings] = useState<Record<string, number>>({});
   const [roomStatus, setRoomStatus] = useState<RtcRoomStatus>('lobby');
   const [peers, setPeers] = useState<RtcPeerInfo[]>([]);
   const [isConnecting, setIsConnecting] = useState(false);
@@ -44,6 +43,7 @@ export function useCompactFieldMultiplayer(callbacks: Callbacks) {
 
   const roomCode = room?.roomCode ?? null;
   const myPeerId = room?.peerId ?? null;
+  const myPing = myPeerId ? pings[myPeerId] ?? 0 : 0;
 
   async function leaveRoom(notifyServer = true) {
     const activeRoom = roomRef.current;
@@ -55,7 +55,7 @@ export function useCompactFieldMultiplayer(callbacks: Callbacks) {
     setPeers([]);
     setRoomStatus('lobby');
     setGameConnection('idle');
-    setMyPing(0);
+    setPings({});
     setIsConnecting(false);
     if (activeRoom && notifyServer) await leaveRtcRoom(activeRoom.roomCode, activeRoom.peerId).catch(() => undefined);
   }
@@ -86,7 +86,7 @@ export function useCompactFieldMultiplayer(callbacks: Callbacks) {
       if (eventSourceRef.current !== es || roomRef.current?.peerId !== myPeerId) return;
       const data = JSON.parse(event.data) as { reason?: string };
       void leaveRoom(false);
-      setError(data.reason ?? 'Phòng đã đóng.');
+      setError(data.reason ?? 'The room was closed.');
       handlers.current.onRoomExited();
     };
     es.addEventListener('room-closed', exit);
@@ -102,18 +102,18 @@ export function useCompactFieldMultiplayer(callbacks: Callbacks) {
     let disposed = false;
     let started = false;
     let retry: number | undefined;
-    let heartbeat: number | undefined;
+    let pingTimeout: number | undefined;
     let connectTimer: number | undefined;
     let attempt = 0;
     const stopTimers = () => {
-      window.clearInterval(heartbeat);
+      window.clearTimeout(pingTimeout);
       window.clearTimeout(connectTimer);
     };
 
     const retryConnection = () => {
       if (disposed || roomRef.current?.peerId !== myPeerId) return;
       setGameConnection('connecting');
-      setMyPing(0);
+      setPings({});
       const delay = Math.min(5000, 500 * 2 ** Math.min(attempt++, 4));
       retry = window.setTimeout(() => void connect(), delay);
     };
@@ -124,7 +124,7 @@ export function useCompactFieldMultiplayer(callbacks: Callbacks) {
       try {
         socket = await openCompactFieldGameSocket(roomCode!, myPeerId!);
       } catch (err) {
-        const message = await extractAxiosErrorMessage(err, 'Không thể kết nối máy chủ trận đấu');
+        const message = await extractAxiosErrorMessage(err, 'Could not connect to the match server.');
         if (disposed || roomRef.current?.peerId !== myPeerId) return;
         setError(message);
         if (isAxiosError(err) && (err.response?.status === 401 || err.response?.status === 404)) {
@@ -141,18 +141,9 @@ export function useCompactFieldMultiplayer(callbacks: Callbacks) {
       }
       socketRef.current = socket;
       connectTimer = window.setTimeout(() => {
-        setError('Máy chủ trận đấu chưa phản hồi.');
+        setError('The match server did not respond.');
         socket.close();
       }, 8000);
-      socket.onopen = () => {
-        const ping = () => {
-          if (socket.readyState === WebSocket.OPEN && socket.bufferedAmount < 4096) {
-            socket.send(JSON.stringify({ type: 'ping', ts: performance.now() }));
-          }
-        };
-        ping();
-        heartbeat = window.setInterval(ping, 2000);
-      };
       socket.onmessage = (event: MessageEvent<string>) => {
         if (disposed || socketRef.current !== socket || roomRef.current?.peerId !== myPeerId) return;
         let message: GameMessage;
@@ -180,8 +171,16 @@ export function useCompactFieldMultiplayer(callbacks: Callbacks) {
           case 'shot_fired': cb.onShotFired(message); break;
           case 'slot_replaced': cb.onSlotReplaced(message); break;
           case 'tree_knock': cb.onTreeKnock(message); break;
-          case 'pings_sync': cb.onPingsUpdated(message.pings); break;
-          case 'pong': setMyPing(Math.max(1, Math.round(performance.now() - message.ts))); break;
+          case 'ping':
+            if (typeof message.id === 'string' && socket.readyState === WebSocket.OPEN) {
+              socket.send(JSON.stringify({ type: 'pong', id: message.id }));
+              window.clearTimeout(pingTimeout);
+              pingTimeout = window.setTimeout(() => setPings({}), 6500);
+            }
+            break;
+          case 'pings_sync':
+            if (message.source === 'game') setPings(message.pings);
+            break;
         }
       };
       socket.onclose = (event) => {
@@ -191,11 +190,11 @@ export function useCompactFieldMultiplayer(callbacks: Callbacks) {
         if (disposed || roomRef.current?.peerId !== myPeerId) return;
         if (event.code >= 4001 && event.code <= 4004) {
           void leaveRoom(false);
-          setError(event.code === 4001 ? 'Kết nối đã được thay thế.' : 'Bạn đã rời phòng hoặc phòng đã đóng.');
+          setError(event.code === 4001 ? 'Your connection was replaced.' : 'You left the room or the room was closed.');
           handlers.current.onRoomExited();
           return;
         }
-        setError('Đã mất kết nối máy chủ trận đấu. Đang thử lại…');
+        setError('Lost connection to the match server. Reconnecting…');
         retryConnection();
       };
     }
@@ -243,7 +242,7 @@ export function useCompactFieldMultiplayer(callbacks: Callbacks) {
       const result = await updateRtcPeerTeam(activeRoom.roomCode, activeRoom.peerId, team);
       if (roomRef.current === activeRoom) setPeers(result.peers);
     } catch (err) {
-      setError(await extractAxiosErrorMessage(err, 'Không thể đổi phe'));
+      setError(await extractAxiosErrorMessage(err, 'Could not switch teams.'));
     }
   }
 
@@ -254,7 +253,7 @@ export function useCompactFieldMultiplayer(callbacks: Callbacks) {
       await updateRtcRoomStatus(roomCode, myPeerId, 'playing');
       if (roomRef.current?.peerId === myPeerId) setRoomStatus('playing');
     } catch (err) {
-      setError(await extractAxiosErrorMessage(err, 'Không thể bắt đầu trận'));
+      setError(await extractAxiosErrorMessage(err, 'Could not start the match.'));
     }
   }
 
@@ -263,7 +262,7 @@ export function useCompactFieldMultiplayer(callbacks: Callbacks) {
     try {
       await kickRtcPeer(roomCode, myPeerId, targetPeerId);
     } catch (err) {
-      setError(await extractAxiosErrorMessage(err, 'Không thể mời người chơi ra khỏi phòng'));
+      setError(await extractAxiosErrorMessage(err, 'Could not kick the player.'));
     }
   }
 
@@ -289,12 +288,12 @@ export function useCompactFieldMultiplayer(callbacks: Callbacks) {
     roomCode, roomName: room?.roomName ?? '', visibility: room?.visibility ?? 'public' as RtcRoomVisibility,
     roomStatus, myPeerId, isHost: me?.isHost ?? false, myTeam: me?.team ?? 'soviet' as CompactFieldTeam,
     peers, connectedMap: Object.fromEntries(peers.map((peer) => [peer.peerId, true])),
-    myPing, gameConnection, isConnecting, error,
+    myPing, pings, gameConnection, isConnecting, error,
     listRooms: listCompactFieldRooms,
     createRoom: (opts: { roomName?: string; visibility: RtcRoomVisibility; team: CompactFieldTeam }) =>
-      enterRoom(() => createRtcRoom({ ...opts, appId: 'compact-field' }), 'Không thể tạo phòng'),
+      enterRoom(() => createRtcRoom({ ...opts, appId: 'compact-field' }), 'Could not create the room.'),
     joinRoom: (code: string, team: CompactFieldTeam) =>
-      enterRoom(() => joinRtcRoom(code, { team }), 'Không thể tham gia phòng'),
+      enterRoom(() => joinRtcRoom(code, { team }), 'Could not join the room.'),
     leaveRoom: () => leaveRoom(), switchTeam, kickPlayer, startMatch, sendClientInput, resetMatch, requestSync,
   };
 }
