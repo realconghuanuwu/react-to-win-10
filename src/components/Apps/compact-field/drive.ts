@@ -3,6 +3,8 @@ export interface TankDriveStats {
   reverseSpeed: number;
   turnSpeed: number;
   halfTrackWidth: number;
+  accelDamp: number;
+  brakeDamp: number;
 }
 
 export function trackTargets(throttle: number, steer: number, stats: TankDriveStats) {
@@ -10,6 +12,12 @@ export function trackTargets(throttle: number, steer: number, stats: TankDriveSt
   const turn = throttle < 0 ? -steer : steer;
   const offset = turn * stats.turnSpeed * stats.halfTrackWidth;
   return { left: speed - offset, right: speed + offset };
+}
+
+export function trackDamp(current: number, target: number, stats: TankDriveStats): number {
+  return Math.abs(target) > Math.abs(current) && target * current >= 0
+    ? stats.accelDamp
+    : stats.brakeDamp;
 }
 
 export function driveTank(

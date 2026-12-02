@@ -1,4 +1,4 @@
-import type { MatchHudSnapshot } from './compactFieldEngine';
+import type { MatchHudSnapshot, TankId } from './compactFieldEngine';
 
 interface Props {
   hud: MatchHudSnapshot | null;
@@ -7,37 +7,108 @@ interface Props {
   onToggleLocks: () => void;
 }
 
-type GearId = 'R2' | 'R1' | 'N' | 'F1' | 'F2' | 'F3' | 'F4' | 'F5';
+type GearId =
+  | 'R4'
+  | 'R3'
+  | 'R2'
+  | 'R1'
+  | 'N'
+  | 'F1'
+  | 'F2'
+  | 'F3'
+  | 'F4'
+  | 'F5'
+  | 'F6'
+  | 'F7'
+  | 'F8';
+
+interface GearDef {
+  id: GearId;
+  maxKmh: number;
+}
+
+const DRIVELINE_SPECS: Record<
+  TankId,
+  {
+    idleRpm: number;
+    maxRpm: number;
+    forwardGears: ReadonlyArray<GearDef>;
+    reverseGears: ReadonlyArray<GearDef>;
+  }
+> = {
+  t34: {
+    idleRpm: 0.6,
+    maxRpm: 1.8,
+    forwardGears: [
+      { id: 'F1', maxKmh: 7.0 },
+      { id: 'F2', maxKmh: 15.1 },
+      { id: 'F3', maxKmh: 21.2 },
+      { id: 'F4', maxKmh: 32.3 },
+      { id: 'F5', maxKmh: 51.1 },
+    ],
+    reverseGears: [{ id: 'R1', maxKmh: 7.9 }],
+  },
+  tiger1: {
+    idleRpm: 0.8,
+    maxRpm: 2.5,
+    forwardGears: [
+      { id: 'F1', maxKmh: 2.5 },
+      { id: 'F2', maxKmh: 3.5 },
+      { id: 'F3', maxKmh: 5.0 },
+      { id: 'F4', maxKmh: 7.5 },
+      { id: 'F5', maxKmh: 12.0 },
+      { id: 'F6', maxKmh: 18.0 },
+      { id: 'F7', maxKmh: 25.0 },
+      { id: 'F8', maxKmh: 38.0 },
+    ],
+    reverseGears: [
+      { id: 'R1', maxKmh: 1.9 },
+      { id: 'R2', maxKmh: 4.0 },
+      { id: 'R3', maxKmh: 6.1 },
+      { id: 'R4', maxKmh: 8.3 },
+    ],
+  },
+};
 
 const GEAR_KNOB_POS: Record<GearId, { x: number; y: number }> = {
   R1: { x: 16, y: 12 },
   R2: { x: 16, y: 46 },
+  R3: { x: 16, y: 12 },
+  R4: { x: 16, y: 46 },
   N: { x: 43, y: 29 },
   F1: { x: 34, y: 12 },
   F2: { x: 52, y: 12 },
   F3: { x: 52, y: 46 },
   F4: { x: 70, y: 12 },
   F5: { x: 70, y: 46 },
+  F6: { x: 52, y: 46 },
+  F7: { x: 70, y: 12 },
+  F8: { x: 70, y: 46 },
 };
 
-function computeGear(speedKmh: number, engineOn: boolean): GearId {
-  if (!engineOn) return 'N';
-  if (speedKmh < -9) return 'R2';
-  if (speedKmh < -0.8) return 'R1';
-  if (speedKmh <= 0.8) return 'N';
-  if (speedKmh < 10) return 'F1';
-  if (speedKmh < 20) return 'F2';
-  if (speedKmh < 32) return 'F3';
-  if (speedKmh < 44) return 'F4';
-  return 'F5';
-}
-
-function computeRpm(speedKmh: number, engineOn: boolean): number {
-  if (!engineOn) return 0;
+function resolveDrivelineState(
+  tankId: TankId,
+  speedKmh: number,
+  engineOn: boolean,
+): { gear: GearId; rpm: number } {
+  const spec = DRIVELINE_SPECS[tankId];
+  if (!engineOn) return { gear: 'N', rpm: 0 };
   const abs = Math.abs(speedKmh);
-  if (abs <= 0.8) return 0.9;
-  const stage = (abs % 12) / 12;
-  return Math.min(3.85, 1.35 + stage * 2.1 + (abs / 60) * 0.5);
+  if (abs <= 0.6) return { gear: 'N', rpm: spec.idleRpm };
+
+  const gears = speedKmh < 0 ? spec.reverseGears : spec.forwardGears;
+  let prevMax = 0;
+  for (let i = 0; i < gears.length; i++) {
+    const g = gears[i];
+    if (abs <= g.maxKmh || i === gears.length - 1) {
+      const span = Math.max(0.5, g.maxKmh - prevMax);
+      const ratio = Math.max(0, Math.min(1, (abs - prevMax) / span));
+      const rpm = spec.idleRpm + (spec.maxRpm - spec.idleRpm) * (0.35 + ratio * 0.65);
+      return { gear: g.id, rpm };
+    }
+    prevMax = g.maxKmh;
+  }
+  return { gear: 'N', rpm: spec.idleRpm };
 }
 
 function AnalogGauge({
@@ -164,14 +235,15 @@ function ToggleSwitch({
 }
 
 export function MtcDriverPanel({ hud, onToggleEngine, onToggleLights, onToggleLocks }: Props) {
+  const tankId = hud?.player.tankId ?? 't34';
   const speedKmh = hud?.player.speedKmh ?? 0;
   const engineOn = hud?.player.engineOn ?? true;
   const lightsOn = hud?.player.lightsOn ?? false;
   const locksOn = hud?.player.locksOn ?? false;
   const fuel = hud?.player.fuel ?? 0.88;
 
-  const gear = computeGear(speedKmh, engineOn);
-  const rpm = computeRpm(speedKmh, engineOn);
+  const { gear, rpm } = resolveDrivelineState(tankId, speedKmh, engineOn);
+  const maxRpm = DRIVELINE_SPECS[tankId].maxRpm;
   const knob = GEAR_KNOB_POS[gear];
 
   return (
@@ -200,15 +272,14 @@ export function MtcDriverPanel({ hud, onToggleEngine, onToggleLights, onToggleLo
               size={60}
               minAngle={-135}
               maxAngle={135}
-              ratio={rpm / 4}
-              ticks={16}
-              redStartRatio={0.82}
+              ratio={rpm / 3}
+              ticks={12}
+              redStartRatio={maxRpm / 3}
               majorLabels={[
                 { ratio: 0, text: '0' },
-                { ratio: 0.25, text: '1' },
-                { ratio: 0.5, text: '2' },
-                { ratio: 0.75, text: '3' },
-                { ratio: 1, text: '4' },
+                { ratio: 1 / 3, text: '1' },
+                { ratio: 2 / 3, text: '2' },
+                { ratio: 1, text: '3' },
               ]}
             />
             <AnalogGauge

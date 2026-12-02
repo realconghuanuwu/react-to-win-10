@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { GLTF } from 'three/addons/loaders/GLTFLoader.js';
-import { driveTank, trackTargets, type TankDriveStats } from './drive';
+import { driveTank, trackDamp, trackTargets, type TankDriveStats } from './drive';
 import {
   getTerrainHeight,
   getTerrainNormal,
@@ -24,6 +24,7 @@ interface ArmorBox {
   zone: ArmorZone;
   multiplier: number;
   box: THREE.Box3;
+  frame?: THREE.Object3D;
 }
 
 export interface TankSpec {
@@ -38,6 +39,8 @@ export interface TankSpec {
   drive: TankDriveStats;
   turretTurnSpeed: number;
   barrelElevationSpeed: number;
+  minPitchDeg: number;
+  maxPitchDeg: number;
   reloadSeconds: number;
   muzzleSpeed: number;
 }
@@ -49,20 +52,24 @@ export const TANK_SPECS: Record<TankId, TankSpec> = {
     id: 't34',
     faction: 'soviet',
     label: 'T-34',
-    url: 'assets/compact-field/tank-articulated.glb',
+    url: 'assets/compact-field/t34-articulated.glb',
     scale: 1,
     maxHp: 820,
-    damage: 155,
-    hitRadius: 0.78,
+    damage: 195,
+    hitRadius: 0.90,
     drive: {
-      topSpeed: 56 / 3.6 / WORLD_SCALE,
-      reverseSpeed: 22 / 3.6 / WORLD_SCALE,
+      topSpeed: 51.1 / 3.6 / WORLD_SCALE,
+      reverseSpeed: 7.9 / 3.6 / WORLD_SCALE,
       turnSpeed: THREE.MathUtils.degToRad(54),
-      halfTrackWidth: 0.32,
+      halfTrackWidth: 0.38,
+      accelDamp: 4.5,
+      brakeDamp: 8.5,
     },
-    turretTurnSpeed: THREE.MathUtils.degToRad(92),
-    barrelElevationSpeed: THREE.MathUtils.degToRad(58),
-    reloadSeconds: 2.21,
+    turretTurnSpeed: THREE.MathUtils.degToRad(50),
+    barrelElevationSpeed: THREE.MathUtils.degToRad(28),
+    minPitchDeg: -5,
+    maxPitchDeg: 28,
+    reloadSeconds: 7.0,
     muzzleSpeed: 990 / 10,
   },
   tiger1: {
@@ -70,19 +77,23 @@ export const TANK_SPECS: Record<TankId, TankSpec> = {
     faction: 'germany',
     label: 'Tiger I',
     url: 'assets/compact-field/tiger-1-articulated.glb',
-    scale: 0.82,
+    scale: 1,
     maxHp: 1150,
-    damage: 240,
-    hitRadius: 0.92,
+    damage: 250,
+    hitRadius: 1.02,
     drive: {
-      topSpeed: 44 / 3.6 / WORLD_SCALE,
-      reverseSpeed: 14 / 3.6 / WORLD_SCALE,
+      topSpeed: 38 / 3.6 / WORLD_SCALE,
+      reverseSpeed: 8.3 / 3.6 / WORLD_SCALE,
       turnSpeed: THREE.MathUtils.degToRad(30.25),
-      halfTrackWidth: 0.35,
+      halfTrackWidth: 0.46,
+      accelDamp: 2.6,
+      brakeDamp: 8.0,
     },
-    turretTurnSpeed: THREE.MathUtils.degToRad(68),
-    barrelElevationSpeed: THREE.MathUtils.degToRad(48),
-    reloadSeconds: 7.48,
+    turretTurnSpeed: THREE.MathUtils.degToRad(24),
+    barrelElevationSpeed: THREE.MathUtils.degToRad(28),
+    minPitchDeg: -8,
+    maxPitchDeg: 16,
+    reloadSeconds: 7.84,
     muzzleSpeed: 1000 / 10,
   },
 };
@@ -196,6 +207,8 @@ export class TankActor {
   private readonly tmpVecB = new THREE.Vector3();
   private readonly tmpVecC = new THREE.Vector3();
   private readonly tmpRay = new THREE.Ray();
+  private readonly tmpHitboxRay = new THREE.Ray();
+  private readonly tmpHitboxMatrix = new THREE.Matrix4();
   private readonly tmpQuatA = new THREE.Quaternion();
   private readonly tmpColliders: ObstacleCollider[] = [];
 
@@ -251,37 +264,47 @@ export class TankActor {
     this.turret = turret;
     this.barrel = barrel;
     this.barrelRestPos = barrel.position.clone();
-    this.minPitch = Math.min(THREE.MathUtils.degToRad(minDeg), THREE.MathUtils.degToRad(-10));
-    this.maxPitch = Math.max(THREE.MathUtils.degToRad(maxDeg), THREE.MathUtils.degToRad(34));
+    this.minPitch = THREE.MathUtils.degToRad(spec.minPitchDeg);
+    this.maxPitch = THREE.MathUtils.degToRad(spec.maxPitchDeg);
 
     model.updateMatrixWorld(true);
-    const bounds = new THREE.Box3().setFromObject(barrel);
-    const muzzleWorld = bounds.getCenter(new THREE.Vector3());
-    muzzleWorld.x = bounds.min.x - 0.02;
-    this.muzzle = barrel.worldToLocal(muzzleWorld);
+    const muzzle = barrel.getObjectByName('Muzzle');
+    if (muzzle) {
+      this.muzzle = barrel.worldToLocal(muzzle.getWorldPosition(new THREE.Vector3()));
+    } else {
+      const bounds = new THREE.Box3().setFromObject(barrel);
+      const muzzleWorld = bounds.getCenter(new THREE.Vector3());
+      muzzleWorld.x = bounds.min.x - 0.02;
+      this.muzzle = barrel.worldToLocal(muzzleWorld);
+    }
 
-    // Measure hull+turret bounds (excluding gun barrel) to build multi-box armor hitboxes,
+    // Measure hull and turret armor separately from the gun and decorative fittings,
     // and chassis-only bounds (excluding turret & barrel) for tank-vs-tank hull collision.
     const hullBounds = new THREE.Box3();
     const chassisBounds = new THREE.Box3();
+    const turretBounds = new THREE.Box3();
     const meshBox = new THREE.Box3();
+    const toTurret = turret.matrixWorld.clone().invert();
+    const meshToTurret = new THREE.Matrix4();
     model.traverse((obj) => {
       if (!(obj instanceof THREE.Mesh)) return;
       let cur: THREE.Object3D | null = obj;
-      let inBarrel = false;
       let inTurret = false;
       while (cur) {
-        if (cur === barrel) inBarrel = true;
+        if (cur === barrel || cur.userData.exclude_from_armor_bounds) return;
         if (cur === turret) inTurret = true;
-        if (inBarrel && inTurret) break;
         cur = cur.parent;
       }
-      if (!inBarrel) {
-        meshBox.setFromObject(obj);
-        hullBounds.union(meshBox);
-        if (!inTurret) {
-          chassisBounds.union(meshBox);
-        }
+      if (!obj.geometry.boundingBox) obj.geometry.computeBoundingBox();
+      const localBounds = obj.geometry.boundingBox;
+      if (!localBounds) return;
+      meshBox.copy(localBounds).applyMatrix4(obj.matrixWorld);
+      hullBounds.union(meshBox);
+      if (inTurret) {
+        meshToTurret.multiplyMatrices(toTurret, obj.matrixWorld);
+        turretBounds.union(meshBox.copy(localBounds).applyMatrix4(meshToTurret));
+      } else {
+        chassisBounds.union(meshBox);
       }
     });
     if (hullBounds.isEmpty()) {
@@ -344,10 +367,11 @@ export class TankActor {
       {
         zone: 'turret',
         multiplier: isT34 ? 0.68 : 0.85,
-        box: new THREE.Box3(
+        frame: turretBounds.isEmpty() ? undefined : turret,
+        box: turretBounds.isEmpty() ? new THREE.Box3(
           new THREE.Vector3(hCenter.x - hSize.x * 0.28, hMin.y + hSize.y * 0.62, hCenter.z - hSize.z * 0.36),
           new THREE.Vector3(hCenter.x + hSize.x * 0.28, hMax.y + 0.08, hCenter.z + hSize.z * 0.36),
-        ),
+        ) : turretBounds,
       },
       // Mid-hull sides
       {
@@ -642,7 +666,13 @@ export class TankActor {
     const bestLocalPt = new THREE.Vector3();
 
     for (const hb of this.hitboxes) {
-      if (this.tmpRay.intersectBox(hb.box, hitPt)) {
+      const ray = hb.frame
+        ? this.tmpHitboxRay.copy(this.tmpRay).applyMatrix4(
+          this.tmpHitboxMatrix.copy(hb.frame.matrixWorld).invert().multiply(this.root.matrixWorld),
+        )
+        : this.tmpRay;
+      if (ray.intersectBox(hb.box, hitPt)) {
+        if (hb.frame) hitPt.applyMatrix4(this.tmpHitboxMatrix.invert());
         const dSq = hitPt.distanceToSquared(localStart);
         if (dSq <= bestDistSq) {
           bestDistSq = dSq;
@@ -766,8 +796,20 @@ export class TankActor {
       ? Math.max(0.42, 1 - signedGrade * 1.9)
       : Math.min(1.38, 1 - signedGrade * 1.2);
 
-    this.leftSpeed = THREE.MathUtils.damp(this.leftSpeed, targets.left * slopeFactor, 9, dt);
-    this.rightSpeed = THREE.MathUtils.damp(this.rightSpeed, targets.right * slopeFactor, 9, dt);
+    const targetLeft = targets.left * slopeFactor;
+    const targetRight = targets.right * slopeFactor;
+    this.leftSpeed = THREE.MathUtils.damp(
+      this.leftSpeed,
+      targetLeft,
+      trackDamp(this.leftSpeed, targetLeft, this.spec.drive),
+      dt,
+    );
+    this.rightSpeed = THREE.MathUtils.damp(
+      this.rightSpeed,
+      targetRight,
+      trackDamp(this.rightSpeed, targetRight, this.spec.drive),
+      dt,
+    );
     if (Math.abs(this.leftSpeed) < 0.005) this.leftSpeed = 0;
     if (Math.abs(this.rightSpeed) < 0.005) this.rightSpeed = 0;
 

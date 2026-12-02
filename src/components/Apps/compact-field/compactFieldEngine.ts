@@ -94,6 +94,7 @@ export interface MatchHudSnapshot {
   domination: DominationSnapshot;
   aim: AimHudState;
   player: {
+    tankId: TankId;
     hp: number;
     maxHp: number;
     reloadLeft: number;
@@ -595,6 +596,7 @@ export function createCompactField({
         hitTargetName,
       },
       player: {
+        tankId: player.spec.id,
         hp: player.hp,
         maxHp: player.spec.maxHp,
         reloadLeft: player.reloadLeft,

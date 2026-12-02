@@ -40,14 +40,14 @@ const FACTION_CARDS: ReadonlyArray<{
   {
     id: 'soviet',
     title: 'SOVIET',
-    tank: 'T-34 (57mm ZiS-4)',
-    specs: '56 km/h · Nạp đạn 2.21s · HP 820 · DMG 155 · Căn cứ Tây',
+    tank: 'T-34 (76mm F-34)',
+    specs: '51.1 km/h · Nạp đạn 7.0s · HP 820 · DMG 195 · Căn cứ Tây',
   },
   {
     id: 'germany',
     title: 'GERMANY',
-    tank: 'Tiger I (8,8cm Kw.K. 43)',
-    specs: '40 km/h · Nạp đạn 7.48s · HP 1150 · DMG 240 · Căn cứ Đông',
+    tank: 'Tiger I (88mm KwK36)',
+    specs: '38 km/h · Nạp đạn 7.84s · HP 1150 · DMG 250 · Căn cứ Đông',
   },
 ];
 
