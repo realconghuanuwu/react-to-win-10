@@ -1419,6 +1419,105 @@
     letter-spacing: 0.05em;
   }
 
+  :scope[data-touch="true"] .viewport { touch-action: none; }
+  :scope[data-touch="true"] .viewport[data-aiming="true"],
+  :scope[data-touch="true"] .viewport[data-sniper="true"] { cursor: auto; }
+
+  .touch-control {
+    display: inline-grid;
+    place-items: center;
+    min-width: 48px;
+    min-height: 44px;
+    padding: 4px 8px;
+    border: 1px solid var(--line-strong);
+    background: var(--surface-elevated);
+    color: var(--ink);
+    font: 700 15px/1 var(--display);
+    touch-action: none;
+  }
+  .touch-control[aria-pressed="true"],
+  .touch-control:active { border-color: var(--cta); color: #ffd4ac; }
+  .touch-control:disabled { opacity: 0.64; }
+  .touch-control.touch-fire { background: #9b451c; border-color: #faad6c; }
+  .touch-control.touch-fire[aria-pressed="true"] { background: #b14c1f; color: #fff3e8; }
+  .touch-fire small { font: 600 10px/1 var(--display); color: #ffe4ce; }
+
+  .touch-battle-nav {
+    position: absolute;
+    z-index: 13;
+    top: 55px;
+    right: max(8px, env(safe-area-inset-right));
+    display: flex;
+    gap: 4px;
+  }
+  .touch-battle-controls {
+    position: absolute;
+    z-index: 13;
+    inset: auto max(8px, env(safe-area-inset-right)) max(54px, calc(env(safe-area-inset-bottom) + 42px)) max(8px, env(safe-area-inset-left));
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    pointer-events: none;
+  }
+  .touch-movement { display: grid; justify-items: center; gap: 4px; }
+  .touch-movement > *, .touch-actions > * { pointer-events: auto; }
+  .touch-stick {
+    position: relative;
+    width: clamp(96px, 18cqw, 132px);
+    aspect-ratio: 1;
+    border: 1px solid var(--line-strong);
+    border-radius: 50%;
+    background: var(--surface);
+    touch-action: none;
+  }
+  .touch-stick-thumb {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    translate: calc(-50% + var(--stick-x, 0px)) calc(-50% + var(--stick-y, 0px));
+    display: grid;
+    width: 44%;
+    aspect-ratio: 1;
+    place-items: center;
+    border: 1px solid var(--line-strong);
+    border-radius: 50%;
+    background: var(--surface-solid);
+    color: var(--ink);
+    font: 700 14px/1 var(--display);
+    pointer-events: none;
+  }
+  .touch-actions {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(48px, 1fr));
+    gap: 4px;
+  }
+
+  :scope[data-touch="true"] .hud.mtc-hud { inset: 104px 8px 8px; display: block; }
+  :scope[data-touch="true"] .mtc-left-dock { position: absolute; top: 0; left: 0; }
+  :scope[data-touch="true"] .minimap-key-hint { display: none; }
+  :scope[data-touch="true"] .mtc-right-dock { position: absolute; bottom: 0; right: 0; }
+  :scope[data-touch="true"] .df-weapon-rack { display: none; }
+  :scope[data-touch="true"] .df-zoom-badge { top: max(55px, 13%); }
+  :scope[data-touch="true"] .top-left-hud { top: 55px; left: 8px; }
+  :scope[data-touch="true"] .killfeed { top: 105px; right: 8px; }
+  :scope[data-touch="true"] .killfeed li:not(:first-child) { display: none; }
+  :scope[data-touch="true"] .interaction-prompt-dock { top: max(109px, 35%); bottom: auto; }
+  :scope[data-touch="true"] .large-map-overlay,
+  :scope[data-touch="true"] .scoreboard-overlay { pointer-events: auto; }
+  :scope[data-touch="true"] .large-map-card,
+  :scope[data-touch="true"] .scoreboard-card { max-height: 100%; overflow: auto; }
+  :scope[data-touch="true"] .large-map-overlay .minimap-panel canvas {
+    width: min(72cqw, 62dvh, 460px);
+    height: auto;
+    aspect-ratio: 1;
+  }
+  @media (max-height: 480px) {
+    :scope[data-touch="true"] .mtc-left-dock { display: none; }
+    .touch-movement { grid-template-columns: auto auto; }
+    .touch-movement > .touch-control { grid-area: 1 / 2; align-self: end; }
+    .touch-stick { grid-area: 1 / 1; }
+  }
+
   /* Responsive */
   @container (max-width: 760px) {
     .hangar-spec-panel { display: none; }
@@ -1428,5 +1527,14 @@
   @container (max-width: 560px) {
     .hangar-tank-card { width: 164px; padding: 7px 9px; }
     .hangar-battle-btn { min-width: 120px; padding: 0 18px; font-size: 18px; }
+    :scope[data-touch="true"] .battle-topbar { top: 7px; gap: 5px; padding-inline: 5px; }
+    :scope[data-touch="true"] .topbar-team { gap: 3px; }
+    :scope[data-touch="true"] .topbar-ticket-track { display: none; }
+    :scope[data-touch="true"] .capture-strip { gap: 3px; }
+    :scope[data-touch="true"] .cap-badge { min-width: 23px; padding-inline: 4px; }
+    :scope[data-touch="true"] .perf-hud-pill,
+    :scope[data-touch="true"] .mp-hud-pill { font-size: 10px; gap: 5px; padding-inline: 5px; }
+    :scope[data-touch="true"] .mp-hud-pill span:last-child { display: none; }
+    :scope[data-touch="true"] .interaction-prompt-dock { max-width: calc(100% - 16px); }
   }
 }

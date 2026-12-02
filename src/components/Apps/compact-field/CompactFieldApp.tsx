@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useAuthStore } from '../../../store/useAuthStore';
 import { useDesktopStore } from '../../../store/useDesktopStore';
 import {
@@ -16,6 +16,7 @@ import { DeltaForceReticle } from './DeltaForceReticle';
 import { HangarScene } from './HangarScene';
 import { MultiplayerPanel } from './MultiplayerPanel';
 import { TacticalMinimap } from './TacticalMinimap';
+import { TouchBattleControls } from './TouchBattleControls';
 import { useCompactFieldMultiplayer } from './useCompactFieldMultiplayer';
 import './compactField.css';
 
@@ -111,6 +112,14 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
   const viewport = useRef<HTMLDivElement>(null);
   const game = useRef<ReturnType<typeof createCompactField>>(undefined);
   const keyboard = useRef(new Set<string>());
+  const touchKeys = useRef(new Set<string>());
+  const touchAim = useRef<{ id: number; x: number; y: number } | null>(null);
+  const [touchMode, setTouchMode] = useState(() => window.matchMedia('(pointer: coarse)').matches);
+
+  const moveByTouch = useCallback((keys: string[]) => {
+    touchKeys.current = new Set(keys);
+  }, []);
+  const fireByTouch = useCallback((held: boolean) => game.current?.setFireHeld(held), []);
   const lastMouse = useRef<{ x: number; y: number } | null>(null);
   const pausedRef = useRef(false);
   const debugConsoleOpenRef = useRef(false);
@@ -221,7 +230,7 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
   const error = status.endsWith('-error');
 
   function lockPointer(el: HTMLElement | null) {
-    if (!el || document.pointerLockElement === el) return;
+    if (!el || appRoot.current?.dataset.touch === 'true' || document.pointerLockElement === el) return;
     try {
       Promise.resolve(el.requestPointerLock?.()).catch(() => {});
     } catch {
@@ -231,6 +240,8 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
 
   function clearInputState() {
     lastMouse.current = null;
+    touchAim.current = null;
+    touchKeys.current.clear();
     keyboard.current.clear();
     game.current?.setFireHeld(false);
   }
@@ -250,8 +261,23 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
   }
 
   useEffect(() => {
+    const pointer = window.matchMedia('(pointer: coarse)');
+    const onChange = () => setTouchMode(pointer.matches);
+    pointer.addEventListener('change', onChange);
+    return () => pointer.removeEventListener('change', onChange);
+  }, []);
+
+  useEffect(() => {
+    if (!touchMode || !started) return;
+    const desktop = useDesktopStore.getState();
+    const matchWindow = desktop.windows.find((window) => window.id === windowId);
+    if (matchWindow && !matchWindow.isMaximized) desktop.toggleMaximizeWindow(windowId);
+  }, [started, touchMode, windowId]);
+
+  useEffect(() => {
     pausedRef.current = paused;
-  }, [paused]);
+    if (paused && touchMode) clearInputState();
+  }, [paused, touchMode]);
 
   useEffect(() => {
     if (!debugConsoleAllowed && debugConsoleOpenRef.current) {
@@ -309,7 +335,7 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
       initialSlots: mp.slots.length > 0 ? mp.slots : undefined,
       initialFullSync: mp.fullSync,
       isActive,
-      isPressed: (key) => keyboard.current.has(key),
+      isPressed: (key) => keyboard.current.has(key) || touchKeys.current.has(key),
       clearInput: clearInputState,
       onViewChange: (nextView, nextZoomed) => {
         setViewMode(nextView);
@@ -412,7 +438,7 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
     }, options);
 
     window.addEventListener('pointerup', (event) => {
-      if (event.button === 0) game.current?.setFireHeld(false);
+      if (event.pointerType !== 'touch' && event.button === 0) game.current?.setFireHeld(false);
     }, options);
 
     window.addEventListener('blur', clearInputState, options);
@@ -430,12 +456,17 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
 
     return () => {
       listeners.abort();
+      clearInputState();
       game.current?.dispose();
       game.current = undefined;
     };
   }, [attempt, faction, mapMode, started, windowId]);
 
   const isInfantryMode = hud?.player.mode === 'infantry';
+  const touchReload = hud ? (isInfantryMode ? hud.player.infantryReloadLeft : hud.player.reloadLeft) : 0;
+  const touchFireStatus = hud?.aim.activeWeapon === 'coax' && !isInfantryMode
+    ? (hud.aim.coaxOverheated ? 'Hot' : `${Math.round(hud.aim.coaxHeat * 100)}% heat`)
+    : (touchReload > 0 ? `${touchReload.toFixed(1)}s` : 'Ready');
   const hpPct = hud
     ? isInfantryMode
       ? Math.max(0, Math.min(100, (hud.player.infantryHp / hud.player.infantryMaxHp) * 100))
@@ -462,7 +493,9 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
   }
 
   return (
-    <div ref={appRoot} className="compact-field" lang="en">
+    <div ref={appRoot} className="compact-field" data-touch={touchMode} lang="en"
+      onPointerDownCapture={(event) => { if (event.pointerType === 'touch') setTouchMode(true); }}
+    >
       <section className="stage" aria-label="Domination battlefield">
         <div
           ref={viewport}
@@ -477,6 +510,12 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
           }}
           onPointerDown={(event) => {
             if (!started || paused || debugConsoleOpen) return;
+            if (event.pointerType === 'touch') {
+              if (!ready || !hud?.player.alive || winner || showLargeMap || showScoreboard || touchAim.current) return;
+              event.currentTarget.setPointerCapture(event.pointerId);
+              touchAim.current = { id: event.pointerId, x: event.clientX, y: event.clientY };
+              return;
+            }
             lockPointer(event.currentTarget);
             if (event.button === 0) {
               game.current?.setFireHeld(true);
@@ -485,12 +524,22 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
             }
           }}
           onPointerUp={(event) => {
-            if (event.button === 0) {
-              game.current?.setFireHeld(false);
-            }
+            if (touchAim.current?.id === event.pointerId) touchAim.current = null;
+            if (event.pointerType !== 'touch' && event.button === 0) game.current?.setFireHeld(false);
+          }}
+          onLostPointerCapture={(event) => {
+            if (touchAim.current?.id === event.pointerId) touchAim.current = null;
           }}
           onPointerMove={(event) => {
             if (!started || paused || debugConsoleOpen) return;
+            if (event.pointerType === 'touch') {
+              const aim = touchAim.current;
+              if (aim?.id === event.pointerId) {
+                game.current?.orbit((event.clientX - aim.x) * mouseSensitivity, (event.clientY - aim.y) * mouseSensitivity);
+                touchAim.current = { id: aim.id, x: event.clientX, y: event.clientY };
+              }
+              return;
+            }
             const locked = document.pointerLockElement === event.currentTarget;
             if (locked) {
               game.current?.orbit(event.movementX * mouseSensitivity, event.movementY * mouseSensitivity);
@@ -504,11 +553,15 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
               lastMouse.current = { x: event.clientX, y: event.clientY };
             }
           }}
-          onPointerCancel={() => {
-            lastMouse.current = null;
-            game.current?.setFireHeld(false);
+          onPointerCancel={(event) => {
+            if (touchAim.current?.id === event.pointerId) touchAim.current = null;
+            if (event.pointerType !== 'touch') {
+              lastMouse.current = null;
+              game.current?.setFireHeld(false);
+            }
           }}
-          onPointerLeave={() => {
+          onPointerLeave={(event) => {
+            if (event.pointerType === 'touch') return;
             lastMouse.current = null;
             if (document.pointerLockElement !== viewport.current) {
               game.current?.setFireHeld(false);
@@ -684,7 +737,11 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
                   <div className="loading-progress-fill" style={{ width: `${loadProgress}%` }} />
                 </div>
                 <div className="loading-tip">
-                  <span>WASD</span> Drive / Move · <span>LMB</span> Fire · <span>RMB</span> Zoom · <span>F</span> Enter / Exit Tank · <span>R</span> Repair
+                  {touchMode ? (
+                    <><span>Move stick</span> Walk or drive · <span>Drag</span> Aim · <span>Hold Fire</span> Shoot</>
+                  ) : (
+                    <><span>WASD</span> Drive / Move · <span>LMB</span> Fire · <span>RMB</span> Zoom · <span>F</span> Enter / Exit Tank · <span>R</span> Repair</>
+                  )}
                 </div>
               </div>
             )}
@@ -999,7 +1056,7 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
                     </label>
                     <label className="setting-row">
                       <div className="setting-label">
-                        <span>Mouse sensitivity</span>
+                        <span>{touchMode ? 'Aim sensitivity' : 'Mouse sensitivity'}</span>
                         <b>{mouseSensitivity.toFixed(1)}x</b>
                       </div>
                       <input
@@ -1031,18 +1088,27 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
                       </button>
                     </div>
                   </div>
-                  <div className="controls-hint-grid" aria-label="Key bindings">
-                    <div><span>WASD / Shift</span> Walk / Sprint</div>
-                    <div><span>Space / C / Z</span> Jump / Crouch / Go prone</div>
-                    <div><span>Left mouse</span> Fire</div>
-                    <div><span>Right mouse / Scroll</span> Zoom</div>
-                    <div><span>1 / 2</span> Main gun / Machine gun</div>
-                    <div><span>C</span> Switch tank view</div>
-                    <div><span>F</span> Enter / Exit tank</div>
-                    <div><span>R</span> Repair tank (4× faster from outside)</div>
-                    <div><span>M</span> Expand map</div>
-                    <div><span>Tab / ESC</span> Scoreboard / Pause</div>
-                  </div>
+                  {touchMode ? (
+                    <div className="controls-hint-grid" aria-label="Touch controls">
+                      <div><span>Move stick</span> Walk or drive</div>
+                      <div><span>Drag the battlefield</span> Look and aim</div>
+                      <div><span>Hold Fire</span> Fire the selected weapon</div>
+                      <div><span>Aim</span> Toggle or cycle aiming modes</div>
+                    </div>
+                  ) : (
+                    <div className="controls-hint-grid" aria-label="Key bindings">
+                      <div><span>WASD / Shift</span> Walk / Sprint</div>
+                      <div><span>Space / C / Z</span> Jump / Crouch / Go prone</div>
+                      <div><span>Left mouse</span> Fire</div>
+                      <div><span>Right mouse / Scroll</span> Zoom</div>
+                      <div><span>1 / 2</span> Main gun / Machine gun</div>
+                      <div><span>C</span> Switch tank view</div>
+                      <div><span>F</span> Enter / Exit tank</div>
+                      <div><span>R</span> Repair tank (4× faster from outside)</div>
+                      <div><span>M</span> Expand map</div>
+                      <div><span>Tab / ESC</span> Scoreboard / Pause</div>
+                    </div>
+                  )}
                   <p className="asset-credit">
                     Trees and bushes from{' '}
                     <a href="https://sketchfab.com/3d-models/gravel-rally-tree-pack-27-trees-3-seasons-65da19fc1a4449a988f8dbaf2513ae59" target="_blank" rel="noreferrer">
@@ -1075,7 +1141,7 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
           >
             <div className="respawn-card pause-card">
               <h3>{isMultiplayer ? `MATCH · ROOM ${rtc.roomCode ?? ''}` : 'PAUSED'}</h3>
-              <p>Press <b>Esc</b> or click outside to resume</p>
+              <p>{touchMode ? 'Tap Resume to continue' : <>Press <b>Esc</b> or click outside to resume</>}</p>
               {!isMultiplayer && (
                 <div className="tank-switcher" role="group" aria-label="Select a faction">
                   <button
@@ -1211,7 +1277,7 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
             <div className="large-map-card">
               <div className="large-map-header">
                 <span>TACTICAL MAP</span>
-                <small>Press M to close</small>
+                {touchMode ? <button type="button" className="touch-control" onClick={() => setShowLargeMap(false)}>Close</button> : <small>Press M to close</small>}
               </div>
               <TacticalMinimap hud={hud} playerFaction={faction} size={460} expanded />
             </div>
@@ -1223,7 +1289,7 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
             <div className="scoreboard-card">
               <div className="scoreboard-header">
                 <span>MATCH SCOREBOARD</span>
-                <small>Hold Tab to view</small>
+                {touchMode ? <button type="button" className="touch-control" onClick={() => setShowScoreboard(false)}>Close</button> : <small>Hold Tab to view</small>}
               </div>
               <div className="scoreboard-teams">
                 {(['soviet', 'germany'] as const).map((teamFaction) => {
@@ -1463,19 +1529,66 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
           </div>
         )}
 
+        {touchMode && started && ready && !paused && !showLargeMap && !showScoreboard && !debugConsoleOpen && !winner && (
+          <>
+            <nav className="touch-battle-nav" aria-label="Battle menu">
+              <button type="button" className="touch-control" onClick={() => {
+                clearInputState();
+                setShowLargeMap(true);
+              }}>Map</button>
+              <button type="button" className="touch-control" onClick={() => {
+                clearInputState();
+                setShowScoreboard(true);
+              }}>Scores</button>
+              <button type="button" className="touch-control" onClick={() => {
+                clearInputState();
+                setPaused(true);
+              }}>Pause</button>
+            </nav>
+            {hud?.player.alive && (
+              <TouchBattleControls
+                infantry={isInfantryMode}
+                aimed={isInfantryMode ? hud.player.infantryAimMode !== 'noscope' : zoomed}
+                stance={hud.player.infantryStance}
+                weapon={isInfantryMode
+                  ? (hud.player.infantryWeapon === 'rifle' ? 'Rifle' : 'AT4')
+                  : (hud.aim.activeWeapon === 'cannon' ? 'Cannon' : 'MG')}
+                fireStatus={touchFireStatus}
+                canEnter={!isInfantryMode || Boolean(hud.player.nearbyEnterTankLabel)}
+                canRepair={hud.player.repairing || (isInfantryMode
+                  ? Boolean(hud.player.nearbyRepairTankLabel)
+                  : hud.player.engineDamaged || hud.player.tracked || hud.player.hp < hud.player.maxHp)}
+                repairing={hud.player.repairing}
+                onMove={moveByTouch}
+                onFire={fireByTouch}
+                onAim={() => game.current?.toggleZoom()}
+                onZoomStep={(direction) => game.current?.zoomStep(direction)}
+                onWeapon={() => game.current?.setWeapon((isInfantryMode
+                  ? hud.player.infantryWeapon === 'rifle'
+                  : hud.aim.activeWeapon === 'cannon') ? 'coax' : 'cannon')}
+                onView={() => game.current?.togglePerspective()}
+                onProne={() => game.current?.toggleProne()}
+                onJump={() => game.current?.jumpInfantry()}
+                onRepair={() => game.current?.toggleRepair()}
+                onVehicle={() => game.current?.toggleEnterExitVehicle()}
+              />
+            )}
+          </>
+        )}
+
         {started && hud && hud.player.alive && !hud.player.repairing && !winner && (
           <div className="interaction-prompt-dock" aria-live="polite">
             {isInfantryMode ? (
               <>
                 {hud.player.nearbyEnterTankLabel && (
-                  <span className="interaction-pill is-enter">[F] Enter tank · {hud.player.nearbyEnterTankLabel}</span>
+                  <span className="interaction-pill is-enter">{!touchMode && '[F] '}Enter tank · {hud.player.nearbyEnterTankLabel}</span>
                 )}
                 {hud.player.nearbyRepairTankLabel && (
-                  <span className="interaction-pill is-repair">[R] Repair tank · {hud.player.nearbyRepairTankLabel} (1×)</span>
+                  <span className="interaction-pill is-repair">{!touchMode && '[R] '}Repair tank · {hud.player.nearbyRepairTankLabel} (1×)</span>
                 )}
               </>
             ) : (
-              <span className="interaction-pill is-exit">[F] Exit tank</span>
+              <span className="interaction-pill is-exit">{!touchMode && '[F] '}Exit tank</span>
             )}
           </div>
         )}
@@ -1483,7 +1596,7 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
         {started && (
           <div className="hud mtc-hud">
             <div className="mtc-left-dock">
-              <TacticalMinimap hud={hud} playerFaction={faction} />
+              <TacticalMinimap hud={hud} playerFaction={faction} size={touchMode ? 88 : undefined} />
             </div>
 
             <div className="mtc-right-dock">
@@ -1495,7 +1608,7 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
                       {hud.player.leftTrackDamaged && <span className="module-alert">LEFT TRACK DAMAGED</span>}
                       {hud.player.rightTrackDamaged && <span className="module-alert">RIGHT TRACK DAMAGED</span>}
                       {!hud.player.repairing && (
-                        <span className="module-alert is-repair-hint">[R] REPAIR FROM INSIDE (¼ SPEED)</span>
+                        <span className="module-alert is-repair-hint">{!touchMode && '[R] '}REPAIR FROM INSIDE (¼ SPEED)</span>
                       )}
                     </div>
                   )}

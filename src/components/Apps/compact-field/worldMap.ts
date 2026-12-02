@@ -200,8 +200,8 @@ const roadsideBuildings = [
 
 const westernForestBuildings: readonly BuildingDef[] = [
   { x: -232, z: -49, w: 5.4, h: 3.3, d: 5.9, rotY: 1.05, kind: 'cabin', model: 'Rural_WoodenBuilding_2' },
-  { x: -236, z: -70, w: 2.8, h: 2.6, d: 7.6, rotY: 1.25, kind: 'trailer', model: 'Rural_TrailerH_1' },
-  { x: -208, z: -124, w: 4.7, h: 2.4, d: 8, rotY: Math.PI, kind: 'trailer', model: 'Rural_UnmobileHome_1' },
+  { x: -236, z: -70, w: 1.0, h: 0.94, d: 2.75, rotY: 1.25, kind: 'trailer', model: 'Rural_TrailerH_1' },
+  { x: -208, z: -124, w: 1.7, h: 0.86, d: 2.88, rotY: Math.PI, kind: 'trailer', model: 'Rural_UnmobileHome_1' },
   { x: -223, z: -151, w: 5.2, h: 3.6, d: 5.9, rotY: -0.25, kind: 'cabin', model: 'Rural_HouseOld_1' },
 ];
 
@@ -223,8 +223,8 @@ const westernForestTrails: readonly DirtSegment[] = [
 
 const westernForestDriveways: readonly DirtSegment[] = [
   [-224, -48, -229.4, -47.5, 1.15],
-  [-227, -70, -232.4, -68.8, 1.15],
-  [-203, -132, -208, -128, 1.15],
+  [-227, -70, -234.7, -69.57, 1.15],
+  [-203, -132, -208, -125.44, 1.15],
   [-224, -143, -224.4, -148.2, 1.15],
 ];
 

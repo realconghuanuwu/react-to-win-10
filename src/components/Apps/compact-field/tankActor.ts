@@ -695,11 +695,9 @@ export class TankActor {
   }
 
   applyDamage(amount: number, zone?: ArmorZone, trackSide?: 'left' | 'right'): boolean {
-    if (!this.alive) return false;
-    let damagedModule = false;
+    if (!this.alive || amount <= 0) return false;
     if (zone === 'engine') {
       this.engineDamaged = true;
-      damagedModule = true;
     } else if (zone === 'tracks') {
       if (trackSide === 'left') {
         this.leftTrackDamaged = true;
@@ -709,22 +707,22 @@ export class TankActor {
         this.leftTrackDamaged = true;
         this.rightTrackDamaged = true;
       }
-      damagedModule = true;
-    }
-    if (damagedModule && !this.isPlayer && this.occupiedBy === 'ai') {
-      const needed = (this.engineDamaged ? 8.0 : 0) +
-        (this.leftTrackDamaged ? 3.5 : 0) +
-        (this.rightTrackDamaged ? 3.5 : 0);
-      this.aiAutoRepairTimer = Math.max(this.aiAutoRepairTimer, needed);
     }
     this.hp = Math.max(0, this.hp - amount);
     if (this.hp <= 0) {
       this.alive = false;
+      this.aiAutoRepairTimer = 0;
       this.respawnTimer = 8.0;
       this.leftSpeed = 0;
       this.rightSpeed = 0;
       this.root.visible = false;
       return true;
+    }
+    if (!this.isPlayer && this.occupiedBy === 'ai') {
+      // A damaging hit interrupts the current attempt. AI retries from zero progress.
+      this.aiAutoRepairTimer = (this.engineDamaged ? 8.0 : 0) +
+        (this.leftTrackDamaged ? 3.5 : 0) +
+        (this.rightTrackDamaged ? 3.5 : 0);
     }
     return false;
   }
