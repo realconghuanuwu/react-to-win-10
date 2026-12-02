@@ -1,4 +1,5 @@
 import type { DominationSnapshot } from './domination';
+import type { InfantryNetSnapshot, InfantryStance, InfantryWeaponSlot } from './infantryActor';
 import type { ArmorZone, TankId, TankNetSnapshot } from './tankActor';
 import type { WreckSnapshot } from './tankWrecks';
 import type { Faction } from './worldMap';
@@ -26,7 +27,13 @@ export interface RemoteClientInput {
   fireSeq: number;
   fireCoaxHeld: boolean;
   activeWeapon: 'cannon' | 'coax';
+  infantryWeapon: InfantryWeaponSlot;
   repairSeq: number;
+  enterExitSeq: number;
+  jumpSeq: number;
+  stance: InfantryStance;
+  sprint: boolean;
+  camYaw: number;
   engineOn: boolean;
 }
 
@@ -35,6 +42,7 @@ export interface WorldStatePacket {
   seq: number;
   ackInputSeqs?: Record<string, number>;
   tanks: TankNetSnapshot[];
+  infantry: InfantryNetSnapshot[];
   domination: DominationSnapshot;
 }
 
@@ -68,6 +76,7 @@ export interface HitEventPacket {
   iy: number;
   iz: number;
   isTracer: boolean;
+  victimKind?: 'tank' | 'infantry';
 }
 
 export interface TreeKnockPacket {
@@ -81,9 +90,10 @@ export interface FullSyncPacket {
   type: 'full_sync';
   seq: number;
   round: number;
-  self?: { ack: number; fireSeq: number; repairSeq: number; fuel: number };
+  self?: { ack: number; fireSeq: number; repairSeq: number; enterExitSeq: number; fuel: number };
   slots: BattleSlot[];
   tanks: TankNetSnapshot[];
+  infantry: InfantryNetSnapshot[];
   domination: DominationSnapshot;
   killfeed: Array<{ id: number; killer: string; victim: string; killerFaction: Faction }>;
   knockedPlants: number[];

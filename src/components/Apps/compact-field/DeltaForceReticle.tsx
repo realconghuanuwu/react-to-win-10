@@ -25,6 +25,86 @@ export function DeltaForceReticle({ hud }: Props) {
     return () => window.clearTimeout(id);
   }, [aim.hitSeq]);
 
+  if (player.mode === 'infantry') {
+    const rifleName = player.infantryId === 'azusa' ? 'AK-47' : 'M4A1';
+    const at4Reloading = player.infantryReloadLeft > 0;
+    const at4Ratio = player.infantryReloadSeconds > 0
+      ? 1 - Math.max(0, Math.min(1, player.infantryReloadLeft / player.infantryReloadSeconds))
+      : 1;
+    const aimMode = player.infantryAimMode;
+    return (
+      <div className={`df-reticle-layer${aimMode === 'ads' ? ' is-1p is-zoomed' : ' is-3p'}`} aria-hidden="true">
+        {aimMode === 'soft' && (
+          <div className="df-center-reticle" style={{ color: '#ffffff' }}>
+            <svg width="22" height="22" viewBox="0 0 22 22">
+              <line x1="11" y1="2" x2="11" y2="7" stroke="rgba(255,255,255,0.85)" strokeWidth="1.4" />
+              <line x1="11" y1="15" x2="11" y2="20" stroke="rgba(255,255,255,0.85)" strokeWidth="1.4" />
+              <line x1="2" y1="11" x2="7" y2="11" stroke="rgba(255,255,255,0.85)" strokeWidth="1.4" />
+              <line x1="15" y1="11" x2="20" y2="11" stroke="rgba(255,255,255,0.85)" strokeWidth="1.4" />
+              <circle cx="11" cy="11" r="1.5" fill="#ffd43b" />
+            </svg>
+          </div>
+        )}
+
+        {aimMode === 'ads' && (
+          <>
+            <div className="df-telemetry-frame">
+              <div className="df-distance-bar">
+                <span className="df-distance-line left" />
+                <div className="df-distance-readout">
+                  <strong>{aim.distanceMeters}<span>M</span></strong>
+                  <small>AT4 Range</small>
+                </div>
+                <span className="df-distance-line right" />
+              </div>
+            </div>
+            <div className="df-center-reticle" style={{ color: '#ffbe47' }}>
+              <svg width="76" height="76" viewBox="0 0 76 76">
+                <circle cx="38" cy="38" r="32" fill="none" stroke="rgba(255, 255, 255, 0.35)" strokeWidth="1.2" />
+                <line x1="6" y1="38" x2="28" y2="38" stroke="rgba(255,255,255,0.85)" strokeWidth="1.4" />
+                <line x1="48" y1="38" x2="70" y2="38" stroke="rgba(255,255,255,0.85)" strokeWidth="1.4" />
+                <line x1="38" y1="6" x2="38" y2="28" stroke="rgba(255,255,255,0.85)" strokeWidth="1.4" />
+                <line x1="38" y1="45" x2="38" y2="70" stroke="rgba(255,255,255,0.85)" strokeWidth="1.4" />
+                <line x1="32" y1="48" x2="44" y2="48" stroke="rgba(255,212,59,0.75)" strokeWidth="1.2" />
+                <line x1="34" y1="56" x2="42" y2="56" stroke="rgba(255,212,59,0.65)" strokeWidth="1.2" />
+                <circle cx="38" cy="38" r="1.8" fill="#ff5d52" />
+              </svg>
+            </div>
+          </>
+        )}
+
+        <span className="df-zoom-badge">
+          {aimMode === 'ads' ? 'AT4 · ADS' : aimMode === 'soft' ? 'SOFT AIM' : 'NO-SCOPE'}
+        </span>
+
+        <div className="df-weapon-rack">
+          <div className={`df-weapon-card${player.infantryWeapon === 'rifle' ? ' active' : ''}`}>
+            <div className="df-wc-head">
+              <span className="df-wc-key">1</span>
+              <strong>{rifleName}</strong>
+              <span className="df-wc-status ready">AUTO</span>
+            </div>
+            <div className="df-wc-bar">
+              <i style={{ width: '100%' }} />
+            </div>
+          </div>
+          <div className={`df-weapon-card${player.infantryWeapon === 'at4' ? ' active' : ''}`}>
+            <div className="df-wc-head">
+              <span className="df-wc-key">2</span>
+              <strong>AT4 ANTI-TANK</strong>
+              <span className={`df-wc-status${at4Reloading ? ' wait' : ' ready'}`}>
+                {at4Reloading ? `${player.infantryReloadLeft.toFixed(1)}s` : 'RDY'}
+              </span>
+            </div>
+            <div className="df-wc-bar">
+              <i style={{ width: `${at4Ratio * 100}%` }} />
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   const isFirstPerson = aim.viewMode === '1p' || aim.zoomed;
   const penColor = PEN_COLORS[aim.penState];
   const reloadRatio = player.reloadSeconds > 0

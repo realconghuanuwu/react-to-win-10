@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import type { MatchHudSnapshot } from './compactFieldEngine';
-import { CAPTURE_ZONES, COMPOUND_BUILDINGS, DIRT_SEGMENTS, getRoadCenterX, MAP_HALF, type Faction } from './worldMap';
+import { BASE_SAFEZONES, CAPTURE_ZONES, COMPOUND_BUILDINGS, DIRT_SEGMENTS, FARMLAND_RECTS, getRoadCenterX, MAP_HALF, type Faction } from './worldMap';
 
 interface Props {
   hud: MatchHudSnapshot | null;
@@ -26,13 +26,26 @@ function buildStaticBackground(size: number): HTMLCanvasElement {
   ctx.fillRect(0, 0, size, size);
 
   ctx.fillStyle = '#5c523d';
-  ctx.fillRect(worldToMap(-68, size), worldToMap(-152, size), worldToMap(68, size) - worldToMap(-68, size), worldToMap(-56, size) - worldToMap(-152, size));
-  ctx.fillRect(worldToMap(-24, size), worldToMap(-38, size), worldToMap(24, size) - worldToMap(-24, size), worldToMap(12, size) - worldToMap(-38, size));
+  for (const r of [FARMLAND_RECTS.northFarm, FARMLAND_RECTS.southField]) {
+    ctx.fillRect(
+      worldToMap(r.minX, size),
+      worldToMap(r.minZ, size),
+      worldToMap(r.maxX, size) - worldToMap(r.minX, size),
+      worldToMap(r.maxZ, size) - worldToMap(r.minZ, size),
+    );
+  }
   ctx.fillStyle = '#625d3f';
-  ctx.fillRect(worldToMap(-98, size), worldToMap(-54, size), worldToMap(-42, size) - worldToMap(-98, size), worldToMap(-6, size) - worldToMap(-54, size));
+  for (const r of [FARMLAND_RECTS.westStubble, FARMLAND_RECTS.eastStubble]) {
+    ctx.fillRect(
+      worldToMap(r.minX, size),
+      worldToMap(r.minZ, size),
+      worldToMap(r.maxX, size) - worldToMap(r.minX, size),
+      worldToMap(r.maxZ, size) - worldToMap(r.minZ, size),
+    );
+  }
 
   ctx.strokeStyle = 'rgba(130, 108, 78, 0.78)';
-  ctx.lineWidth = 2 * scale;
+  ctx.lineWidth = Math.max(1.2, 1.6 * scale);
   for (const [ax, az, bx, bz] of DIRT_SEGMENTS) {
     ctx.beginPath();
     ctx.moveTo(worldToMap(ax, size), worldToMap(az, size));
@@ -41,7 +54,7 @@ function buildStaticBackground(size: number): HTMLCanvasElement {
   }
 
   ctx.strokeStyle = '#1f2224';
-  ctx.lineWidth = 4 * scale;
+  ctx.lineWidth = Math.max(2, 3 * scale);
   ctx.beginPath();
   for (let z = -MAP_HALF; z <= MAP_HALF; z += 4) {
     const mx = worldToMap(getRoadCenterX(z), size);
@@ -51,15 +64,32 @@ function buildStaticBackground(size: number): HTMLCanvasElement {
   }
   ctx.stroke();
 
-  ctx.fillStyle = '#aeb3ac';
+  const worldToSpan = size / (MAP_HALF * 2);
   for (const b of COMPOUND_BUILDINGS) {
     const bx = worldToMap(b.x, size);
     const bz = worldToMap(b.z, size);
+    const bw = Math.max(1.8 * scale, b.w * worldToSpan);
+    const bd = Math.max(1.1 * scale, b.d * worldToSpan);
     ctx.save();
     ctx.translate(bx, bz);
     ctx.rotate(-b.rotY);
-    ctx.fillRect(-2.5 * scale, -1.8 * scale, 5 * scale, 3.6 * scale);
+    ctx.fillStyle = b.kind === 'bunker' ? '#959d93' : b.kind === 'wall' ? '#8c6957' : '#b8bdb5';
+    ctx.fillRect(-bw * 0.5, -bd * 0.5, bw, bd);
     ctx.restore();
+  }
+
+  // Base Safezones & Parking Pads
+  for (const fac of ['soviet', 'germany'] as const) {
+    const sz = BASE_SAFEZONES[fac];
+    const x0 = worldToMap(sz.minX, size);
+    const z0 = worldToMap(sz.minZ, size);
+    const w = worldToMap(sz.maxX, size) - x0;
+    const h = worldToMap(sz.maxZ, size) - z0;
+    ctx.fillStyle = fac === 'soviet' ? 'rgba(79, 163, 255, 0.22)' : 'rgba(255, 93, 82, 0.22)';
+    ctx.fillRect(x0, z0, w, h);
+    ctx.strokeStyle = fac === 'soviet' ? 'rgba(79, 163, 255, 0.78)' : 'rgba(255, 93, 82, 0.78)';
+    ctx.lineWidth = Math.max(1, 1.2 * scale);
+    ctx.strokeRect(x0, z0, w, h);
   }
 
   ctx.strokeStyle = 'rgba(220, 232, 200, 0.16)';
@@ -161,12 +191,20 @@ export function TacticalMinimap({ hud, playerFaction, size = DEFAULT_SIZE, expan
           ctx.stroke();
           ctx.restore();
           void lookAngle;
+        } else if (u.kind === 'infantry') {
+          ctx.fillStyle = '#9cd3ff';
+          ctx.beginPath();
+          ctx.arc(ux, uy, 2.2 * scale, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = '#141814';
+          ctx.lineWidth = Math.max(0.8, scale * 0.7);
+          ctx.stroke();
         } else {
-          ctx.fillStyle = '#4fa3ff';
+          ctx.fillStyle = u.occupied === false ? 'rgba(79, 163, 255, 0.35)' : '#4fa3ff';
           ctx.beginPath();
           ctx.arc(ux, uy, 3.2 * scale, 0, Math.PI * 2);
           ctx.fill();
-          ctx.strokeStyle = '#141814';
+          ctx.strokeStyle = u.occupied === false ? '#d8ec94' : '#141814';
           ctx.lineWidth = Math.max(1, scale * 0.9);
           ctx.stroke();
         }

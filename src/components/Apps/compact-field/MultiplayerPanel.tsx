@@ -131,7 +131,7 @@ export function MultiplayerPanel({
     const aiFillCount = Math.max(0, 12 - peers.length);
 
     return (
-      <div className="briefing-card mp-card">
+      <div className="hangar-modal-card mp-card">
         <div className="mp-lobby-head">
           <div className="mp-lobby-title-wrap">
             <h2>{roomName || `PHÒNG ${roomCode}`}</h2>
@@ -253,7 +253,7 @@ export function MultiplayerPanel({
   }
 
   return (
-    <div className="briefing-card mp-card">
+    <div className="hangar-modal-card mp-card">
       <div className="mp-browser-header">
         <div>
           <h2>MULTIPLAYER · MÁY CHỦ (6v6)</h2>

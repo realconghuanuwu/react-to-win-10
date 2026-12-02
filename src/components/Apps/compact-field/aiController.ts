@@ -1,7 +1,17 @@
 import * as THREE from 'three';
 import type { ZoneState } from './domination';
+import type { InfantryActor } from './infantryActor';
 import type { TankActor } from './tankActor';
-import { getTerrainHeight, MAP_HALF, type CaptureId, type ObstacleCollider } from './worldMap';
+import {
+  BASE_CENTER_X,
+  BASE_GATE_X,
+  getTerrainHeight,
+  intersectSegmentVerticalCylinder,
+  isInFactionSafezone,
+  MAP_HALF,
+  type CaptureId,
+  type ObstacleCollider,
+} from './worldMap';
 
 export interface AiCommand {
   throttle: number;
@@ -110,16 +120,38 @@ function createBrain(bot: TankActor): BotBrain {
   };
 }
 
-function hasLineOfSight(ax: number, az: number, bx: number, bz: number): boolean {
+function hasLineOfSight(
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number,
+  colliders?:
+    | ReadonlyArray<ObstacleCollider>
+    | ((x: number, z: number, radius: number, out?: ObstacleCollider[]) => ObstacleCollider[]),
+): boolean {
   const ay = getTerrainHeight(ax, az) + 0.72;
   const by = getTerrainHeight(bx, bz) + 0.62;
-  const steps = 8;
+  const steps = 10;
   for (let i = 1; i < steps; i++) {
     const t = i / steps;
     const x = ax + (bx - ax) * t;
     const z = az + (bz - az) * t;
     const lineY = ay + (by - ay) * t;
     if (getTerrainHeight(x, z) > lineY + 0.28) return false;
+  }
+  if (colliders) {
+    const midX = (ax + bx) * 0.5;
+    const midZ = (az + bz) * 0.5;
+    const halfLen = Math.hypot(bx - ax, bz - az) * 0.5;
+    const nearby = typeof colliders === 'function'
+      ? colliders(midX, midZ, halfLen + 4, aiColliderOut)
+      : colliders;
+    for (const obs of nearby) {
+      if (obs.height < 1.5) continue;
+      const obsBaseY = getTerrainHeight(obs.x, obs.z);
+      const t = intersectSegmentVerticalCylinder(ax, ay, az, bx, by, bz, obs.x, obsBaseY, obs.z, obs.radius, obs.height);
+      if (t !== null && t > 0.02 && t < 0.98) return false;
+    }
   }
   return true;
 }
@@ -135,7 +167,7 @@ function buildFlankWaypoint(
   const dx = toX - fromX;
   const dz = toZ - fromZ;
   const dist = Math.hypot(dx, dz);
-  if (dist < 40) {
+  if (dist < 65) {
     return { x: toX, z: toZ, needed: false };
   }
   // Curve laterally at ~52% of the journey so bots flank instead of bee-lining
@@ -226,7 +258,7 @@ function pickTacticalPlan(
     }
 
     const noise = (Math.random() - 0.5) * 10;
-    const score = urgency + commitBonus + crowdScore - dist * 0.42 + noise;
+    const score = urgency + commitBonus + crowdScore - dist * 0.18 + noise;
     if (score > bestScore) {
       bestScore = score;
       bestZone = z;
@@ -238,18 +270,18 @@ function pickTacticalPlan(
   brain.role = chosenRole;
   brain.partnerId = chosenPartnerId;
   brain.targetZoneId = bestZone.id;
-  brain.roleTimer = 7.0 + Math.random() * 4.5;
+  brain.roleTimer = 8.0 + Math.random() * 5.0;
 
   // Only roll a new flank arc when switching to a different zone (prevents mid-field U-turns)
   if (bestZone.id !== prevZoneId) {
     brain.flankSign = Math.random() < 0.5 ? -1 : 1;
-    brain.flankOffset = chosenRole === 'stack_wing' ? 12 + Math.random() * 8 : 18 + Math.random() * 18;
+    brain.flankOffset = chosenRole === 'stack_wing' ? 14 + Math.random() * 10 : 24 + Math.random() * 24;
     const wp = buildFlankWaypoint(bot.pose.x, bot.pose.z, bestZone.x, bestZone.z, brain.flankSign, brain.flankOffset);
     brain.waypointX = wp.x;
     brain.waypointZ = wp.z;
     brain.hasWaypoint = wp.needed;
 
-    const enemySpawnX = bot.faction === 'soviet' ? 140 : -140;
+    const enemySpawnX = bot.faction === 'soviet' ? BASE_CENTER_X : -BASE_CENTER_X;
     const baseApproachAngle = Math.atan2(-bestZone.z, enemySpawnX - bestZone.x);
     brain.capAngle = baseApproachAngle + (Math.random() - 0.5) * 1.8;
     brain.capRadiusRatio = 0.42 + Math.random() * 0.34;
@@ -266,6 +298,7 @@ export function computeAiCommand(
   colliders:
     | ReadonlyArray<ObstacleCollider>
     | ((x: number, z: number, radius: number, out?: ObstacleCollider[]) => ObstacleCollider[]),
+  infantry: ReadonlyArray<InfantryActor> = [],
 ): AiCommand {
   const currentPitch = -bot.barrel.rotation.z;
 
@@ -320,22 +353,38 @@ export function computeAiCommand(
     targetZone = pickTacticalPlan(bot, brain, zones, tanks);
   }
 
-  // 2. Find best visible enemy tank
-  let targetEnemy: TankActor | null = null;
+  // 2. Find best visible enemy tank or on-foot infantry
+  let targetEnemy: { id: string; pose: { x: number; z: number }; isInfantry: boolean } | null = null;
   let bestEnemyScore = -Infinity;
   let targetEnemyDist = 80;
 
   for (const other of tanks) {
-    if (!other.alive || other.faction === bot.faction) continue;
+    if (!other.alive || other.faction === bot.faction || other.occupiedBy === null) continue;
+    if (isInFactionSafezone(other.pose.x, other.pose.z, other.faction)) continue;
     const d = Math.hypot(other.pose.x - bot.pose.x, other.pose.z - bot.pose.z);
-    if (d > 64) continue;
-    if (!hasLineOfSight(bot.pose.x, bot.pose.z, other.pose.x, other.pose.z)) continue;
+    if (d > 90) continue;
+    if (!hasLineOfSight(bot.pose.x, bot.pose.z, other.pose.x, other.pose.z, colliders)) continue;
 
     const dZone = Math.hypot(other.pose.x - targetZone.x, other.pose.z - targetZone.z);
-    const threatScore = (85 - d) + (dZone < 22 ? 18 : 0) + (other.hp < other.spec.maxHp * 0.45 ? 12 : 0);
+    const threatScore = (110 - d) + (dZone < 24 ? 18 : 0) + (other.hp < other.spec.maxHp * 0.45 ? 12 : 0);
     if (threatScore > bestEnemyScore) {
       bestEnemyScore = threatScore;
-      targetEnemy = other;
+      targetEnemy = { id: other.id, pose: other.pose, isInfantry: false };
+      targetEnemyDist = d;
+    }
+  }
+
+  for (const inf of infantry) {
+    if (!inf.alive || inf.inVehicleId !== null || inf.faction === bot.faction) continue;
+    if (isInFactionSafezone(inf.pose.x, inf.pose.z, inf.faction)) continue;
+    const d = Math.hypot(inf.pose.x - bot.pose.x, inf.pose.z - bot.pose.z);
+    if (d > 58) continue;
+    if (!hasLineOfSight(bot.pose.x, bot.pose.z, inf.pose.x, inf.pose.z, colliders)) continue;
+
+    const threatScore = 80 - d;
+    if (threatScore > bestEnemyScore) {
+      bestEnemyScore = threatScore;
+      targetEnemy = { id: inf.id, pose: inf.pose, isInfantry: true };
       targetEnemyDist = d;
     }
   }
@@ -378,6 +427,18 @@ export function computeAiCommand(
   if (brain.hasWaypoint) {
     moveX = brain.waypointX;
     moveZ = brain.waypointZ;
+  }
+
+  // If still inside own walled base, route cleanly through the main gate (x = ±BASE_GATE_X, z = 0)
+  if (isInFactionSafezone(bot.pose.x, bot.pose.z, bot.faction)) {
+    const s = bot.faction === 'soviet' ? -1 : 1;
+    if (Math.abs(bot.pose.z) > 2.6) {
+      moveX = (BASE_GATE_X + 5) * s;
+      moveZ = 0;
+    } else {
+      moveX = (BASE_GATE_X - 10) * s;
+      moveZ = 0;
+    }
   } else if (brain.role === 'stack_wing' && brain.partnerId && distToZone > targetZone.radius * 1.2) {
     const partner = tanks.find((t) => t.id === brain!.partnerId && t.alive);
     if (partner) {
@@ -540,7 +601,7 @@ export function computeAiCommand(
     yawChange = THREE.MathUtils.clamp(turretErr, -maxStep, maxStep);
 
     const botY = getTerrainHeight(bot.pose.x, bot.pose.z) + 0.62;
-    const enemyY = getTerrainHeight(leadX, leadZ) + 0.48;
+    const enemyY = getTerrainHeight(leadX, leadZ) + (targetEnemy.isInfantry ? 0.30 : 0.48);
     const dropComp = 0.5 * GRAVITY * travelTime * travelTime * 0.75;
     const desiredPitch = Math.atan2(enemyY + dropComp - botY, leadDist) + swayPitch;
 

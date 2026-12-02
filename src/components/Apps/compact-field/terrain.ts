@@ -2,19 +2,28 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { SpatialGrid } from './spatialGrid';
 import {
+  BASE_BACK_X,
+  BASE_CENTER_X,
+  BASE_GATE_X,
+  BASE_HALF_Z,
+  BASE_PARK_X,
+  BASE_SAFEZONES,
   CAPTURE_ZONES,
   COMPOUND_BUILDINGS,
   DIRT_HALF_WIDTH,
   DIRT_SEGMENTS,
   getDirtTrailDistance,
+  getMilitaryBaseColliders,
   getRoadCenterX,
   getTerrainHeight,
   getZoneBiome,
   intersectSegmentVerticalCylinder,
   isFarmland,
+  isInFactionSafezone,
   isWestStubbleField,
   MAP_HALF,
   ROAD_HALF_WIDTH,
+  SPAWN_POINTS,
   type ObstacleCollider,
 } from './worldMap';
 
@@ -31,8 +40,8 @@ const WHEAT_PLOT_D = 20;
 const WHEAT_PLOT_BORDER = 1.3;
 
 function getWheatPlotInfo(x: number, z: number) {
-  const gx = x + 120;
-  const gz = z + 180;
+  const gx = x + MAP_HALF;
+  const gz = z + MAP_HALF;
   const plotX = Math.floor(gx / WHEAT_PLOT_W);
   const plotZ = Math.floor(gz / WHEAT_PLOT_D);
   const localX = gx - plotX * WHEAT_PLOT_W;
@@ -56,7 +65,7 @@ function getWheatPlotInfo(x: number, z: number) {
 
 function buildTerrainMesh(): THREE.Mesh {
   const size = MAP_HALF * 2;
-  const segs = 200;
+  const segs = 256;
   const geo = new THREE.PlaneGeometry(size, size, segs, segs);
   geo.rotateX(-Math.PI / 2);
 
@@ -98,6 +107,9 @@ function buildTerrainMesh(): THREE.Mesh {
     if (roadDist < ROAD_HALF_WIDTH + 1.2) {
       tmp.lerp(cDirt, 0.72);
     }
+    if (isInFactionSafezone(x, z, 'soviet') || isInFactionSafezone(x, z, 'germany')) {
+      tmp.lerp(cDirt, 0.85);
+    }
     if (y > 6.2) {
       tmp.lerp(cRock, Math.min(0.55, (y - 6.2) / 3.5));
     }
@@ -123,7 +135,7 @@ function buildTerrainMesh(): THREE.Mesh {
 
 function buildAsphaltRoad(): THREE.Group {
   const group = new THREE.Group();
-  const steps = 260;
+  const steps = 420;
   const zStart = -MAP_HALF;
   const zEnd = MAP_HALF;
   const dz = (zEnd - zStart) / steps;
@@ -274,8 +286,12 @@ function buildUtilityPoles(): BuiltUtilityPoles {
     poles.push({ x: cx + ROAD_HALF_WIDTH + 1.35, z, yaw });
   }
 
-  // Poles along B -> A and B -> C dirt tracks (matching 6:10 & 6:35 video)
-  const poleSegments = [DIRT_SEGMENTS[0], DIRT_SEGMENTS[1], DIRT_SEGMENTS[9], DIRT_SEGMENTS[10]];
+  // Poles along main B/C/central dirt tracks
+  const poleSegments = [
+    DIRT_SEGMENTS[0], DIRT_SEGMENTS[1], DIRT_SEGMENTS[2], DIRT_SEGMENTS[3],
+    DIRT_SEGMENTS[10], DIRT_SEGMENTS[11], DIRT_SEGMENTS[15], DIRT_SEGMENTS[16],
+    DIRT_SEGMENTS[25], DIRT_SEGMENTS[26],
+  ].filter(Boolean);
   for (const [ax, az, bx, bz] of poleSegments) {
     const len = Math.hypot(bx - ax, bz - az);
     const count = Math.floor(len / 24);
@@ -322,66 +338,485 @@ function buildUtilityPoles(): BuiltUtilityPoles {
   return { group, poleInst, armInst, poles };
 }
 
+function addBuildingColliders(
+  colliders: ObstacleCollider[],
+  x: number,
+  z: number,
+  w: number,
+  d: number,
+  rotY: number,
+  height: number,
+) {
+  const cos = Math.cos(rotY);
+  const sin = Math.sin(rotY);
+  const r = Math.max(0.32, Math.min(w, d) * 0.48);
+  const nx = Math.max(1, Math.round(w / (r * 1.45)));
+  const nz = Math.max(1, Math.round(d / (r * 1.45)));
+  for (let ix = 0; ix < nx; ix++) {
+    const lx = nx === 1 ? 0 : -(w * 0.5 - r) + (ix / (nx - 1)) * (w - 2 * r);
+    for (let iz = 0; iz < nz; iz++) {
+      const lz = nz === 1 ? 0 : -(d * 0.5 - r) + (iz / (nz - 1)) * (d - 2 * r);
+      const wx = x + lx * cos + lz * sin;
+      const wz = z - lx * sin + lz * cos;
+      colliders.push({ x: wx, z: wz, radius: r, height });
+    }
+  }
+}
+
 function buildRuralBuildings(colliders: ObstacleCollider[]): THREE.Group {
   const group = new THREE.Group();
-  const wallMat = new THREE.MeshStandardMaterial({ color: '#c8cbc4', roughness: 0.9 });
-  const roofMat = new THREE.MeshStandardMaterial({ color: '#4f5452', roughness: 0.88 });
-  const trimMat = new THREE.MeshStandardMaterial({ color: '#393e3c', roughness: 0.92 });
+  const wallMat = new THREE.MeshStandardMaterial({ color: '#d4ccb8', roughness: 0.9 });
+  const barnWoodMat = new THREE.MeshStandardMaterial({ color: '#7a452d', roughness: 0.88 });
+  const warehouseWallMat = new THREE.MeshStandardMaterial({ color: '#7a807a', roughness: 0.86, metalness: 0.12 });
+  const concreteMat = new THREE.MeshStandardMaterial({ color: '#6b6f68', roughness: 0.92 });
+  const brickWallMat = new THREE.MeshStandardMaterial({ color: '#8d5b4a', roughness: 0.92 });
+  const plinthMat = new THREE.MeshStandardMaterial({ color: '#5c5e57', roughness: 0.94 });
+  const timberMat = new THREE.MeshStandardMaterial({ color: '#4d3a28', roughness: 0.88 });
+  const roofMat = new THREE.MeshStandardMaterial({ color: '#6e3f33', roughness: 0.84, side: THREE.DoubleSide });
+  const slateRoofMat = new THREE.MeshStandardMaterial({ color: '#42494d', roughness: 0.78, metalness: 0.18, side: THREE.DoubleSide });
+  const chimneyMat = new THREE.MeshStandardMaterial({ color: '#7a4b3c', roughness: 0.9 });
+  const darkRecessMat = new THREE.MeshStandardMaterial({ color: '#181a18', roughness: 0.95 });
+  const glassMat = new THREE.MeshStandardMaterial({ color: '#4c6778', roughness: 0.3, metalness: 0.25 });
 
   for (const b of COMPOUND_BUILDINGS) {
+    const kind = b.kind ?? 'cottage';
     const building = new THREE.Group();
-    const y = getTerrainHeight(b.x, b.z) - 0.05;
+    const cos = Math.cos(b.rotY);
+    const sin = Math.sin(b.rotY);
+    const sampleCornerY = (lx: number, lz: number) =>
+      getTerrainHeight(b.x + lx * cos + lz * sin, b.z - lx * sin + lz * cos);
+    const centerY = getTerrainHeight(b.x, b.z);
+    const minCornerY = Math.min(
+      centerY,
+      sampleCornerY(-b.w * 0.5, -b.d * 0.5),
+      sampleCornerY(b.w * 0.5, -b.d * 0.5),
+      sampleCornerY(-b.w * 0.5, b.d * 0.5),
+      sampleCornerY(b.w * 0.5, b.d * 0.5),
+    );
+    const y = centerY;
+    const skirtDepth = Math.max(0.25, y - minCornerY + 0.22);
     building.position.set(b.x, y, b.z);
     building.rotation.y = b.rotY;
 
-    const wall = new THREE.Mesh(new THREE.BoxGeometry(b.w, b.h, b.d), wallMat);
-    wall.position.y = b.h * 0.5;
-    wall.castShadow = true;
-    wall.receiveShadow = true;
+    let totalHeight = b.h + 0.8;
 
-    // Pitched triangular prism roof
-    const roofH = 0.85;
-    const hw = b.w * 0.52;
-    const hd = b.d * 0.54;
-    const roofGeo = new THREE.BufferGeometry();
-    const rv = new Float32Array([
-      -hw, 0, -hd, hw, 0, -hd, hw, 0, hd, -hw, 0, hd,
-      -hw, roofH, 0, hw, roofH, 0,
-    ]);
-    roofGeo.setAttribute('position', new THREE.BufferAttribute(rv, 3));
-    roofGeo.setIndex([
-      0, 1, 5, 0, 5, 4,
-      2, 3, 4, 2, 4, 5,
-      0, 4, 3, 1, 2, 5,
-    ]);
-    roofGeo.computeVertexNormals();
-    const roof = new THREE.Mesh(roofGeo, roofMat);
-    roof.position.y = b.h;
-    roof.castShadow = true;
-    roof.receiveShadow = true;
+    if (kind === 'wall') {
+      // Low brick/stone perimeter cover wall with pillars & coping cap
+      const wallH = b.h;
+      const body = new THREE.Mesh(new THREE.BoxGeometry(b.w, wallH + skirtDepth, b.d), brickWallMat);
+      body.position.y = (wallH - skirtDepth) * 0.5;
+      const cap = new THREE.Mesh(new THREE.BoxGeometry(b.w + 0.16, 0.14, b.d + 0.16), plinthMat);
+      cap.position.y = wallH + 0.05;
+      const endPillarGeo = new THREE.BoxGeometry(b.d + 0.26, wallH + skirtDepth + 0.18, b.d + 0.26);
+      const pL = new THREE.Mesh(endPillarGeo, plinthMat);
+      pL.position.set(-b.w * 0.5, (wallH - skirtDepth) * 0.5 + 0.08, 0);
+      const pR = new THREE.Mesh(endPillarGeo, plinthMat);
+      pR.position.set(b.w * 0.5, (wallH - skirtDepth) * 0.5 + 0.08, 0);
+      building.add(body, cap, pL, pR);
+      totalHeight = wallH + 0.15;
+    } else if (kind === 'bunker') {
+      // Reinforced concrete pillbox with dark firing embrasure slits & stepped roof slab
+      const plinth = new THREE.Mesh(new THREE.BoxGeometry(b.w + 0.6, skirtDepth + 0.25, b.d + 0.6), concreteMat);
+      plinth.position.y = (0.25 - skirtDepth) * 0.5;
+      const lowerWall = new THREE.Mesh(new THREE.BoxGeometry(b.w, b.h * 0.58, b.d), concreteMat);
+      lowerWall.position.y = 0.2 + b.h * 0.29;
+      const slitBand = new THREE.Mesh(new THREE.BoxGeometry(b.w * 0.94, b.h * 0.2, b.d * 0.94), darkRecessMat);
+      slitBand.position.y = 0.2 + b.h * 0.68;
+      const cornerPostGeo = new THREE.BoxGeometry(0.62, b.h * 0.28, 0.62);
+      for (const cx of [-b.w * 0.44, b.w * 0.44]) {
+        for (const cz of [-b.d * 0.42, b.d * 0.42]) {
+          const post = new THREE.Mesh(cornerPostGeo, concreteMat);
+          post.position.set(cx, 0.2 + b.h * 0.7, cz);
+          building.add(post);
+        }
+      }
+      const roofSlab = new THREE.Mesh(new THREE.BoxGeometry(b.w + 0.5, 0.36, b.d + 0.5), slateRoofMat);
+      roofSlab.position.y = 0.2 + b.h * 0.88;
+      const cupola = new THREE.Mesh(new THREE.CylinderGeometry(0.65, 0.78, 0.26, 8), concreteMat);
+      cupola.position.set(0, 0.2 + b.h * 0.88 + 0.26, 0);
+      building.add(plinth, lowerWall, slitBand, roofSlab, cupola);
+      totalHeight = b.h + 0.55;
+    } else if (kind === 'warehouse') {
+      // Industrial corrugated warehouse / tank depot with buttress columns & barrel roof
+      const plinth = new THREE.Mesh(new THREE.BoxGeometry(b.w + 0.35, skirtDepth + 0.22, b.d + 0.35), plinthMat);
+      plinth.position.y = (0.22 - skirtDepth) * 0.5;
+      const wall = new THREE.Mesh(new THREE.BoxGeometry(b.w, b.h, b.d), warehouseWallMat);
+      wall.position.y = b.h * 0.5 + 0.14;
+      const pilasterGeo = new THREE.BoxGeometry(0.26, b.h + 0.08, b.d + 0.18);
+      for (const px of [-b.w * 0.48, 0, b.w * 0.48]) {
+        const p = new THREE.Mesh(pilasterGeo, plinthMat);
+        p.position.set(px, b.h * 0.5 + 0.14, 0);
+        building.add(p);
+      }
+      const roofH = 0.85;
+      const roofBaseY = b.h + 0.14;
+      const hw = b.w * 0.53;
+      const hd = b.d * 0.54;
+      const slopeLen = Math.hypot(hd, roofH);
+      const slopeAngle = Math.atan2(roofH, hd);
+      const slopeGeo = new THREE.BoxGeometry(hw * 2, 0.1, slopeLen);
+      const rN = new THREE.Mesh(slopeGeo, slateRoofMat);
+      rN.position.set(0, roofBaseY + roofH * 0.5, -hd * 0.5);
+      rN.rotation.x = -slopeAngle;
+      const rS = new THREE.Mesh(slopeGeo, slateRoofMat);
+      rS.position.set(0, roofBaseY + roofH * 0.5, hd * 0.5);
+      rS.rotation.x = slopeAngle;
+      // Large cargo bay doors on both ends
+      const bayDoorGeo = new THREE.BoxGeometry(0.16, b.h * 0.72, b.d * 0.52);
+      const dL = new THREE.Mesh(bayDoorGeo, darkRecessMat);
+      dL.position.set(-b.w * 0.5 - 0.02, b.h * 0.36 + 0.14, 0);
+      const dR = new THREE.Mesh(bayDoorGeo, darkRecessMat);
+      dR.position.set(b.w * 0.5 + 0.02, b.h * 0.36 + 0.14, 0);
+      building.add(plinth, wall, rN, rS, dL, dR);
+      totalHeight = b.h + roofH + 0.2;
+    } else {
+      // 'cottage' or 'barn' (pitched roof, gable ends, plinth extended into slope)
+      const isBarn = kind === 'barn';
+      const bodyMat = isBarn ? barnWoodMat : wallMat;
+      const capMat = isBarn ? slateRoofMat : roofMat;
 
-    const door = new THREE.Mesh(new THREE.BoxGeometry(0.75, 1.1, b.d + 0.04), trimMat);
-    door.position.set(0, 0.55, 0);
+      const plinth = new THREE.Mesh(new THREE.BoxGeometry(b.w + 0.24, skirtDepth + 0.2, b.d + 0.24), plinthMat);
+      plinth.position.y = (0.2 - skirtDepth) * 0.5;
+      building.add(plinth);
 
-    building.add(wall, roof, door);
+      const wall = new THREE.Mesh(new THREE.BoxGeometry(b.w, b.h, b.d), bodyMat);
+      wall.position.y = b.h * 0.5 + 0.12;
+      building.add(wall);
+
+      const cornerGeo = new THREE.BoxGeometry(0.2, b.h + 0.06, 0.2);
+      for (const cx of [-b.w * 0.5, b.w * 0.5]) {
+        for (const cz of [-b.d * 0.5, b.d * 0.5]) {
+          const post = new THREE.Mesh(cornerGeo, timberMat);
+          post.position.set(cx, b.h * 0.5 + 0.12, cz);
+          building.add(post);
+        }
+      }
+
+      const roofH = isBarn ? 1.25 : 0.98;
+      const roofBaseY = b.h + 0.12;
+      const hw = b.w * 0.54;
+      const hd = b.d * 0.56;
+      const slopeLen = Math.hypot(hd, roofH);
+      const slopeAngle = Math.atan2(roofH, hd);
+
+      const slopeGeo = new THREE.BoxGeometry(hw * 2, 0.09, slopeLen);
+      const roofNorth = new THREE.Mesh(slopeGeo, capMat);
+      roofNorth.position.set(0, roofBaseY + roofH * 0.5, -hd * 0.5);
+      roofNorth.rotation.x = -slopeAngle;
+      const roofSouth = new THREE.Mesh(slopeGeo, capMat);
+      roofSouth.position.set(0, roofBaseY + roofH * 0.5, hd * 0.5);
+      roofSouth.rotation.x = slopeAngle;
+
+      const ridge = new THREE.Mesh(new THREE.BoxGeometry(hw * 2 + 0.06, 0.12, 0.16), timberMat);
+      ridge.position.set(0, roofBaseY + roofH, 0);
+
+      const gableGeo = new THREE.BufferGeometry();
+      const gHalfD = b.d * 0.5;
+      gableGeo.setAttribute('position', new THREE.Float32BufferAttribute([
+        -b.w * 0.5, 0, -gHalfD, -b.w * 0.5, 0, gHalfD, -b.w * 0.5, roofH, 0,
+        b.w * 0.5, 0, gHalfD, b.w * 0.5, 0, -gHalfD, b.w * 0.5, roofH, 0,
+      ], 3));
+      gableGeo.setIndex([0, 1, 2, 3, 4, 5]);
+      gableGeo.computeVertexNormals();
+      const gables = new THREE.Mesh(gableGeo, bodyMat);
+      gables.position.y = roofBaseY;
+      building.add(roofNorth, roofSouth, ridge, gables);
+
+      if (isBarn) {
+        const doubleDoor = new THREE.Mesh(new THREE.BoxGeometry(1.85, b.h * 0.68, 0.14), timberMat);
+        doubleDoor.position.set(0, b.h * 0.34 + 0.12, b.d * 0.5 + 0.03);
+        const silo = new THREE.Mesh(new THREE.CylinderGeometry(0.95, 1.0, b.h + 0.9, 12), concreteMat);
+        silo.position.set(b.w * 0.5 + 1.05, (b.h + 0.9) * 0.5 - 0.1, -b.d * 0.2);
+        const siloCap = new THREE.Mesh(new THREE.ConeGeometry(1.06, 0.65, 12), slateRoofMat);
+        siloCap.position.set(b.w * 0.5 + 1.05, b.h + 0.9 + 0.22, -b.d * 0.2);
+        building.add(doubleDoor, silo, siloCap);
+      } else {
+        const chimney = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.95, 0.42), chimneyMat);
+        chimney.position.set(b.w * 0.24, roofBaseY + roofH * 0.72, -b.d * 0.18);
+        const doorFrame = new THREE.Mesh(new THREE.BoxGeometry(0.82, 1.24, 0.12), timberMat);
+        doorFrame.position.set(0, 0.74, b.d * 0.5 + 0.02);
+        const doorPanel = new THREE.Mesh(new THREE.BoxGeometry(0.68, 1.14, 0.14), chimneyMat);
+        doorPanel.position.set(0, 0.7, b.d * 0.5 + 0.03);
+        const step = new THREE.Mesh(new THREE.BoxGeometry(1.05, 0.14, 0.45), plinthMat);
+        step.position.set(0, 0.07, b.d * 0.5 + 0.22);
+        building.add(chimney, doorFrame, doorPanel, step);
+
+        const addWindow = (wx: number, wy: number, wz: number, rotY: number) => {
+          const win = new THREE.Group();
+          win.position.set(wx, wy, wz);
+          win.rotation.y = rotY;
+          const frame = new THREE.Mesh(new THREE.BoxGeometry(0.72, 0.58, 0.08), timberMat);
+          const pane = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.44, 0.1), glassMat);
+          const sill = new THREE.Mesh(new THREE.BoxGeometry(0.82, 0.07, 0.14), plinthMat);
+          sill.position.y = -0.31;
+          win.add(frame, pane, sill);
+          building.add(win);
+        };
+        const winY = b.h * 0.56 + 0.12;
+        addWindow(-b.w * 0.28, winY, b.d * 0.5 + 0.02, 0);
+        addWindow(b.w * 0.28, winY, b.d * 0.5 + 0.02, 0);
+        addWindow(-b.w * 0.24, winY, -b.d * 0.5 - 0.02, Math.PI);
+        addWindow(b.w * 0.24, winY, -b.d * 0.5 - 0.02, Math.PI);
+        addWindow(-b.w * 0.5 - 0.02, winY, 0, -Math.PI / 2);
+        addWindow(b.w * 0.5 + 0.02, winY, 0, Math.PI / 2);
+      }
+      totalHeight = b.h + roofH + 0.2;
+    }
+
+    building.traverse((m) => {
+      if (m instanceof THREE.Mesh) {
+        m.castShadow = true;
+        m.receiveShadow = true;
+      }
+    });
+
     group.add(building);
-    colliders.push({ x: b.x, z: b.z, radius: Math.max(b.w, b.d) * 0.52, height: b.h + roofH });
+    addBuildingColliders(colliders, b.x, b.z, b.w, b.d, b.rotY, totalHeight);
   }
 
   return group;
 }
 
+function buildMilitaryBases(colliders: ObstacleCollider[]): THREE.Group {
+  const group = new THREE.Group();
+  const baseY = 2.7;
+
+  const compoundPadMat = new THREE.MeshStandardMaterial({ color: '#6b6f6a', roughness: 0.92, metalness: 0.04 });
+  const asphaltMat = new THREE.MeshStandardMaterial({ color: '#2b2e31', roughness: 0.88, metalness: 0.05 });
+  const lineMat = new THREE.MeshStandardMaterial({ color: '#e6e8e3', roughness: 0.7 });
+  const wallMat = new THREE.MeshStandardMaterial({ color: '#5b6156', roughness: 0.88 });
+  const pillarMat = new THREE.MeshStandardMaterial({ color: '#3f443d', roughness: 0.9 });
+  const quonsetMat = new THREE.MeshStandardMaterial({ color: '#4d5d36', roughness: 0.78 });
+  const roofMat = new THREE.MeshStandardMaterial({ color: '#313638', roughness: 0.82 });
+  const doorDarkMat = new THREE.MeshStandardMaterial({ color: '#17191a', roughness: 0.95 });
+  const woodCrateMat = new THREE.MeshStandardMaterial({ color: '#8a633b', roughness: 0.88 });
+  const ammoCaseMat = new THREE.MeshStandardMaterial({ color: '#4c5b37', roughness: 0.75 });
+  const barrierMat = new THREE.MeshStandardMaterial({ color: '#e0b328', roughness: 0.6 });
+
+  const quonsetGeo = new THREE.CylinderGeometry(2.35, 2.35, 5.0, 14, 1, false, 0, Math.PI);
+  quonsetGeo.rotateZ(Math.PI / 2);
+
+  const compLenX = BASE_BACK_X - BASE_GATE_X;
+  const compSpanZ = BASE_HALF_Z * 2;
+  const sideGateLen = BASE_HALF_Z - 5;
+  const sideGateCenterZ = 5 + sideGateLen * 0.5;
+
+  for (const faction of ['soviet', 'germany'] as const) {
+    const s = faction === 'soviet' ? -1 : 1;
+    const base = new THREE.Group();
+
+    // 1. Walled Base Ground Pad (cement/gravel inside compound) & Asphalt Parking Area (inside base)
+    const compPad = new THREE.Mesh(new THREE.BoxGeometry(compLenX, 0.08, compSpanZ), compoundPadMat);
+    compPad.position.set(BASE_CENTER_X * s, baseY + 0.02, 0);
+    compPad.receiveShadow = true;
+    base.add(compPad);
+
+    const parkPad = new THREE.Mesh(new THREE.BoxGeometry(14, 0.07, compSpanZ - 2), asphaltMat);
+    parkPad.position.set(BASE_PARK_X * s, baseY + 0.03, 0);
+    parkPad.receiveShadow = true;
+    base.add(parkPad);
+
+    // 2. Painted white parking bays INSIDE the walled base for each spawn slot
+    for (const slot of SPAWN_POINTS[faction]) {
+      const bayW = 3.8;
+      const bayL = 4.6;
+      const lineT = 0.09;
+      const lineY = baseY + 0.07;
+      const topLine = new THREE.Mesh(new THREE.BoxGeometry(bayL, 0.015, lineT), lineMat);
+      topLine.position.set(slot.x, lineY, slot.z - bayW * 0.5);
+      const botLine = new THREE.Mesh(new THREE.BoxGeometry(bayL, 0.015, lineT), lineMat);
+      botLine.position.set(slot.x, lineY, slot.z + bayW * 0.5);
+      const backLine = new THREE.Mesh(new THREE.BoxGeometry(lineT, 0.015, bayW), lineMat);
+      backLine.position.set(slot.x + (bayL * 0.5) * s, lineY, slot.z);
+      const wheelStop = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.12, 1.9), pillarMat);
+      wheelStop.position.set(slot.x + 1.55 * s, baseY + 0.11, slot.z);
+      wheelStop.castShadow = true;
+      base.add(topLine, botLine, backLine, wheelStop);
+    }
+
+    // 3. Base perimeter walls (gate opening at x = BASE_GATE_X*s, z in [-5, 5])
+    const addWallSeg = (x: number, z: number, w: number, d: number) => {
+      const wall = new THREE.Mesh(new THREE.BoxGeometry(w, 2.0, d), wallMat);
+      wall.position.set(x, baseY + 1.0, z);
+      wall.castShadow = true;
+      wall.receiveShadow = true;
+      base.add(wall);
+    };
+    addWallSeg(BASE_BACK_X * s, 0, 0.5, compSpanZ);
+    addWallSeg(BASE_CENTER_X * s, -BASE_HALF_Z, compLenX, 0.5);
+    addWallSeg(BASE_CENTER_X * s, BASE_HALF_Z, compLenX, 0.5);
+    addWallSeg(BASE_GATE_X * s, -sideGateCenterZ, 0.5, sideGateLen);
+    addWallSeg(BASE_GATE_X * s, sideGateCenterZ, 0.5, sideGateLen);
+
+    // Guardhouse & raised barrier arm at main gate
+    const guardHouse = new THREE.Mesh(new THREE.BoxGeometry(1.7, 1.8, 1.7), pillarMat);
+    guardHouse.position.set((BASE_GATE_X - 0.6) * s, baseY + 0.9, 5.8);
+    guardHouse.castShadow = true;
+    const barrierPost = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.9, 0.22), pillarMat);
+    barrierPost.position.set((BASE_GATE_X - 0.6) * s, baseY + 0.45, 4.7);
+    const barrierArm = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.1, 4.4), barrierMat);
+    barrierArm.position.set((BASE_GATE_X - 0.6) * s, baseY + 2.2, 3.2);
+    barrierArm.rotation.x = 0.95;
+    base.add(guardHouse, barrierPost, barrierArm);
+
+    // 4. Four corner watchtowers (open 4-post frame, X-braces, deck, parapet, 4 roof posts, stairs)
+    for (const wx of [BASE_GATE_X * s, BASE_BACK_X * s]) {
+      for (const wz of [-BASE_HALF_Z, BASE_HALF_Z]) {
+        const tower = new THREE.Group();
+        tower.position.set(wx, baseY, wz);
+
+        const legGeo = new THREE.BoxGeometry(0.16, 2.6, 0.16);
+        for (const lx of [-0.72, 0.72]) {
+          for (const lz of [-0.72, 0.72]) {
+            const leg = new THREE.Mesh(legGeo, pillarMat);
+            leg.position.set(lx, 1.3, lz);
+            tower.add(leg);
+          }
+        }
+
+        const braceGeo = new THREE.BoxGeometry(0.08, 2.7, 0.08);
+        for (const sideZ of [-0.72, 0.72]) {
+          const b1 = new THREE.Mesh(braceGeo, pillarMat);
+          b1.position.set(0, 1.3, sideZ);
+          b1.rotation.z = 0.52;
+          const b2 = new THREE.Mesh(braceGeo, pillarMat);
+          b2.position.set(0, 1.3, sideZ);
+          b2.rotation.z = -0.52;
+          tower.add(b1, b2);
+        }
+        for (const sideX of [-0.72, 0.72]) {
+          const b1 = new THREE.Mesh(braceGeo, pillarMat);
+          b1.position.set(sideX, 1.3, 0);
+          b1.rotation.x = 0.52;
+          const b2 = new THREE.Mesh(braceGeo, pillarMat);
+          b2.position.set(sideX, 1.3, 0);
+          b2.rotation.x = -0.52;
+          tower.add(b1, b2);
+        }
+
+        const deck = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.16, 2.1), wallMat);
+        deck.position.y = 2.62;
+        tower.add(deck);
+
+        const paraLR = new THREE.BoxGeometry(1.96, 0.65, 0.12);
+        const paraFB = new THREE.BoxGeometry(0.12, 0.65, 1.96);
+        const pN = new THREE.Mesh(paraLR, quonsetMat);
+        pN.position.set(0, 3.02, -0.92);
+        const pS = new THREE.Mesh(paraLR, quonsetMat);
+        pS.position.set(0, 3.02, 0.92);
+        const pE = new THREE.Mesh(paraFB, quonsetMat);
+        pE.position.set(0.92, 3.02, 0);
+        const pW = new THREE.Mesh(paraFB, quonsetMat);
+        pW.position.set(-0.92, 3.02, 0);
+        tower.add(pN, pS, pE, pW);
+
+        const postGeo = new THREE.BoxGeometry(0.1, 0.95, 0.1);
+        for (const px of [-0.9, 0.9]) {
+          for (const pz of [-0.9, 0.9]) {
+            const post = new THREE.Mesh(postGeo, pillarMat);
+            post.position.set(px, 3.55, pz);
+            tower.add(post);
+          }
+        }
+
+        const cap = new THREE.Mesh(new THREE.ConeGeometry(1.68, 0.72, 4), roofMat);
+        cap.position.y = 4.35;
+        cap.rotation.y = Math.PI / 4;
+        tower.add(cap);
+
+        const inward = wx === BASE_BACK_X * s ? -s : s;
+        const stair = new THREE.Mesh(new THREE.BoxGeometry(2.9, 0.12, 0.55), quonsetMat);
+        stair.position.set(inward * 1.15, 1.35, 0);
+        stair.rotation.z = -0.82 * inward;
+        tower.add(stair);
+
+        tower.traverse((m) => {
+          m.castShadow = true;
+          m.receiveShadow = true;
+        });
+        base.add(tower);
+      }
+    }
+
+    // 5. Three arched Quonset hangars at back of base
+    for (const [hx, hz, rotY] of [
+      [(BASE_BACK_X - 7) * s, -13, 0],
+      [(BASE_BACK_X - 7) * s, 13, 0],
+      [(BASE_BACK_X - 6) * s, 0, Math.PI / 2],
+    ] as const) {
+      const hut = new THREE.Group();
+      hut.position.set(hx, baseY + 0.04, hz);
+      hut.rotation.y = rotY;
+      const shell = new THREE.Mesh(quonsetGeo, quonsetMat);
+      shell.rotation.y = Math.PI / 2;
+      shell.castShadow = true;
+      shell.receiveShadow = true;
+      const door = new THREE.Mesh(new THREE.BoxGeometry(1.9, 1.6, 5.08), doorDarkMat);
+      door.position.y = 0.8;
+      hut.add(shell, door);
+      base.add(hut);
+    }
+
+    // 6. Helipad (H) in central yard
+    const helipad = new THREE.Mesh(new THREE.BoxGeometry(5.5, 0.05, 5.5), pillarMat);
+    helipad.position.set((BASE_CENTER_X + 2) * s, baseY + 0.05, 0);
+    helipad.receiveShadow = true;
+    const hLeft = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.02, 2.6), lineMat);
+    hLeft.position.set((BASE_CENTER_X + 1.1) * s, baseY + 0.08, 0);
+    const hRight = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.02, 2.6), lineMat);
+    hRight.position.set((BASE_CENTER_X + 2.9) * s, baseY + 0.08, 0);
+    const hBar = new THREE.Mesh(new THREE.BoxGeometry(1.8, 0.02, 0.32), lineMat);
+    hBar.position.set((BASE_CENTER_X + 2) * s, baseY + 0.08, 0);
+    base.add(helipad, hLeft, hRight, hBar);
+
+    // 7. Wooden supply crates & 105-mm ammo cases tucked at back corners
+    for (const cz of [-19.5, 19.5]) {
+      const c1 = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.72, 0.9), woodCrateMat);
+      c1.position.set((BASE_BACK_X - 4) * s, baseY + 0.36, cz);
+      c1.castShadow = true;
+      const ammo1 = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.32, 0.45), ammoCaseMat);
+      ammo1.position.set((BASE_BACK_X - 5.5) * s, baseY + 0.16, cz);
+      ammo1.castShadow = true;
+      base.add(c1, ammo1);
+    }
+
+    group.add(base);
+  }
+
+  colliders.push(...getMilitaryBaseColliders());
+  return group;
+}
+
+function isInsideBuilding(x: number, z: number, margin = 0.75): boolean {
+  for (let i = 0; i < COMPOUND_BUILDINGS.length; i++) {
+    const b = COMPOUND_BUILDINGS[i];
+    const dx = x - b.x;
+    const dz = z - b.z;
+    const cos = Math.cos(b.rotY);
+    const sin = Math.sin(b.rotY);
+    const lx = dx * cos - dz * sin;
+    const lz = dx * sin + dz * cos;
+    if (Math.abs(lx) < b.w * 0.5 + margin && Math.abs(lz) < b.d * 0.5 + margin) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function isClearZone(x: number, z: number): boolean {
-  if (Math.abs(x - getRoadCenterX(z)) < ROAD_HALF_WIDTH + 3.2) return true;
-  if (getDirtTrailDistance(x, z) < DIRT_HALF_WIDTH + 2.2) return true;
+  if (Math.abs(x - getRoadCenterX(z)) < ROAD_HALF_WIDTH + 3.4) return true;
+  if (getDirtTrailDistance(x, z) < DIRT_HALF_WIDTH + 2.4) return true;
   if (isFarmland(x, z) || isWestStubbleField(x, z)) return true;
   for (const zone of CAPTURE_ZONES) {
     if (Math.hypot(x - zone.x, z - zone.z) < zone.radius + 3.5) return true;
   }
-  if (Math.hypot(x + 144, z) < 24 || Math.hypot(x - 144, z) < 24) return true;
-  for (const b of COMPOUND_BUILDINGS) {
-    if (Math.hypot(x - b.x, z - b.z) < Math.max(b.w, b.d) + 3.0) return true;
+  for (const faction of ['soviet', 'germany'] as const) {
+    const sz = BASE_SAFEZONES[faction];
+    if (x >= sz.minX - 6 && x <= sz.maxX + 10 && z >= sz.minZ - 6 && z <= sz.maxZ + 6) return true;
+    const s = faction === 'soviet' ? -1 : 1;
+    if (Math.hypot(x - BASE_GATE_X * s, z) < 16) return true;
   }
+  if (isInsideBuilding(x, z, 2.2)) return true;
   return false;
 }
 
@@ -456,37 +891,119 @@ function fixGeometryWinding(geo: THREE.BufferGeometry, flipAll: boolean) {
   }
 }
 
-async function loadNormalizedAsset(loader: GLTFLoader, url: string): Promise<NormalizedAsset | null> {
-  try {
-    const gltf = await loader.loadAsync(url);
-    gltf.scene.updateMatrixWorld(true);
-    const meshes: THREE.Mesh[] = [];
-    gltf.scene.traverse((obj) => {
-      if (obj instanceof THREE.Mesh) meshes.push(obj);
-    });
-    if (!meshes.length) return null;
+function configureFoliageMaterial(mat: THREE.Material) {
+  if (!(mat instanceof THREE.MeshStandardMaterial) || mat.alphaTest <= 0 || mat.userData.foliageConfigured) {
+    return;
+  }
+  mat.userData.foliageConfigured = true;
+  mat.side = THREE.DoubleSide;
+  mat.alphaTest = Math.min(mat.alphaTest, 0.28);
+  mat.roughness = Math.max(mat.roughness, 0.85);
+  mat.customProgramCacheKey = () => 'compact-field-foliage-v1';
+  mat.onBeforeCompile = (shader) => {
+    // Keep outward radial crown normals unflipped on backfaces so double-sided leaf cards don't turn pitch-dark.
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <normal_fragment_begin>',
+      `float faceDirection = gl_FrontFacing ? 1.0 : - 1.0;
+      #ifdef FLAT_SHADED
+        vec3 fdx = dFdx( vViewPosition );
+        vec3 fdy = dFdy( vViewPosition );
+        vec3 normal = normalize( cross( fdx, fdy ) );
+      #else
+        vec3 normal = normalize( vNormal );
+      #endif
+      vec3 nonPerturbedNormal = normal;`,
+    );
+    // Compensate mipmap alpha averaging on thin leaf cards so distant trees keep full canopies.
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <alphatest_fragment>',
+      `#ifdef USE_MAP
+        vec2 foliageMapSize = vec2(textureSize(map, 0));
+        vec2 foliageDx = dFdx(vMapUv * foliageMapSize);
+        vec2 foliageDy = dFdy(vMapUv * foliageMapSize);
+        float foliageMip = max(0.0, 0.5 * log2(max(dot(foliageDx, foliageDx), dot(foliageDy, foliageDy))));
+        diffuseColor.a *= 1.0 + clamp(foliageMip, 0.0, 3.0) * 0.35;
+      #endif
+      #include <alphatest_fragment>`,
+    );
+  };
+  mat.needsUpdate = true;
+}
 
-    const parts: NormalizedMeshPart[] = [];
-    const totalBox = new THREE.Box3();
-    for (const mesh of meshes) {
-      const geo = mesh.geometry.clone();
-      geo.applyMatrix4(mesh.matrixWorld);
-      fixGeometryWinding(geo, mesh.matrixWorld.determinant() < 0);
+function disposeMaterialSet(materials: Iterable<THREE.Material>) {
+  const textures = new Set<THREE.Texture>();
+  const bitmaps = new Set<ImageBitmap>();
+  for (const mat of materials) {
+    for (const value of Object.values(mat)) {
+      if (value instanceof THREE.Texture) {
+        textures.add(value);
+        if (value.image instanceof ImageBitmap) bitmaps.add(value.image);
+      }
+    }
+    mat.dispose();
+  }
+  textures.forEach((t) => t.dispose());
+  bitmaps.forEach((b) => b.close());
+}
+
+function disposeNormalizedAssets(assets: ReadonlyArray<NormalizedAsset | null>) {
+  const materials = new Set<THREE.Material>();
+  for (const asset of assets) {
+    if (!asset) continue;
+    for (const part of asset) {
+      part.geometry.dispose();
+      for (const mat of Array.isArray(part.material) ? part.material : [part.material]) {
+        materials.add(mat);
+      }
+    }
+  }
+  disposeMaterialSet(materials);
+}
+
+function disposeObjectTree(root: THREE.Object3D) {
+  const geometries = new Set<THREE.BufferGeometry>();
+  const materials = new Set<THREE.Material>();
+  root.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh)) return;
+    geometries.add(obj.geometry);
+    for (const mat of Array.isArray(obj.material) ? obj.material : [obj.material]) {
+      materials.add(mat);
+    }
+  });
+  geometries.forEach((g) => g.dispose());
+  disposeMaterialSet(materials);
+}
+
+function normalizeAsset(root: THREE.Object3D, alignToGround = true): NormalizedAsset | null {
+  root.updateWorldMatrix(true, true);
+  const parts: NormalizedAsset = [];
+  const totalBox = new THREE.Box3();
+  root.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh)) return;
+    const geo = obj.geometry.clone();
+    geo.applyMatrix4(obj.matrixWorld);
+    fixGeometryWinding(geo, obj.matrixWorld.determinant() < 0);
+    if (alignToGround) {
       geo.computeBoundingBox();
       if (geo.boundingBox) totalBox.union(geo.boundingBox);
-
-      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-      for (const m of mats) {
-        m.side = THREE.DoubleSide;
+    }
+    for (const mat of Array.isArray(obj.material) ? obj.material : [obj.material]) {
+      if (alignToGround) {
+        mat.side = THREE.DoubleSide;
       }
+      configureFoliageMaterial(mat);
+    }
+    parts.push({ geometry: geo, material: obj.material });
+  });
+  if (alignToGround && Number.isFinite(totalBox.min.y) && totalBox.min.y !== 0) {
+    for (const part of parts) part.geometry.translate(0, -totalBox.min.y, 0);
+  }
+  return parts.length ? parts : null;
+}
 
-      parts.push({ geometry: geo, material: mesh.material });
-    }
-    const minY = Number.isFinite(totalBox.min.y) ? totalBox.min.y : 0;
-    if (minY !== 0) {
-      for (const p of parts) p.geometry.translate(0, -minY, 0);
-    }
-    return parts;
+async function loadNormalizedAsset(loader: GLTFLoader, url: string): Promise<NormalizedAsset | null> {
+  try {
+    return normalizeAsset((await loader.loadAsync(url)).scene);
   } catch {
     return null;
   }
@@ -508,6 +1025,7 @@ export interface BattlefieldTerrain {
     bx: number,
     by: number,
     bz: number,
+    isTracer?: boolean,
   ) => SoftObstacleHit | null;
   terrainMesh: THREE.Mesh;
   update: (
@@ -536,19 +1054,19 @@ function buildScaledGrassGeometry(): THREE.BufferGeometry {
   let vertOffset = 0;
 
   for (let t = 0; t < bladesPerTuft; t++) {
-    // Golden-angle spiral distribution inside a compact 0.44u-diameter clump
-    const radius = 0.02 + Math.sqrt((t + 0.5) / bladesPerTuft) * 0.21;
+    // Golden-angle spiral distribution inside a compact 0.52u-diameter clump
+    const radius = 0.02 + Math.sqrt((t + 0.5) / bladesPerTuft) * 0.25;
     const posAng = t * 2.399963;
     const ox = Math.cos(posAng) * radius;
     const oz = Math.sin(posAng) * radius;
-    const hScale = 0.78 + ((t * 37) % 10) * 0.028;
+    const hScale = 0.80 + ((t * 37) % 10) * 0.032;
 
     const ang = t * 1.31;
     const cos = Math.cos(ang);
     const sin = Math.sin(ang);
-    const w0 = 0.015;
-    const h2 = 0.195 * hScale;
-    const lean = 0.036 + (t % 4) * 0.01;
+    const w0 = 0.022;
+    const h2 = 0.245 * hScale;
+    const lean = 0.045 + (t % 4) * 0.012;
 
     const base = vertOffset;
     vertOffset += 3;
@@ -651,8 +1169,15 @@ function buildWheatGeometry(): THREE.BufferGeometry {
   return geo;
 }
 
-// Per-species scale factor calibrated against GLB world heights (target 3.2-5.8u = 4-6x tank height)
+// Keep the original placement indices and seeded scales in sync with the server.
 const TREE_SPECIES_SCALE = [0.95, 0.85, 0.85, 0.72, 1.0, 0.95] as const;
+const TREE_VARIANTS = [
+  ['Oak', 'Tree1.glb'], ['Poplar', 'Tree2.glb'], ['Pine', 'Tree2.glb'],
+  ['Hornbeam', 'Tree4.glb'], ['Birch', 'BirchTree_1.glb'], ['Sapling', 'BirchTree_2.glb'],
+] as const;
+const BUSH_VARIANTS = [
+  ['Hazel', 'Bush1.glb'], ['Bush', 'Bush2.glb'], ['Scrub', 'Bush3.glb'],
+] as const;
 
 export function buildBattlefield(
   scene: THREE.Scene,
@@ -669,6 +1194,7 @@ export function buildBattlefield(
     buildDirtRoads(),
     utilityPoles.group,
     buildRuralBuildings(colliders),
+    buildMilitaryBases(colliders),
   );
   scene.add(root);
 
@@ -692,6 +1218,7 @@ export function buildBattlefield(
     elapsedSinceHit: number;
     fallAxisX: number;
     fallAxisZ: number;
+    mgHitsLeft: number;
     meshes: THREE.InstancedMesh[];
     instIdx: number;
   }
@@ -719,6 +1246,7 @@ export function buildBattlefield(
       elapsedSinceHit: 0,
       fallAxisX: 1,
       fallAxisZ: 0,
+      mgHitsLeft: 12,
       meshes: [utilityPoles.poleInst, utilityPoles.armInst],
       instIdx: idx,
     };
@@ -753,6 +1281,7 @@ export function buildBattlefield(
       elapsedSinceHit: 0,
       fallAxisX: 1,
       fallAxisZ: 0,
+      mgHitsLeft: 12,
       meshes: [],
       instIdx: -1,
     };
@@ -797,22 +1326,22 @@ export function buildBattlefield(
     }
   }
 
-  // 2. Dense 2x wooded rolling hills & outer forest belts (keeping open sightlines in clear zones)
-  for (let i = 0; i < 19200; i++) {
+  // 2. Dense wooded rolling hills & outer forest belts (keeping open sightlines in clear zones)
+  for (let i = 0; i < 34000; i++) {
     const x = (rand() * 2 - 1) * (MAP_HALF - 4);
     const z = (rand() * 2 - 1) * (MAP_HALF - 4);
     if (isClearZone(x, z)) continue;
     const edgeBias = Math.max(Math.abs(x), Math.abs(z)) / MAP_HALF;
-    const groveNoise = 0.52 + 0.48 * Math.sin(x * 0.036 + 0.4) * Math.cos(z * 0.036 - 0.3);
-    const density = edgeBias > 0.52 ? 0.82 * groveNoise : 0.34 * groveNoise;
+    const groveNoise = 0.52 + 0.48 * Math.sin(x * 0.028 + 0.4) * Math.cos(z * 0.028 - 0.3);
+    const density = edgeBias > 0.54 ? 0.80 * groveNoise : 0.30 * groveNoise;
     if (rand() > density) continue;
     const kind = Math.floor(rand() * 6);
     const scale = TREE_SPECIES_SCALE[kind] * (0.85 + rand() * 0.34);
     addTree(x, z, scale, rand() * Math.PI * 2, kind);
   }
 
-  // 3. Dense waist-to-hull-height scrub bushes along treelines & forest floor (also knockable)
-  for (let i = 0; i < 2200; i++) {
+  // 3. Waist-to-hull-height scrub bushes along treelines & forest floor (also knockable)
+  for (let i = 0; i < 4200; i++) {
     const x = (rand() * 2 - 1) * (MAP_HALF - 4);
     const z = (rand() * 2 - 1) * (MAP_HALF - 4);
     if (isClearZone(x, z)) continue;
@@ -820,18 +1349,18 @@ export function buildBattlefield(
     bushPlacements.push(createPlant(x, z, scale, rand() * Math.PI * 2, Math.floor(rand() * 3), 0.32 * scale, 'bush', 1.1 * scale));
   }
 
-  // 4. Individual scattered rocks + 4-5 boulder cover clusters for hull-down tank hiding
-  for (let i = 0; i < 650; i++) {
+  // 4. Individual scattered rocks + boulder cover clusters for hull-down tank hiding
+  for (let i = 0; i < 1100; i++) {
     const x = (rand() * 2 - 1) * (MAP_HALF - 5);
     const z = (rand() * 2 - 1) * (MAP_HALF - 5);
     if (isClearZone(x, z)) continue;
-    if (getTerrainHeight(x, z) < 2.0 && rand() > 0.4) continue;
+    if (getTerrainHeight(x, z) < 2.2 && rand() > 0.4) continue;
     const scale = 0.28 + rand() * 0.34;
     rockPlacements.push({ x, z, scale, rotY: rand() * Math.PI * 2, kind: Math.floor(rand() * 3) });
     colliders.push({ x, z, radius: 0.50 * scale, height: 0.82 * scale });
   }
 
-  for (let c = 0; c < 140; c++) {
+  for (let c = 0; c < 240; c++) {
     const cx = (rand() * 2 - 1) * (MAP_HALF - 8);
     const cz = (rand() * 2 - 1) * (MAP_HALF - 8);
     if (isClearZone(cx, cz)) continue;
@@ -887,7 +1416,7 @@ export function buildBattlefield(
   });
   attachWindAndFade(wheatMat, 0.048, 0.04, 0.36);
 
-  const CHUNKS = 12;
+  const CHUNKS = 20;
   const chunkSize = (MAP_HALF * 2) / CHUNKS;
   type GrassItem = { x: number; z: number; sx: number; sy: number; rotY: number; color: THREE.Color };
   const grassBuckets: GrassItem[][] = Array.from({ length: CHUNKS * CHUNKS }, () => []);
@@ -902,54 +1431,90 @@ export function buildBattlefield(
   ] as const;
   const WHEAT_ROW_SPACING = 0.56;
 
-  for (let i = 0; i < 1040000; i++) {
-    let x = (rand() * 2 - 1) * (MAP_HALF - 2);
-    let z = (rand() * 2 - 1) * (MAP_HALF - 2);
-    if (Math.abs(x - getRoadCenterX(z)) < ROAD_HALF_WIDTH + 0.45) continue;
-    if (getDirtTrailDistance(x, z) < DIRT_HALF_WIDTH - 0.15) continue;
+  const isNearRock = (x: number, z: number) => {
+    for (let i = 0; i < rockPlacements.length; i++) {
+      const r = rockPlacements[i];
+      const rad = 0.55 * r.scale;
+      const dx = x - r.x;
+      const dz = z - r.z;
+      if (dx * dx + dz * dz < rad * rad) return true;
+    }
+    return false;
+  };
 
-    const biome = getZoneBiome(x, z);
-    if (biome === 'farmland') {
-      const plot = getWheatPlotInfo(x, z);
-      if (plot.inBorder) continue;
-      // Align wheat into crisp parallel furrow rows within each plot
-      if (plot.rowsAlongX) {
-        const snappedZ = Math.round(z / WHEAT_ROW_SPACING) * WHEAT_ROW_SPACING + (rand() - 0.5) * 0.14;
-        z = snappedZ;
-      } else {
-        const snappedX = Math.round(x / WHEAT_ROW_SPACING) * WHEAT_ROW_SPACING + (rand() - 0.5) * 0.14;
-        x = snappedX;
-      }
-      if (getWheatPlotInfo(x, z).inBorder) continue;
+  // Jittered grid for grass coverage across all non-road / non-building / non-wheat land
+  const GRASS_STEP = 0.48;
+  const grassSpan = MAP_HALF - 2;
+  for (let gx = -grassSpan; gx <= grassSpan; gx += GRASS_STEP) {
+    for (let gz = -grassSpan; gz <= grassSpan; gz += GRASS_STEP) {
+      const x = gx + (rand() - 0.5) * GRASS_STEP * 0.92;
+      const z = gz + (rand() - 0.5) * GRASS_STEP * 0.92;
       if (Math.abs(x - getRoadCenterX(z)) < ROAD_HALF_WIDTH + 0.45) continue;
       if (getDirtTrailDistance(x, z) < DIRT_HALF_WIDTH - 0.15) continue;
+      if (isInsideBuilding(x, z)) continue;
+      if (isNearRock(x, z)) continue;
+      if (isInFactionSafezone(x, z, 'soviet') || isInFactionSafezone(x, z, 'germany')) continue;
+
+      const biome = getZoneBiome(x, z);
+      if (biome === 'farmland') continue;
 
       const cxIdx = Math.min(CHUNKS - 1, Math.max(0, Math.floor((x + MAP_HALF) / chunkSize)));
       const czIdx = Math.min(CHUNKS - 1, Math.max(0, Math.floor((z + MAP_HALF) / chunkSize)));
-      wheatBuckets[czIdx * CHUNKS + cxIdx].push({
+      grassBuckets[czIdx * CHUNKS + cxIdx].push({
         x,
         z,
-        sx: 0.95 + rand() * 0.25,
-        sy: 0.68 + rand() * 0.34,
+        sx: 1.12 + rand() * 0.48,
+        sy: 0.8 + rand() * 0.44,
         rotY: rand() * Math.PI * 2,
-        color: colWheatShades[plot.shadeIdx],
+        color: biome === 'forest' ? colDeepOlive : colOlive,
       });
-      continue;
     }
+  }
 
-    if (biome === 'forest' && rand() > 0.65) {
-      continue;
+  // Shuffle each grass chunk so distance-based prefix culling stays spatially uniform
+  for (let b = 0; b < grassBuckets.length; b++) {
+    const bucket = grassBuckets[b];
+    for (let i = bucket.length - 1; i > 0; i--) {
+      const j = Math.floor(rand() * (i + 1));
+      const tmp = bucket[i];
+      bucket[i] = bucket[j];
+      bucket[j] = tmp;
     }
+  }
+
+  // Rowed wheat plots in farmland biome
+  for (let i = 0; i < 260000; i++) {
+    let x = (rand() * 2 - 1) * (MAP_HALF - 2);
+    let z = (rand() * 2 - 1) * (MAP_HALF - 2);
+    const biome = getZoneBiome(x, z);
+    if (biome !== 'farmland') continue;
+
+    if (Math.abs(x - getRoadCenterX(z)) < ROAD_HALF_WIDTH + 0.45) continue;
+    if (getDirtTrailDistance(x, z) < DIRT_HALF_WIDTH - 0.15) continue;
+    if (isInsideBuilding(x, z)) continue;
+
+    const plot = getWheatPlotInfo(x, z);
+    if (plot.inBorder) continue;
+    // Align wheat into crisp parallel furrow rows within each plot
+    if (plot.rowsAlongX) {
+      z = Math.round(z / WHEAT_ROW_SPACING) * WHEAT_ROW_SPACING + (rand() - 0.5) * 0.14;
+    } else {
+      x = Math.round(x / WHEAT_ROW_SPACING) * WHEAT_ROW_SPACING + (rand() - 0.5) * 0.14;
+    }
+    if (getWheatPlotInfo(x, z).inBorder) continue;
+    if (Math.abs(x - getRoadCenterX(z)) < ROAD_HALF_WIDTH + 0.45) continue;
+    if (getDirtTrailDistance(x, z) < DIRT_HALF_WIDTH - 0.15) continue;
+    if (isInsideBuilding(x, z)) continue;
 
     const cxIdx = Math.min(CHUNKS - 1, Math.max(0, Math.floor((x + MAP_HALF) / chunkSize)));
     const czIdx = Math.min(CHUNKS - 1, Math.max(0, Math.floor((z + MAP_HALF) / chunkSize)));
-    grassBuckets[czIdx * CHUNKS + cxIdx].push({
+    wheatBuckets[czIdx * CHUNKS + cxIdx].push({
       x,
       z,
-      sx: 0.9 + rand() * 0.45,
-      sy: 0.72 + rand() * 0.4,
+      sx: 0.95 + rand() * 0.25,
+      sy: 0.68 + rand() * 0.34,
       rotY: rand() * Math.PI * 2,
-      color: biome === 'forest' ? colDeepOlive : colOlive,
+      color: colWheatShades[plot.shadeIdx],
     });
   }
 
@@ -1006,8 +1571,6 @@ export function buildBattlefield(
 
   const base = `${import.meta.env.BASE_URL}assets/compact-field/nature`;
   const loader = new GLTFLoader();
-  const treeUrls = ['Tree1.glb', 'Tree2.glb', 'Tree2.glb', 'Tree4.glb', 'BirchTree_1.glb', 'BirchTree_2.glb'];
-  const bushUrls = ['Bush1.glb', 'Bush2.glb', 'Bush3.glb'];
   const rockUrls = ['Rock1.glb', 'Rock2.glb', 'Rock3.glb'];
 
   const activePlants = new Set<KnockablePlant>();
@@ -1044,15 +1607,35 @@ export function buildBattlefield(
   const upVec = new THREE.Vector3(0, 1, 0);
 
   void (async () => {
+    const plantPack = loader.loadAsync(`${base}/gravel-rally-spring.glb`).then(
+      (gltf) => gltf.scene,
+      () => null,
+    );
+    const loadPlants = (variants: ReadonlyArray<readonly [string, string]>) =>
+      Promise.all(variants.map(async ([species, fallback]) => {
+        const plant = (await plantPack)?.getObjectByName(species);
+        // Packed models already have their pivot at the foot of the trunk.
+        return (plant && normalizeAsset(plant, false))
+          || loadNormalizedAsset(loader, `${base}/${fallback}`);
+      }));
     const [trees, bushes, rocks] = await Promise.all([
-      Promise.all(treeUrls.map((f) => loadNormalizedAsset(loader, `${base}/${f}`))),
-      Promise.all(bushUrls.map((f) => loadNormalizedAsset(loader, `${base}/${f}`))),
+      loadPlants(TREE_VARIANTS),
+      loadPlants(BUSH_VARIANTS),
       Promise.all(rockUrls.map((f) => loadNormalizedAsset(loader, `${base}/${f}`))),
     ]);
-    if (signal.aborted) return;
+    const packedScene = await plantPack;
+    if (packedScene) {
+      packedScene.traverse((obj) => {
+        if (obj instanceof THREE.Mesh) obj.geometry.dispose();
+      });
+    }
+    if (signal.aborted) {
+      disposeNormalizedAssets([...trees, ...bushes, ...rocks]);
+      return;
+    }
 
     const dummy = new THREE.Object3D();
-    const NATURE_CHUNKS = 4;
+    const NATURE_CHUNKS = 8;
     const natureChunkSize = (MAP_HALF * 2) / NATURE_CHUNKS;
 
     const spawnChunkedKnockables = (
@@ -1145,7 +1728,7 @@ export function buildBattlefield(
   return {
     colliders,
     queryColliders: (x, z, radius, out) => colliderGrid.queryRadius(x, z, radius, out),
-    testSoftObstacleSegment(ax, ay, az, bx, by, bz) {
+    testSoftObstacleSegment(ax, ay, az, bx, by, bz, isTracer = false) {
       const midX = (ax + bx) * 0.5;
       const midZ = (az + bz) * 0.5;
       const halfLen = Math.hypot(bx - ax, bz - az) * 0.5;
@@ -1181,7 +1764,13 @@ export function buildBattlefield(
           ay + (by - ay) * bestT,
           az + (bz - az) * bestT,
         ),
-        onHit: () => knockPlant(bestPlant, bx - ax, bz - az),
+        onHit: () => {
+          if (isTracer) {
+            bestPlant.mgHitsLeft -= 1;
+            if (bestPlant.mgHitsLeft > 0) return;
+          }
+          knockPlant(bestPlant, bx - ax, bz - az);
+        },
       };
     },
     terrainMesh,
@@ -1200,8 +1789,8 @@ export function buildBattlefield(
           const distanceSq = dx * dx + dz * dz;
           chunk.inst.visible = distanceSq <= cullLimitSq;
           if (chunk.inst.visible) {
-            // Instances are already in random placement order, so a prefix stays evenly scattered.
-            const density = 1 - 0.75 * THREE.MathUtils.smoothstep(Math.sqrt(distanceSq), 30, 75);
+            // Instances are already shuffled, so a prefix stays evenly scattered.
+            const density = 1 - 0.60 * THREE.MathUtils.smoothstep(Math.sqrt(distanceSq), 42, 85);
             chunk.inst.count = Math.ceil(chunk.fullCount * density);
           }
         }
@@ -1215,7 +1804,7 @@ export function buildBattlefield(
           const nearby = plantGrid.queryRadius(tank.pose.x, tank.pose.z, tank.spec.hitRadius + 1.2, plantQueryOut);
           for (let i = 0; i < nearby.length; i++) {
             const plant = nearby[i];
-            if (plant.state !== 'standing' || plant.instIdx < 0) continue;
+            if (plant.state !== 'standing' || plant.instIdx < 0 || plant.kindTag === 'bush') continue;
             const dx = plant.x - tank.pose.x;
             const dz = plant.z - tank.pose.z;
             const hitR = tank.spec.hitRadius + plant.hitRadius;
@@ -1309,6 +1898,7 @@ export function buildBattlefield(
           plant.state = 'standing';
           plant.fallProgress = 0;
           plant.elapsedSinceHit = 0;
+          plant.mgHitsLeft = 12;
           fallDummy.position.set(plant.x, plant.y, plant.z);
           fallDummy.rotation.set(0, plant.rotY, 0);
           fallDummy.scale.setScalar(plant.scale);
@@ -1327,6 +1917,8 @@ export function buildBattlefield(
       }
     },
     dispose() {
+      disposeObjectTree(root);
+      disposeObjectTree(natureGroup);
       tallGrassGeo.dispose();
       tallGrassMat.dispose();
       wheatGeo.dispose();

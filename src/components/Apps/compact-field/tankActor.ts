@@ -138,6 +138,7 @@ export interface TankNetSnapshot {
   engineDamaged: boolean;
   leftTrackDamaged: boolean;
   rightTrackDamaged: boolean;
+  occupiedBy: string | null;
 }
 
 export class TankActor {
@@ -148,6 +149,7 @@ export class TankActor {
   isPlayer: boolean;
   isHuman: boolean;
   peerId: string | null = null;
+  occupiedBy: string | null = 'ai';
   readonly spawnIndex: number;
   readonly hullHalfLength: number;
   readonly hullHalfWidth: number;
@@ -436,6 +438,7 @@ export class TankActor {
       engineDamaged: this.engineDamaged,
       leftTrackDamaged: this.leftTrackDamaged,
       rightTrackDamaged: this.rightTrackDamaged,
+      occupiedBy: this.occupiedBy,
     };
   }
 
@@ -457,6 +460,7 @@ export class TankActor {
     this.engineDamaged = snap.engineDamaged;
     this.leftTrackDamaged = snap.leftTrackDamaged;
     this.rightTrackDamaged = snap.rightTrackDamaged;
+    this.occupiedBy = snap.occupiedBy;
     this.root.visible = this.alive;
 
     const jumpDistSq = (snap.x - this.pose.x) ** 2 + (snap.z - this.pose.z) ** 2;
@@ -707,7 +711,7 @@ export class TankActor {
       }
       damagedModule = true;
     }
-    if (damagedModule && !this.isPlayer) {
+    if (damagedModule && !this.isPlayer && this.occupiedBy === 'ai') {
       const needed = (this.engineDamaged ? 8.0 : 0) +
         (this.leftTrackDamaged ? 3.5 : 0) +
         (this.rightTrackDamaged ? 3.5 : 0);
@@ -753,7 +757,7 @@ export class TankActor {
 
     this.reloadLeft = Math.max(0, this.reloadLeft - dt);
     this.recoil = Math.max(0, this.recoil - dt * 2.9);
-    if (!this.isPlayer && this.aiAutoRepairTimer > 0) {
+    if (!this.isPlayer && this.occupiedBy === 'ai' && this.aiAutoRepairTimer > 0) {
       this.aiAutoRepairTimer = Math.max(0, this.aiAutoRepairTimer - dt);
       if (this.aiAutoRepairTimer === 0) {
         this.engineDamaged = false;

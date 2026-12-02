@@ -13,12 +13,13 @@ import {
   type ViewMode,
 } from './compactFieldEngine';
 import { DeltaForceReticle } from './DeltaForceReticle';
+import { HangarScene } from './HangarScene';
 import { MultiplayerPanel } from './MultiplayerPanel';
 import { TacticalMinimap } from './TacticalMinimap';
 import { useCompactFieldMultiplayer } from './useCompactFieldMultiplayer';
 import './compactField.css';
 
-const DRIVE_KEYS = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD']);
+const DRIVE_KEYS = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ShiftLeft', 'ShiftRight']);
 
 function canUseDebugConsole(state: ReturnType<typeof useAuthStore.getState>) {
   return import.meta.env.DEV && state.user?.userType === 'sadmin';
@@ -34,24 +35,61 @@ const STATUS = {
 const FACTION_CARDS: ReadonlyArray<{
   id: Faction;
   title: string;
+  tier: string;
   tank: string;
+  gun: string;
   specs: string;
+  stats: {
+    firepower: number;
+    hp: number;
+    hpLabel: string;
+    dmgLabel: string;
+    speed: number;
+    speedLabel: string;
+    reload: number;
+    reloadLabel: string;
+  };
 }> = [
   {
     id: 'soviet',
     title: 'SOVIET',
-    tank: 'T-34 (76mm F-34)',
-    specs: '51.1 km/h · Nạp đạn 7.0s · HP 820 · DMG 195 · Căn cứ Tây',
+    tier: 'V',
+    tank: 'T-34',
+    gun: '76mm F-34 · Căn cứ Tây',
+    specs: '51.1 km/h · Nạp đạn 7.0s · HP 820 · DMG 195',
+    stats: {
+      firepower: 72,
+      hp: 68,
+      hpLabel: '820',
+      dmgLabel: '195',
+      speed: 88,
+      speedLabel: '51.1 km/h',
+      reload: 82,
+      reloadLabel: '7.0s',
+    },
   },
   {
     id: 'germany',
     title: 'GERMANY',
-    tank: 'Tiger I (88mm KwK36)',
-    specs: '38 km/h · Nạp đạn 7.84s · HP 1150 · DMG 250 · Căn cứ Đông',
+    tier: 'VII',
+    tank: 'Tiger I',
+    gun: '88mm KwK36 · Căn cứ Đông',
+    specs: '38.0 km/h · Nạp đạn 7.84s · HP 1150 · DMG 250',
+    stats: {
+      firepower: 92,
+      hp: 95,
+      hpLabel: '1150',
+      dmgLabel: '250',
+      speed: 62,
+      speedLabel: '38.0 km/h',
+      reload: 74,
+      reloadLabel: '7.84s',
+    },
   },
 ];
 
 type MenuScreen = 'main' | 'single' | 'multiplayer' | 'settings' | 'debug';
+type HangarMode = 'single' | 'multiplayer' | 'debug';
 
 const SENSITIVITY_STORAGE_KEY = 'compact-field-mouse-sensitivity';
 
@@ -79,6 +117,7 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
   const wasLockedRef = useRef(false);
 
   const [menuScreen, setMenuScreen] = useState<MenuScreen>('main');
+  const [hangarMode, setHangarMode] = useState<HangarMode>('single');
   const [mapMode, setMapMode] = useState<MapMode>('domination');
   const [isMultiplayer, setIsMultiplayer] = useState(false);
   const [debugConsoleOpen, setDebugConsoleOpen] = useState(false);
@@ -309,19 +348,28 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
         return;
       }
       if (event.code === 'KeyR' && !event.repeat) {
-        if (!isMultiplayer) {
-          game.current?.reset();
-        }
+        event.preventDefault();
+        game.current?.toggleRepair();
         return;
       }
       if (event.code === 'KeyF' && !event.repeat) {
         event.preventDefault();
-        game.current?.toggleRepair();
+        game.current?.toggleEnterExitVehicle();
         return;
       }
       if (event.code === 'KeyC' && !event.repeat) {
         event.preventDefault();
         game.current?.togglePerspective();
+        return;
+      }
+      if (event.code === 'KeyZ' && !event.repeat) {
+        event.preventDefault();
+        game.current?.toggleProne();
+        return;
+      }
+      if (event.code === 'Space' && !event.repeat) {
+        event.preventDefault();
+        game.current?.jumpInfantry();
         return;
       }
       if (event.code === 'Digit1' && !event.repeat) {
@@ -370,8 +418,29 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
     };
   }, [attempt, faction, mapMode, started, windowId]);
 
-  const hpPct = hud ? Math.max(0, Math.min(100, (hud.player.hp / hud.player.maxHp) * 100)) : 100;
+  const isInfantryMode = hud?.player.mode === 'infantry';
+  const hpPct = hud
+    ? isInfantryMode
+      ? Math.max(0, Math.min(100, (hud.player.infantryHp / hud.player.infantryMaxHp) * 100))
+      : Math.max(0, Math.min(100, (hud.player.hp / hud.player.maxHp) * 100))
+    : 100;
   const winner = hud?.domination.winner ?? null;
+  const activeFactionCard = FACTION_CARDS.find((card) => card.id === faction) ?? FACTION_CARDS[0];
+
+  function handleHangarBattleClick() {
+    if (hangarMode === 'multiplayer') {
+      setMenuScreen('multiplayer');
+      return;
+    }
+    mpSessionRef.current = { networkRole: 'offline', peerId: null, slots: [], fullSync: null };
+    setIsMultiplayer(false);
+    setMapMode(hangarMode === 'debug' && canUseDebugMap ? 'debug' : 'domination');
+    setDebugEnemyMode(hangarMode === 'debug' && canUseDebugMap ? 'idle' : 'ai');
+    setDebugConsole(false);
+    setStatus('loading');
+    setStarted(true);
+    lockPointer(viewport.current);
+  }
 
   return (
     <div ref={appRoot} className="compact-field" lang="vi">
@@ -449,6 +518,14 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
 
         {started && hud && (
           <div className="battle-topbar">
+            <div className="topbar-team soviet" title="Soviet Tickets">
+              <span className="topbar-team-tag">SU</span>
+              <b>{hud.domination.sovietTickets}</b>
+              <div className="topbar-ticket-track">
+                <i style={{ width: `${Math.max(0, Math.min(100, (hud.domination.sovietTickets / 1000) * 100))}%` }} />
+              </div>
+            </div>
+
             <div className="capture-strip" aria-label="Trạng thái 4 cứ điểm">
               {hud.domination.zones.map((z) => (
                 <div
@@ -463,6 +540,20 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
                 </div>
               ))}
             </div>
+
+            <div className="topbar-team germany" title="Germany Tickets">
+              <div className="topbar-ticket-track">
+                <i style={{ width: `${Math.max(0, Math.min(100, (hud.domination.germanyTickets / 1000) * 100))}%` }} />
+              </div>
+              <b>{hud.domination.germanyTickets}</b>
+              <span className="topbar-team-tag">DE</span>
+            </div>
+
+            {hud.player.inSafezone && (
+              <div className="safezone-pill" role="status">
+                SAFEZONE
+              </div>
+            )}
           </div>
         )}
 
@@ -539,239 +630,365 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
         )}
 
         {!started && (
-          <div className="briefing-overlay">
-            {menuScreen === 'main' && (
-              <div className="briefing-card main-menu-card">
-                <h2>DOMINATION · CHIẾM CỨ ĐIỂM (A · B · C · D)</h2>
-                <p className="briefing-sub">4v4 Tank Only · Đồi núi rừng rậm &amp; đường nhựa trung tâm</p>
-                <div className="main-menu-options" role="navigation" aria-label="Menu chính">
+          <div className="hangar-shell">
+            <HangarScene faction={faction} />
+
+            {/* Top Action & Mode Bar */}
+            <header className="hangar-topbar">
+              <div className="hangar-brand">
+                <div className="hangar-brand-mark" aria-hidden="true">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M3 14h14l4-3h-5l-2-4H7L5 11H3z" />
+                    <rect x="4" y="14" width="16" height="4" rx="2" />
+                  </svg>
+                </div>
+                <div className="hangar-brand-text">
+                  <strong>COMPACT FIELD</strong>
+                  <span>DOMINATION · 4 CỨ ĐIỂM</span>
+                </div>
+              </div>
+
+              <div className="hangar-battle-group">
+                <button
+                  type="button"
+                  className="hangar-battle-btn"
+                  onClick={handleHangarBattleClick}
+                >
+                  {hangarMode === 'multiplayer' ? 'PHÒNG ĐẤU' : 'VÀO TRẬN!'}
+                </button>
+                <div className="hangar-mode-switch" role="group" aria-label="Chế độ chơi">
                   <button
                     type="button"
-                    className="main-menu-btn is-primary"
-                    onClick={() => setMenuScreen('single')}
+                    className={`hangar-mode-btn${hangarMode === 'single' ? ' active' : ''}`}
+                    onClick={() => {
+                      setHangarMode('single');
+                      setMenuScreen('main');
+                    }}
                   >
-                    <strong>SINGLE PLAYER</strong>
-                    <span>Đấu 4v4 với AI · Chọn phe &amp; vào trận</span>
+                    4v4 AI
                   </button>
                   <button
                     type="button"
-                    className="main-menu-btn"
-                    onClick={() => setMenuScreen('multiplayer')}
+                    className={`hangar-mode-btn${hangarMode === 'multiplayer' ? ' active' : ''}`}
+                    onClick={() => {
+                      setHangarMode('multiplayer');
+                      setMenuScreen('multiplayer');
+                    }}
                   >
-                    <strong>MULTIPLAYER</strong>
-                    <span>Đấu 6v6 trên máy chủ · Chọn Team · Bù AI &amp; vào giữa trận</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="main-menu-btn"
-                    onClick={() => setMenuScreen('settings')}
-                  >
-                    <strong>SETTINGS</strong>
-                    <span>Âm lượng, độ nhạy chuột &amp; điều khiển</span>
+                    6v6 ONLINE
                   </button>
                   {canUseDebugMap && (
                     <button
                       type="button"
-                      className="main-menu-btn is-debug"
-                      onClick={() => setMenuScreen('debug')}
+                      className={`hangar-mode-btn is-debug${hangarMode === 'debug' ? ' active' : ''}`}
+                      onClick={() => {
+                        setHangarMode('debug');
+                        setMenuScreen('main');
+                      }}
                     >
-                      <strong>DEBUG MAP</strong>
-                      <span>Test Range · Mục tiêu đứng yên (DEV / SADMIN)</span>
+                      TEST RANGE
                     </button>
                   )}
                 </div>
               </div>
-            )}
 
-            {menuScreen === 'single' && (
-              <div className="briefing-card">
-                <h2>SINGLE PLAYER · CHỌN PHE</h2>
-                <p className="briefing-sub">4v4 Tank Only · Đồi núi rừng rậm &amp; đường nhựa trung tâm</p>
-                <div className="faction-grid">
-                  {FACTION_CARDS.map((card) => (
-                    <button
-                      key={card.id}
-                      type="button"
-                      className={`faction-card ${card.id}${faction === card.id ? ' selected' : ''}`}
-                      onClick={() => setFaction(card.id)}
-                    >
-                      <span className="fc-tag">{card.title}</span>
-                      <strong>{card.tank}</strong>
-                      <small>{card.specs}</small>
-                    </button>
-                  ))}
+              <div className="hangar-top-actions">
+                <button
+                  type="button"
+                  className={`hangar-icon-btn${menuScreen === 'settings' ? ' active' : ''}`}
+                  title="Cài đặt & Điều khiển"
+                  aria-label="Cài đặt & Điều khiển"
+                  onClick={() => setMenuScreen((prev) => (prev === 'settings' ? 'main' : 'settings'))}
+                >
+                  <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                    <circle cx="12" cy="12" r="3" />
+                    <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+                  </svg>
+                </button>
+                <button
+                  type="button"
+                  className={`hangar-icon-btn${isFullscreen ? ' active' : ''}`}
+                  title={isFullscreen ? 'Thoát toàn màn hình' : 'Toàn màn hình'}
+                  aria-label="Toàn màn hình"
+                  onClick={() => {
+                    if (document.fullscreenElement) {
+                      void document.exitFullscreen?.();
+                    } else {
+                      void appRoot.current?.requestFullscreen?.();
+                    }
+                  }}
+                >
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3" />
+                  </svg>
+                </button>
+              </div>
+            </header>
+
+            {/* Left Vertical Icon Rail */}
+            <nav className="hangar-rail" aria-label="Điều hướng Hangar">
+              <button
+                type="button"
+                className={`hangar-rail-btn${menuScreen === 'main' && hangarMode !== 'debug' ? ' active' : ''}`}
+                title="Hangar · Chơi đơn 4v4"
+                aria-label="Hangar · Chơi đơn 4v4"
+                onClick={() => {
+                  setHangarMode('single');
+                  setMenuScreen('main');
+                }}
+              >
+                <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z" />
+                </svg>
+              </button>
+              <button
+                type="button"
+                className={`hangar-rail-btn${menuScreen === 'multiplayer' || (menuScreen === 'main' && hangarMode === 'multiplayer') ? ' active' : ''}`}
+                title="Multiplayer · Phòng đấu 6v6"
+                aria-label="Multiplayer · Phòng đấu 6v6"
+                onClick={() => {
+                  setHangarMode('multiplayer');
+                  setMenuScreen('multiplayer');
+                }}
+              >
+                <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+                  <circle cx="9" cy="7" r="4" />
+                  <path d="M22 21v-2a4 4 0 0 0-3-3.87" />
+                  <path d="M16 3.13a4 4 0 0 1 0 7.75" />
+                </svg>
+              </button>
+              <button
+                type="button"
+                className={`hangar-rail-btn${menuScreen === 'settings' ? ' active' : ''}`}
+                title="Cài đặt & Điều khiển"
+                aria-label="Cài đặt & Điều khiển"
+                onClick={() => setMenuScreen((prev) => (prev === 'settings' ? 'main' : 'settings'))}
+              >
+                <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                  <line x1="4" y1="21" x2="4" y2="14" />
+                  <line x1="4" y1="10" x2="4" y2="3" />
+                  <line x1="12" y1="21" x2="12" y2="12" />
+                  <line x1="12" y1="8" x2="12" y2="3" />
+                  <line x1="20" y1="21" x2="20" y2="16" />
+                  <line x1="20" y1="12" x2="20" y2="3" />
+                  <line x1="1" y1="14" x2="7" y2="14" />
+                  <line x1="9" y1="8" x2="15" y2="8" />
+                  <line x1="17" y1="16" x2="23" y2="16" />
+                </svg>
+              </button>
+              {canUseDebugMap && (
+                <button
+                  type="button"
+                  className={`hangar-rail-btn${hangarMode === 'debug' && menuScreen === 'main' ? ' active' : ''}`}
+                  title="Debug Map · Test Range"
+                  aria-label="Debug Map · Test Range"
+                  onClick={() => {
+                    setHangarMode('debug');
+                    setMenuScreen('main');
+                  }}
+                >
+                  <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                    <circle cx="12" cy="12" r="9" />
+                    <circle cx="12" cy="12" r="3" />
+                    <line x1="12" y1="1" x2="12" y2="5" />
+                    <line x1="12" y1="19" x2="12" y2="23" />
+                    <line x1="1" y1="12" x2="5" y2="12" />
+                    <line x1="19" y1="12" x2="23" y2="12" />
+                  </svg>
+                </button>
+              )}
+            </nav>
+
+            {/* Right Compact Tank Spec Strip */}
+            <aside className="hangar-spec-panel" aria-label="Thông số xe tăng">
+              <div className="hangar-spec-head">
+                <strong>{activeFactionCard.tank}</strong>
+                <span className={`hangar-spec-nation ${activeFactionCard.id}`}>
+                  {activeFactionCard.title}
+                </span>
+              </div>
+              <div className="hangar-spec-gun">{activeFactionCard.gun}</div>
+              <div className="hangar-stat-list">
+                <div className="hangar-stat-row">
+                  <div className="hangar-stat-label"><span>Hỏa lực</span><b>{activeFactionCard.stats.dmgLabel} DMG</b></div>
+                  <div className="hangar-stat-track"><i style={{ width: `${activeFactionCard.stats.firepower}%` }} /></div>
                 </div>
-                <div className="briefing-actions">
-                  <button
-                    type="button"
-                    className="menu-back-btn"
-                    onClick={() => setMenuScreen('main')}
-                  >
-                    Quay lại
-                  </button>
-                  <button
-                    type="button"
-                    className="start-battle-btn"
-                    onClick={() => {
-                      mpSessionRef.current = { networkRole: 'offline', peerId: null, slots: [], fullSync: null };
-                      setIsMultiplayer(false);
-                      setMapMode('domination');
-                      setDebugEnemyMode('ai');
-                      setDebugConsole(false);
-                      setStatus('loading');
-                      setStarted(true);
-                      lockPointer(viewport.current);
-                    }}
-                  >
-                    VÀO TRẬN
-                  </button>
+                <div className="hangar-stat-row">
+                  <div className="hangar-stat-label"><span>Sinh tồn</span><b>{activeFactionCard.stats.hpLabel} HP</b></div>
+                  <div className="hangar-stat-track"><i style={{ width: `${activeFactionCard.stats.hp}%` }} /></div>
+                </div>
+                <div className="hangar-stat-row">
+                  <div className="hangar-stat-label"><span>Tốc độ</span><b>{activeFactionCard.stats.speedLabel}</b></div>
+                  <div className="hangar-stat-track"><i style={{ width: `${activeFactionCard.stats.speed}%` }} /></div>
+                </div>
+                <div className="hangar-stat-row">
+                  <div className="hangar-stat-label"><span>Nạp đạn</span><b>{activeFactionCard.stats.reloadLabel}</b></div>
+                  <div className="hangar-stat-track"><i style={{ width: `${activeFactionCard.stats.reload}%` }} /></div>
                 </div>
               </div>
-            )}
+              <div className="hangar-orbit-hint">Kéo chuột để xoay · Cuộn để zoom</div>
+            </aside>
 
-            {menuScreen === 'debug' && canUseDebugMap && (
-              <div className="briefing-card">
-                <h2>DEBUG MAP · TEST RANGE</h2>
-                <p className="briefing-sub">
-                  Xe tăng địch/đồng minh đứng yên, kèm cây cối, cỏ, cột điện, đá &amp; nhà để test action
-                </p>
-                <div className="faction-grid">
-                  {FACTION_CARDS.map((card) => (
-                    <button
-                      key={card.id}
-                      type="button"
-                      className={`faction-card ${card.id}${faction === card.id ? ' selected' : ''}`}
-                      onClick={() => setFaction(card.id)}
-                    >
-                      <span className="fc-tag">{card.title}</span>
-                      <strong>{card.tank}</strong>
-                      <small>{card.specs}</small>
-                    </button>
-                  ))}
-                </div>
-                <div className="briefing-actions">
-                  <button
-                    type="button"
-                    className="menu-back-btn"
-                    onClick={() => setMenuScreen('main')}
-                  >
-                    Quay lại
-                  </button>
-                  <button
-                    type="button"
-                    className="start-battle-btn"
-                    onClick={() => {
-                      mpSessionRef.current = { networkRole: 'offline', peerId: null, slots: [], fullSync: null };
-                      setIsMultiplayer(false);
-                      setMapMode('debug');
-                      setDebugEnemyMode('idle');
-                      setDebugConsole(false);
-                      setStatus('loading');
-                      setStarted(true);
-                      lockPointer(viewport.current);
-                    }}
-                  >
-                    VÀO DEBUG MAP
-                  </button>
-                </div>
-              </div>
-            )}
+            {/* Bottom Horizontal Tank Carousel */}
+            <div className="hangar-carousel" role="group" aria-label="Chọn xe tăng">
+              {FACTION_CARDS.map((card) => (
+                <button
+                  key={card.id}
+                  type="button"
+                  className={`hangar-tank-card${faction === card.id ? ' selected' : ''}`}
+                  onClick={() => setFaction(card.id)}
+                >
+                  <span className="hangar-tank-tier">TIER {card.tier}</span>
+                  <div className="hangar-tank-flag" aria-hidden="true">
+                    {card.id === 'soviet' ? (
+                      <svg viewBox="0 0 38 26" width="38" height="26">
+                        <rect width="38" height="26" fill="#9c2420" />
+                        <polygon points="10,4.5 11.4,8.6 15.7,8.6 12.2,11.1 13.5,15.2 10,12.7 6.5,15.2 7.8,11.1 4.3,8.6 8.6,8.6" fill="#f5c542" />
+                      </svg>
+                    ) : (
+                      <svg viewBox="0 0 38 26" width="38" height="26">
+                        <rect width="38" height="26" fill="#232830" />
+                        <rect y="9" width="38" height="8" fill="#a8322a" />
+                        <rect x="15" width="8" height="26" fill="#a8322a" />
+                        <rect x="17" y="2" width="4" height="22" fill="#eef2f6" />
+                        <rect x="7" y="11" width="24" height="4" fill="#eef2f6" />
+                      </svg>
+                    )}
+                  </div>
+                  <div className="hangar-tank-meta">
+                    <strong>{card.tank}</strong>
+                    <span>{card.title} · {card.stats.hpLabel} HP</span>
+                  </div>
+                </button>
+              ))}
+            </div>
 
+            {/* Multiplayer Modal Drawer */}
             {menuScreen === 'multiplayer' && (
-              <MultiplayerPanel
-                roomCode={rtc.roomCode}
-                roomName={rtc.roomName}
-                visibility={rtc.visibility}
-                roomStatus={rtc.roomStatus}
-                myPeerId={rtc.myPeerId}
-                isHost={rtc.isHost}
-                myTeam={rtc.myTeam}
-                peers={rtc.peers}
-                connectedMap={rtc.connectedMap}
-                isConnecting={rtc.isConnecting}
-                error={rtc.error}
-                onBack={() => setMenuScreen('main')}
-                onListRooms={rtc.listRooms}
-                onCreateRoom={rtc.createRoom}
-                onJoinRoom={rtc.joinRoom}
-                onSwitchTeam={rtc.switchTeam}
-                onKickPlayer={rtc.kickPlayer}
-                onLeaveRoom={rtc.leaveRoom}
-                onStartMatch={rtc.startMatch}
-              />
+              <div
+                className="hangar-modal-backdrop"
+                onClick={(e) => {
+                  if (e.target === e.currentTarget && !rtc.roomCode) {
+                    setMenuScreen('main');
+                  }
+                }}
+              >
+                <MultiplayerPanel
+                  roomCode={rtc.roomCode}
+                  roomName={rtc.roomName}
+                  visibility={rtc.visibility}
+                  roomStatus={rtc.roomStatus}
+                  myPeerId={rtc.myPeerId}
+                  isHost={rtc.isHost}
+                  myTeam={rtc.myTeam}
+                  peers={rtc.peers}
+                  connectedMap={rtc.connectedMap}
+                  isConnecting={rtc.isConnecting}
+                  error={rtc.error}
+                  onBack={() => setMenuScreen('main')}
+                  onListRooms={rtc.listRooms}
+                  onCreateRoom={rtc.createRoom}
+                  onJoinRoom={rtc.joinRoom}
+                  onSwitchTeam={rtc.switchTeam}
+                  onKickPlayer={rtc.kickPlayer}
+                  onLeaveRoom={rtc.leaveRoom}
+                  onStartMatch={rtc.startMatch}
+                />
+              </div>
             )}
 
+            {/* Settings Modal Drawer */}
             {menuScreen === 'settings' && (
-              <div className="briefing-card menu-subcard settings-card">
-                <h2>SETTINGS</h2>
-                <p className="briefing-sub">Tùy chỉnh âm thanh, chuột và hiển thị</p>
-                <div className="settings-list">
-                  <label className="setting-row">
-                    <div className="setting-label">
-                      <span>Âm lượng trò chơi</span>
-                      <b>{appVolume}%</b>
-                    </div>
-                    <input
-                      type="range"
-                      min={0}
-                      max={100}
-                      step={1}
-                      value={appVolume}
-                      onChange={(e) => setAppVolume('compact-field', Number(e.target.value))}
-                    />
-                  </label>
-                  <label className="setting-row">
-                    <div className="setting-label">
-                      <span>Độ nhạy chuột</span>
-                      <b>{mouseSensitivity.toFixed(1)}x</b>
-                    </div>
-                    <input
-                      type="range"
-                      min={0.4}
-                      max={2}
-                      step={0.1}
-                      value={mouseSensitivity}
-                      onChange={(e) => setMouseSensitivity(Number(e.target.value))}
-                    />
-                  </label>
-                  <div className="setting-row setting-inline">
-                    <div className="setting-label">
-                      <span>Chế độ toàn màn hình</span>
-                      <b>{isFullscreen ? 'Bật' : 'Tắt'}</b>
+              <div
+                className="hangar-modal-backdrop"
+                onClick={(e) => {
+                  if (e.target === e.currentTarget) setMenuScreen('main');
+                }}
+              >
+                <div className="hangar-modal-card">
+                  <div className="hangar-modal-head">
+                    <div>
+                      <h2>CÀI ĐẶT &amp; ĐIỀU KHIỂN</h2>
+                      <p className="briefing-sub">Tùy chỉnh âm thanh, độ nhạy chuột và hiển thị</p>
                     </div>
                     <button
                       type="button"
                       className="menu-back-btn"
-                      onClick={() => {
-                        if (document.fullscreenElement) {
-                          void document.exitFullscreen?.();
-                        } else {
-                          void appRoot.current?.requestFullscreen?.();
-                        }
-                      }}
+                      onClick={() => setMenuScreen('main')}
                     >
-                      {isFullscreen ? 'Thoát Fullscreen' : 'Bật Fullscreen'}
+                      Đóng
                     </button>
                   </div>
-                </div>
-                <div className="controls-hint-grid" aria-label="Hướng dẫn phím">
-                  <div><span>WASD</span> Di chuyển</div>
-                  <div><span>Chuột trái</span> Bắn</div>
-                  <div><span>Chuột phải / Cuộn</span> Zoom</div>
-                  <div><span>1 / 2</span> Pháo / Súng máy</div>
-                  <div><span>C</span> Đổi góc nhìn</div>
-                  <div><span>F</span> Sửa xe</div>
-                  <div><span>M</span> Phóng to bản đồ</div>
-                  <div><span>Tab / R / ESC</span> Điểm / Đặt lại / Tạm dừng</div>
-                </div>
-                <div className="briefing-actions">
-                  <button
-                    type="button"
-                    className="menu-back-btn"
-                    onClick={() => setMenuScreen('main')}
-                  >
-                    Quay lại
-                  </button>
+                  <div className="settings-list">
+                    <label className="setting-row">
+                      <div className="setting-label">
+                        <span>Âm lượng trò chơi</span>
+                        <b>{appVolume}%</b>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={100}
+                        step={1}
+                        value={appVolume}
+                        onChange={(e) => setAppVolume('compact-field', Number(e.target.value))}
+                      />
+                    </label>
+                    <label className="setting-row">
+                      <div className="setting-label">
+                        <span>Độ nhạy chuột</span>
+                        <b>{mouseSensitivity.toFixed(1)}x</b>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.4}
+                        max={2}
+                        step={0.1}
+                        value={mouseSensitivity}
+                        onChange={(e) => setMouseSensitivity(Number(e.target.value))}
+                      />
+                    </label>
+                    <div className="setting-row setting-inline">
+                      <div className="setting-label">
+                        <span>Chế độ toàn màn hình</span>
+                        <b>{isFullscreen ? 'Bật' : 'Tắt'}</b>
+                      </div>
+                      <button
+                        type="button"
+                        className="menu-back-btn"
+                        onClick={() => {
+                          if (document.fullscreenElement) {
+                            void document.exitFullscreen?.();
+                          } else {
+                            void appRoot.current?.requestFullscreen?.();
+                          }
+                        }}
+                      >
+                        {isFullscreen ? 'Thoát Fullscreen' : 'Bật Fullscreen'}
+                      </button>
+                    </div>
+                  </div>
+                  <div className="controls-hint-grid" aria-label="Hướng dẫn phím">
+                    <div><span>WASD / Shift</span> Đi bộ / Chạy</div>
+                    <div><span>Space / C / Z</span> Nhảy / Ngồi / Nằm</div>
+                    <div><span>Chuột trái</span> Bắn</div>
+                    <div><span>Chuột phải / Cuộn</span> Zoom</div>
+                    <div><span>1 / 2</span> Pháo / Súng máy</div>
+                    <div><span>C</span> Đổi góc nhìn (Trong xe)</div>
+                    <div><span>F</span> Lên / Xuống xe</div>
+                    <div><span>R</span> Sửa xe (Ngoài xe nhanh ×4)</div>
+                    <div><span>M</span> Phóng to bản đồ</div>
+                    <div><span>Tab / ESC</span> Điểm / Tạm dừng</div>
+                  </div>
+                  <p className="asset-credit">
+                    Cây và bụi từ{' '}
+                    <a href="https://sketchfab.com/3d-models/gravel-rally-tree-pack-27-trees-3-seasons-65da19fc1a4449a988f8dbaf2513ae59" target="_blank" rel="noreferrer">
+                      Gravel Rally Tree Pack
+                    </a>{' '}
+                    của deni_spa · <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">CC BY 4.0</a> ·
+                    Đã lọc biến thể mùa xuân và chỉnh kích thước cho game.
+                  </p>
                 </div>
               </div>
             )}
@@ -822,6 +1039,16 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
                 </div>
               )}
               <div className="pause-actions">
+                <button
+                  type="button"
+                  className="start-battle-btn"
+                  onClick={() => {
+                    setPaused(false);
+                    lockPointer(viewport.current);
+                  }}
+                >
+                  Tiếp tục
+                </button>
                 {!isMultiplayer && (
                   <button
                     className="reset"
@@ -834,7 +1061,7 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
                     }}
                   >
                     <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M4 11a8 8 0 1 1 2.3 6.7M4 5v6h6" /></svg>
-                    Đặt lại<span>R</span>
+                    Đặt lại
                   </button>
                 )}
                 {isMultiplayer && (
@@ -859,7 +1086,7 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
                 )}
                 <button
                   type="button"
-                  className="start-battle-btn"
+                  className="menu-back-btn"
                   onClick={() => {
                     if (document.fullscreenElement) {
                       void document.exitFullscreen?.();
@@ -957,7 +1184,7 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
         {started && hud && !hud.player.alive && !winner && (
           <div className="respawn-overlay">
             <div className="respawn-card">
-              <h3>XE TĂNG ĐÃ BỊ PHÁ HỦY</h3>
+              <h3>{isInfantryMode ? 'BỘ BINH ĐÃ HY SINH' : 'XE TĂNG ĐÃ BỊ PHÁ HỦY'}</h3>
               <p>Hồi sinh tại căn cứ sau <b>{Math.ceil(hud.player.respawnTimer)}s</b></p>
             </div>
           </div>
@@ -1056,7 +1283,12 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
 
                 {hud && (
                   <div className="debug-telemetry">
-                    <span>HP {hud.player.hp}/{hud.player.maxHp}</span>
+                    <span>{isInfantryMode ? `BỘ BINH (${hud.player.infantryId.toUpperCase()})` : 'TRONG XE TĂNG'}</span>
+                    <span>
+                      {isInfantryMode
+                        ? `Bộ binh HP ${hud.player.infantryHp}/${hud.player.infantryMaxHp} · Tank HP ${hud.player.hp}/${hud.player.maxHp}`
+                        : `HP ${hud.player.hp}/${hud.player.maxHp}`}
+                    </span>
                     <span>{Math.round(hud.player.speedKmh)} km/h</span>
                     <span>
                       {hud.player.engineDamaged ? 'Động cơ: HỎNG' : 'Động cơ: OK'} ·{' '}
@@ -1137,39 +1369,48 @@ export default function CompactFieldApp({ windowId }: { windowId: string }) {
           </div>
         )}
 
+        {started && hud && hud.player.alive && !hud.player.repairing && !winner && (
+          <div className="interaction-prompt-dock" aria-live="polite">
+            {isInfantryMode ? (
+              <>
+                {hud.player.nearbyEnterTankLabel && (
+                  <span className="interaction-pill is-enter">[F] Lên xe · {hud.player.nearbyEnterTankLabel}</span>
+                )}
+                {hud.player.nearbyRepairTankLabel && (
+                  <span className="interaction-pill is-repair">[R] Sửa xe · {hud.player.nearbyRepairTankLabel} (1×)</span>
+                )}
+              </>
+            ) : (
+              <span className="interaction-pill is-exit">[F] Xuống xe</span>
+            )}
+          </div>
+        )}
+
         {started && (
           <div className="hud mtc-hud">
             <div className="mtc-left-dock">
-              {hud && (
-                <div className="mtc-team-scores" aria-label="Điểm hai phe">
-                  <div className="mtc-team-badge soviet" title="Soviet Tickets">
-                    <span className="mtc-flag-tag">SU</span>
-                    <b>{hud.domination.sovietTickets}</b>
-                  </div>
-                  <div className="mtc-team-badge germany" title="Germany Tickets">
-                    <span className="mtc-flag-tag">DE</span>
-                    <b>{hud.domination.germanyTickets}</b>
-                  </div>
-                </div>
-              )}
               <TacticalMinimap hud={hud} playerFaction={faction} />
             </div>
 
             <div className="mtc-right-dock">
               {hud && (
                 <div className="tank-vitals">
-                  {(hud.player.engineDamaged || hud.player.leftTrackDamaged || hud.player.rightTrackDamaged || hud.player.hp < hud.player.maxHp) && (
+                  {!isInfantryMode && (hud.player.engineDamaged || hud.player.leftTrackDamaged || hud.player.rightTrackDamaged || hud.player.hp < hud.player.maxHp) && (
                     <div className="module-alerts">
                       {hud.player.engineDamaged && <span className="module-alert">ĐỘNG CƠ HỎNG</span>}
                       {hud.player.leftTrackDamaged && <span className="module-alert">XÍCH TRÁI HỎNG</span>}
                       {hud.player.rightTrackDamaged && <span className="module-alert">XÍCH PHẢI HỎNG</span>}
                       {!hud.player.repairing && (
-                        <span className="module-alert is-repair-hint">[F] SỬA XE</span>
+                        <span className="module-alert is-repair-hint">[R] SỬA TRONG XE (×4 CHẬM)</span>
                       )}
                     </div>
                   )}
                   <div className="vital-box">
-                    <span>HP {hud.player.hp}/{hud.player.maxHp}</span>
+                    <span>
+                      {isInfantryMode
+                        ? `${hud.player.infantryId === 'azusa' ? 'AZUSA' : 'KOHARU'} (${hud.player.infantryStance === 'prone' ? 'NẰM' : hud.player.infantryStance === 'crouch' ? 'NGỒI' : 'ĐỨNG'}) · HP ${hud.player.infantryHp}/${hud.player.infantryMaxHp}`
+                        : `HP ${hud.player.hp}/${hud.player.maxHp}`}
+                    </span>
                     <div className="vital-bar hp"><i style={{ width: `${hpPct}%` }} /></div>
                   </div>
                 </div>

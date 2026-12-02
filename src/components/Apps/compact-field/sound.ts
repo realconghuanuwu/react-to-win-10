@@ -17,6 +17,8 @@ export function createTankSound(tankId: SoundTankId) {
   let coaxGain: GainNode | null = null;
   let coaxActive = false;
   let lastMgHitTime = 0;
+  let lastFootstepTime = 0;
+  let lastRepairTickTime = 0;
   let disposed = false;
 
   const baseUrl = `${import.meta.env.BASE_URL}assets/compact-field/sfx`;
@@ -307,6 +309,154 @@ export function createTankSound(tankId: SoundTankId) {
       const targetRate = 0.92 + clamped * 0.18;
       turretGain.gain.setTargetAtTime(targetGain, now, 0.06);
       turretSource.playbackRate.setTargetAtTime(targetRate, now, 0.06);
+    },
+
+    playVehicleToggle(entering: boolean) {
+      const audio = ensureContext();
+      if (!audio || !output || disposed) return;
+      const now = audio.currentTime;
+      const osc = audio.createOscillator();
+      const gain = audio.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(entering ? 110 : 155, now);
+      osc.frequency.exponentialRampToValueAtTime(entering ? 175 : 95, now + 0.09);
+      gain.gain.setValueAtTime(0.18, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.11);
+      osc.connect(gain);
+      gain.connect(output);
+      osc.start(now);
+      osc.stop(now + 0.12);
+    },
+
+    playFootstep(distance = 0, pan = 0) {
+      const nowMs = performance.now();
+      if (nowMs - lastFootstepTime < 310) return;
+      const vol = 0.09 * distanceAtten(distance, 35);
+      if (vol <= 0.015) return;
+      lastFootstepTime = nowMs;
+      const audio = ensureContext();
+      if (!audio || !output || disposed) return;
+      const now = audio.currentTime;
+      const osc = audio.createOscillator();
+      const gain = audio.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(105 + Math.random() * 25, now);
+      osc.frequency.exponentialRampToValueAtTime(48, now + 0.055);
+      gain.gain.setValueAtTime(vol, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.06);
+      const clampedPan = clampPan(pan);
+      if (Math.abs(clampedPan) > 0.02 && typeof audio.createStereoPanner === 'function') {
+        const panner = audio.createStereoPanner();
+        panner.pan.value = clampedPan;
+        osc.connect(panner);
+        panner.connect(gain);
+      } else {
+        osc.connect(gain);
+      }
+      gain.connect(output);
+      osc.start(now);
+      osc.stop(now + 0.065);
+    },
+
+    playInfantryHit(distance = 0, pan = 0) {
+      const vol = 0.28 * distanceAtten(distance, 75);
+      if (vol <= 0.015) return;
+      const audio = ensureContext();
+      if (!audio || !output || disposed) return;
+      const now = audio.currentTime;
+      const osc = audio.createOscillator();
+      const gain = audio.createGain();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(220, now);
+      osc.frequency.exponentialRampToValueAtTime(75, now + 0.08);
+      gain.gain.setValueAtTime(vol, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
+      const clampedPan = clampPan(pan);
+      if (Math.abs(clampedPan) > 0.02 && typeof audio.createStereoPanner === 'function') {
+        const panner = audio.createStereoPanner();
+        panner.pan.value = clampedPan;
+        osc.connect(panner);
+        panner.connect(gain);
+      } else {
+        osc.connect(gain);
+      }
+      gain.connect(output);
+      osc.start(now);
+      osc.stop(now + 0.095);
+    },
+
+    playRepairTick() {
+      const nowMs = performance.now();
+      if (nowMs - lastRepairTickTime < 750) return;
+      lastRepairTickTime = nowMs;
+      const audio = ensureContext();
+      if (!audio || !output || disposed) return;
+      const now = audio.currentTime;
+      const osc = audio.createOscillator();
+      const gain = audio.createGain();
+      osc.type = 'square';
+      osc.frequency.setValueAtTime(640 + Math.random() * 80, now);
+      osc.frequency.exponentialRampToValueAtTime(320, now + 0.04);
+      gain.gain.setValueAtTime(0.045, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.045);
+      osc.connect(gain);
+      gain.connect(output);
+      osc.start(now);
+      osc.stop(now + 0.05);
+    },
+
+    playInfantryRifleShot(distance = 0, pan = 0) {
+      const vol = 0.24 * distanceAtten(distance, 95);
+      if (vol <= 0.015) return;
+      const audio = ensureContext();
+      if (!audio || !output || disposed) return;
+      const now = audio.currentTime;
+      const osc = audio.createOscillator();
+      const gain = audio.createGain();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(360 + Math.random() * 45, now);
+      osc.frequency.exponentialRampToValueAtTime(85, now + 0.065);
+      gain.gain.setValueAtTime(vol, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.07);
+      const clampedPan = clampPan(pan);
+      if (Math.abs(clampedPan) > 0.02 && typeof audio.createStereoPanner === 'function') {
+        const panner = audio.createStereoPanner();
+        panner.pan.value = clampedPan;
+        osc.connect(panner);
+        panner.connect(gain);
+      } else {
+        osc.connect(gain);
+      }
+      gain.connect(output);
+      osc.start(now);
+      osc.stop(now + 0.075);
+    },
+
+    playAt4Launch(distance = 0, pan = 0) {
+      const vol = 0.38 * distanceAtten(distance, 125);
+      if (vol <= 0.015) return;
+      const audio = ensureContext();
+      if (!audio || !output || disposed) return;
+      const now = audio.currentTime;
+      const osc = audio.createOscillator();
+      const gain = audio.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(160, now);
+      osc.frequency.exponentialRampToValueAtTime(42, now + 0.24);
+      gain.gain.setValueAtTime(vol, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.26);
+      const clampedPan = clampPan(pan);
+      if (Math.abs(clampedPan) > 0.02 && typeof audio.createStereoPanner === 'function') {
+        const panner = audio.createStereoPanner();
+        panner.pan.value = clampedPan;
+        osc.connect(panner);
+        panner.connect(gain);
+      } else {
+        osc.connect(gain);
+      }
+      gain.connect(output);
+      osc.start(now);
+      osc.stop(now + 0.27);
     },
 
     dispose() {
