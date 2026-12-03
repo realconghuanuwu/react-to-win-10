@@ -3,6 +3,7 @@ import type { createViewportOcclusion } from './viewportOcclusion';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { fetchCachedModelBuffer } from './gltfCache';
 import { SpatialGrid } from './spatialGrid';
+import { intersectTreeTrunk } from './treeTrunk';
 import { colorTerrainSurface, paintTerrainRoads } from './terrainSurface';
 import {
   createGroundCover, createNatureLayout, createUtilityPoleLayout, GROUND_COVER_CHUNKS, GROUND_COVER_CHUNK_SIZE,
@@ -26,7 +27,7 @@ import {
   type ObstacleCollider,
 } from './worldMap';
 
-function buildTerrainMesh(): THREE.Mesh {
+function buildTerrainMesh() {
   const size = MAP_HALF * 2;
   const segs = TERRAIN_SEGMENTS;
   const geo = new THREE.PlaneGeometry(size, size, segs, segs);
@@ -65,7 +66,7 @@ function buildTerrainMesh(): THREE.Mesh {
   };
   const mesh = new THREE.Mesh(geo, mat);
   mesh.receiveShadow = true;
-  return mesh;
+  return { mesh, roadTexture };
 }
 
 interface BuiltUtilityPoles {
@@ -559,6 +560,7 @@ export interface SoftObstacleHit {
 
 export interface BattlefieldTerrain {
   setRuralBuildings: (pack: THREE.Object3D) => void;
+  setRoadAnisotropy: (anisotropy: number) => void;
   colliders: ObstacleCollider[];
   queryColliders: (x: number, z: number, radius: number, out?: ObstacleCollider[]) => ObstacleCollider[];
   testSoftObstacleSegment: (
@@ -577,6 +579,7 @@ export interface BattlefieldTerrain {
     tanks?: ReadonlyArray<{ alive: boolean; pose: { x: number; z: number }; spec: { hitRadius: number } }>,
     camPos?: THREE.Vector3,
     zoomed?: boolean,
+    lodScale?: number,
   ) => void;
   knockPlantByKey: (key: number, dirX: number, dirZ: number) => void;
   getKnockedPlantKeys: () => number[];
@@ -614,7 +617,8 @@ export function buildBattlefield(
   const baseHangars = new THREE.Group();
   baseHangars.name = 'Base hangars';
   const root = new THREE.Group();
-  const terrainMesh = buildTerrainMesh();
+  const { mesh: terrainMesh, roadTexture } = buildTerrainMesh();
+  let wasZoomed = false;
   const utilityPoles = buildUtilityPoles();
   root.add(
     terrainMesh,
@@ -1050,19 +1054,9 @@ export function buildBattlefield(
       for (let i = 0; i < nearby.length; i++) {
         const plant = nearby[i];
         if (plant.state !== 'standing' || plant.instIdx < 0 || plant.kindTag === 'bush') continue;
-        const t = intersectSegmentVerticalCylinder(
-          ax,
-          ay,
-          az,
-          bx,
-          by,
-          bz,
-          plant.x,
-          plant.y,
-          plant.z,
-          plant.hitRadius,
-          plant.height,
-        );
+        const t = plant.kindTag === 'tree'
+          ? intersectTreeTrunk(ax, ay, az, bx, by, bz, plant.x, plant.y, plant.z, plant.scale, plant.rotY, plant.kind)
+          : intersectSegmentVerticalCylinder(ax, ay, az, bx, by, bz, plant.x, plant.y, plant.z, plant.hitRadius, plant.height);
         if (t !== null && t < bestT) {
           bestT = t;
           bestPlant = plant;
@@ -1086,22 +1080,29 @@ export function buildBattlefield(
       };
     },
     terrainMesh,
-    update(timeSec, dt = 0, tanks, camPos, zoomed = false) {
+    setRoadAnisotropy(anisotropy) {
+      if (roadTexture.anisotropy === anisotropy) return;
+      roadTexture.anisotropy = anisotropy;
+      roadTexture.needsUpdate = true;
+    },
+    update(timeSec, dt = 0, tanks, camPos, zoomed = false, lodScale = 1) {
       grassTimeUniform.value = timeSec;
 
       if (camPos) {
+        const useHysteresis = zoomed === wasZoomed;
+        wasZoomed = zoomed;
         for (const { x, z, near, far } of plantDetailChunks.values()) {
           const dx = x - camPos.x;
           const dz = z - camPos.z;
-          const range = (zoomed ? 110 : 70) + (near.visible ? 10 : 0);
+          const range = (zoomed ? 110 : 70 * lodScale) + (useHysteresis && near.visible ? 10 : 0);
           near.visible = dx * dx + dz * dz <= range * range;
           far.visible = !near.visible;
         }
-        const range = zoomed ? 75 : 42;
+        const range = zoomed ? 75 : 42 * lodScale;
         for (const { inst, near, far, cx, cz } of grassChunks) {
           const dx = Math.max(0, Math.abs(cx - camPos.x) - chunkSize / 2);
           const dz = Math.max(0, Math.abs(cz - camPos.z) - chunkSize / 2);
-          const threshold = range + (inst.geometry === near ? 5 : 0);
+          const threshold = range + (useHysteresis && inst.geometry === near ? 5 : 0);
           inst.geometry = dx * dx + dz * dz <= threshold * threshold ? near : far;
         }
       }

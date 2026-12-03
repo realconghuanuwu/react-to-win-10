@@ -10,8 +10,7 @@ export function renderPixelRatio(width: number, height: number, maxRatio: number
   return Math.min(window.devicePixelRatio || 1, maxRatio, Math.sqrt(pixelBudget / Math.max(1, width * height))) * scale;
 }
 
-export function createRenderBudget() {
-  const scales = [1, 0.85, 0.7];
+export function createRenderBudget(scales: readonly number[] = [1, 0.85, 0.7]) {
   let level = 0;
   let elapsed = 0;
   let samples = 0;

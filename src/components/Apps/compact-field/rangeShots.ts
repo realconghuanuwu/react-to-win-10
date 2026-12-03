@@ -1,10 +1,82 @@
 import * as THREE from 'three';
 import type { InfantryActor } from './infantryActor';
 import type { ArmorZone, TankActor } from './tankActor';
+import type { BattlefieldTerrain } from './terrain';
 import { getTerrainHeight, intersectSegmentVerticalCylinder, isInFactionSafezone, MAP_HALF, type Faction, type ObstacleCollider } from './worldMap';
 
 const MUZZLE_SPEED = 95;
 const GRAVITY = 4.2;
+export const COAX_MUZZLE_SPEED = 138;
+const NEARBY_BLOCK_DISTANCE = 40;
+const PREVIEW_STEP_SECONDS = 1 / 30;
+
+type ShotColliders = ReadonlyArray<ObstacleCollider> | BattlefieldTerrain['queryColliders'];
+
+function getShotGravity(isTracer: boolean) {
+  return isTracer ? GRAVITY * 0.45 : GRAVITY;
+}
+
+function getObstacleHitT(from: THREE.Vector3, to: THREE.Vector3, colliders: ShotColliders) {
+  const midX = (from.x + to.x) * 0.5;
+  const midZ = (from.z + to.z) * 0.5;
+  const radius = Math.hypot(to.x - from.x, to.z - from.z) * 0.5 + 2.5;
+  const nearby = typeof colliders === 'function' ? colliders(midX, midZ, radius) : colliders;
+  let nearest = Infinity;
+  for (const obs of nearby) {
+    const t = intersectSegmentVerticalCylinder(
+      from.x, from.y, from.z, to.x, to.y, to.z,
+      obs.x, getTerrainHeight(obs.x, obs.z), obs.z, obs.radius, obs.height,
+    );
+    if (t !== null && t < nearest) nearest = t;
+  }
+  return nearest;
+}
+
+export function predictNearbyPlantImpact(
+  origin: THREE.Vector3,
+  direction: THREE.Vector3,
+  shooter: TankActor,
+  isTracer: boolean,
+  testSoftObstacle: BattlefieldTerrain['testSoftObstacleSegment'],
+  colliders: ShotColliders,
+  tanks: readonly TankActor[],
+  infantry: readonly InfantryActor[],
+): THREE.Vector3 | null {
+  const speed = isTracer ? COAX_MUZZLE_SPEED : shooter.spec.muzzleSpeed;
+  const endTime = NEARBY_BLOCK_DISTANCE / speed;
+  const gravity = getShotGravity(isTracer);
+  const previous = origin.clone();
+  const next = new THREE.Vector3();
+  for (let time = 0; time < endTime;) {
+    time = Math.min(time + PREVIEW_STEP_SECONDS, endTime);
+    next.copy(origin).addScaledVector(direction, speed * time);
+    next.y -= 0.5 * gravity * time * time;
+
+    const plant = testSoftObstacle(previous.x, previous.y, previous.z, next.x, next.y, next.z);
+    const midX = (previous.x + next.x) * 0.5;
+    const midZ = (previous.z + next.z) * 0.5;
+    const reach = Math.hypot(next.x - previous.x, next.z - previous.z) * 0.5;
+    const plantDistanceSq = plant ? previous.distanceToSquared(plant.point) : Infinity;
+    for (const tank of tanks) {
+      if (!tank.alive || tank.faction === shooter.faction) continue;
+      if (Math.hypot(tank.pose.x - midX, tank.pose.z - midZ) > reach + tank.spec.hitRadius * 1.85) continue;
+      const hit = tank.testSegmentHit(previous, next);
+      if (hit && previous.distanceToSquared(hit.worldPoint) <= plantDistanceSq) return null;
+    }
+    for (const unit of infantry) {
+      if (!unit.alive || unit.inVehicleId !== null || unit.faction === shooter.faction) continue;
+      if (Math.hypot(unit.pose.x - midX, unit.pose.z - midZ) > reach + 2.5) continue;
+      const hit = unit.testSegmentHit(previous, next);
+      if (hit && previous.distanceToSquared(hit) <= plantDistanceSq) return null;
+    }
+
+    const obstacleT = getObstacleHitT(previous, next, colliders);
+    if (plant && plant.t <= obstacleT) return plant.point;
+    if (obstacleT !== Infinity || next.y <= getTerrainHeight(next.x, next.z) + 0.03) return null;
+    previous.copy(next);
+  }
+  return null;
+}
 const MAX_FLIGHT_TIME = 4.8;
 const IMPACT_TIME = 0.55;
 const FLASH_TIME = 0.08;
@@ -124,7 +196,7 @@ export function createRangeShots(scene: THREE.Scene) {
       shots.push({
         origin: origin.clone(),
         velocity,
-        gravity: isTracer ? GRAVITY * 0.45 : GRAVITY,
+        gravity: getShotGravity(isTracer),
         ownerId,
         ownerFaction,
         damage,
@@ -143,20 +215,10 @@ export function createRangeShots(scene: THREE.Scene) {
     update(
       dt: number,
       tanks: ReadonlyArray<TankActor>,
-      colliders:
-        | ReadonlyArray<ObstacleCollider>
-        | ((x: number, z: number, radius: number, out?: ObstacleCollider[]) => ObstacleCollider[]),
+      colliders: ShotColliders,
       onHit?: (hit: ShotHitEvent) => void,
       onGroundImpact?: (pos: THREE.Vector3, isTracer: boolean) => void,
-      testSoftObstacle?: (
-        ax: number,
-        ay: number,
-        az: number,
-        bx: number,
-        by: number,
-        bz: number,
-        isTracer?: boolean,
-      ) => { t: number; point: THREE.Vector3; onHit: () => void } | null,
+      testSoftObstacle?: BattlefieldTerrain['testSoftObstacleSegment'],
       infantry: ReadonlyArray<InfantryActor> = [],
       onInfantryHit?: (hit: InfantryShotHitEvent) => void,
     ) {
@@ -240,32 +302,7 @@ export function createRangeShots(scene: THREE.Scene) {
           }
 
           // Check static obstacles & wrecks along segment [prevPos -> newPos]
-          let obsT = Infinity;
-          const midX = (prevPos.x + nx) * 0.5;
-          const midZ = (prevPos.z + nz) * 0.5;
-          const queryR = Math.hypot(segDx, segDz) * 0.5 + 2.5;
-          const nearbyObs = typeof colliders === 'function'
-            ? colliders(midX, midZ, queryR)
-            : colliders;
-          for (const obs of nearbyObs) {
-            const baseH = getTerrainHeight(obs.x, obs.z);
-            const hitT = intersectSegmentVerticalCylinder(
-              prevPos.x,
-              prevPos.y,
-              prevPos.z,
-              nx,
-              ny,
-              nz,
-              obs.x,
-              baseH,
-              obs.z,
-              obs.radius,
-              obs.height,
-            );
-            if (hitT !== null && hitT < obsT) {
-              obsT = hitT;
-            }
-          }
+          const obsT = getObstacleHitT(prevPos, newPos, colliders);
 
           // Check soft obstacles (trees, utility poles) along segment [prevPos -> newPos]
           const softHit = testSoftObstacle?.(prevPos.x, prevPos.y, prevPos.z, nx, ny, nz, shot.isTracer) ?? null;

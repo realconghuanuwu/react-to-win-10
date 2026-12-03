@@ -25,8 +25,9 @@ import type {
   TreeKnockPacket,
   WorldStatePacket,
 } from './multiplayerTypes';
-import { createRangeShots } from './rangeShots';
-import { createRenderBudget, hasCoarsePointer, renderPixelRatio, TOUCH_FRAME_LIMIT, TOUCH_PIXEL_RATIO } from './renderBudget';
+import { COAX_MUZZLE_SPEED, createRangeShots, predictNearbyPlantImpact } from './rangeShots';
+import { createRenderBudget, hasCoarsePointer, renderPixelRatio, TOUCH_PIXEL_RATIO } from './renderBudget';
+import { defaultGraphicsQuality, GRAPHICS_PRESETS, type GraphicsQuality } from './graphicsQuality';
 import { createTankSound } from './sound';
 import { TANK_SPECS, TankActor, type ArmorZone, type TankId } from './tankActor';
 import { createTankWrecks } from './tankWrecks';
@@ -96,6 +97,7 @@ export interface AimHudState {
   gunX: number;
   gunY: number;
   barrelAligned: boolean;
+  barrelBlock: { x: number; y: number } | 'offscreen' | null;
   distanceMeters: number;
   penState: PenState;
   targetDriver: { name: string; hostile: boolean } | null;
@@ -163,6 +165,7 @@ interface FieldOptions {
   viewport: HTMLDivElement;
   faction: Faction;
   fpsLimit?: FpsLimit;
+  graphicsQuality?: GraphicsQuality;
   mapMode?: MapMode;
   networkRole?: NetworkRole;
   myPeerId?: string | null;
@@ -209,6 +212,7 @@ export function createCompactField({
   viewport,
   faction,
   fpsLimit = DEFAULT_FPS_LIMIT,
+  graphicsQuality,
   mapMode = 'domination',
   networkRole: initialNetworkRole = 'offline',
   myPeerId: initialPeerId = null,
@@ -228,7 +232,9 @@ export function createCompactField({
   onClientInput,
 }: FieldOptions) {
   const touchGraphics = hasCoarsePointer();
-  const renderBudget = createRenderBudget();
+  let quality = graphicsQuality ?? defaultGraphicsQuality(touchGraphics);
+  let graphics = GRAPHICS_PRESETS[quality];
+  let renderBudget = createRenderBudget(graphics.scales);
   const pixelRatioLimit = touchGraphics ? TOUCH_PIXEL_RATIO : 1.25;
   let matchReady = false;
   let renderer: THREE.WebGLRenderer;
@@ -273,7 +279,7 @@ export function createCompactField({
 
   const controller = new AbortController();
   renderer.shadowMap.enabled = true;
-  renderer.shadowMap.autoUpdate = !touchGraphics;
+  renderer.shadowMap.autoUpdate = graphics.shadowInterval === 0;
   renderer.shadowMap.type = THREE.PCFShadowMap;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.0;
@@ -288,8 +294,7 @@ export function createCompactField({
 
   const sun = new THREE.DirectionalLight('#f4f2e8', 1.95);
   sun.castShadow = true;
-  const shadowSize = touchGraphics ? 512 : 1024;
-  sun.shadow.mapSize.set(shadowSize, shadowSize);
+  sun.shadow.mapSize.setScalar(Math.min(graphics.shadowSize, renderer.capabilities.maxTextureSize));
   sun.shadow.camera.left = sun.shadow.camera.bottom = -20;
   sun.shadow.camera.right = sun.shadow.camera.top = 20;
   sun.shadow.camera.near = 1;
@@ -302,6 +307,7 @@ export function createCompactField({
   const domination = createDominationSystem(scene);
   const shots = createRangeShots(scene);
   const wrecks = createTankWrecks(scene);
+  wrecks.setSparkCount(graphics.wreckSparks);
   const smoke = createTankSmoke(scene);
   const playerTankId: TankId = faction === 'soviet' ? 't34' : 'tiger1';
   const sound = createTankSound(playerTankId);
@@ -361,6 +367,7 @@ export function createCompactField({
   let aimDistanceMeters = 120;
   let aimPenState: PenState = 'none';
   let aimTargetDriver: AimHudState['targetDriver'] = null;
+  let barrelBlock: AimHudState['barrelBlock'] = null;
   let gunScreenX = 0;
   let gunScreenY = 0;
   let barrelAligned = true;
@@ -896,6 +903,7 @@ export function createCompactField({
         gunX: gunScreenX,
         gunY: gunScreenY,
         barrelAligned,
+        barrelBlock: inTank && myAlive ? barrelBlock : null,
         distanceMeters: aimDistanceMeters,
         penState: aimPenState,
         targetDriver: inTank ? aimTargetDriver : null,
@@ -1124,6 +1132,25 @@ export function createCompactField({
     if (!player) return;
     const muzzle = player.getMuzzleWorld();
     barrelElevationDeg = Math.round(player.getBarrelElevationDeg());
+    barrelBlock = null;
+    const plantImpact = battlefield && isPlayerInTank()
+      ? predictNearbyPlantImpact(
+        muzzle.origin, muzzle.direction, player, activeWeapon === 'coax',
+        battlefield.testSoftObstacleSegment, queryCollidersWithWrecks, tanks, infantryList,
+      )
+      : null;
+    if (plantImpact) {
+      aimDistanceMeters = Math.max(1, Math.round(muzzle.origin.distanceTo(plantImpact) * 3));
+      aimPenState = 'none';
+      aimTargetDriver = null;
+      gunProj.copy(plantImpact).project(camera);
+      const visible = Math.abs(gunProj.z) <= 1 && Math.abs(gunProj.x) <= 1 && Math.abs(gunProj.y) <= 1;
+      barrelBlock = visible ? {
+        x: (gunProj.x * 0.5 + 0.5) * viewport.clientWidth,
+        y: (0.5 - gunProj.y * 0.5) * viewport.clientHeight,
+      } : 'offscreen';
+      return;
+    }
     barrelRay.set(muzzle.origin, muzzle.direction);
     const targetRoots = tanks.filter((tank) => tank.alive && tank !== player).map((tank) => tank.root);
     const barrelHit = resolveRaycastTargets(barrelRay, targetRoots);
@@ -1326,7 +1353,7 @@ export function createCompactField({
     if (coaxHeat >= 1) coaxOverheated = true;
     recoilShake = Math.max(recoilShake, 0.12);
 
-    emitTankShot(player, origin, shotDir, 138, 0, true);
+    emitTankShot(player, origin, shotDir, COAX_MUZZLE_SPEED, 0, true);
     sound.setCoaxFiring(true);
     return true;
   }
@@ -1739,18 +1766,21 @@ export function createCompactField({
         runtime.coaxCooldown = 0.095;
         runtime.coaxHeat = Math.min(1, runtime.coaxHeat + 0.042);
         if (runtime.coaxHeat >= 1) runtime.coaxOverheated = true;
-        emitTankShot(tank, origin, shotDir, 138, 0, true);
+        emitTankShot(tank, origin, shotDir, COAX_MUZZLE_SPEED, 0, true);
       }
     }
   }
 
   function renderScene(refreshShadows = false, now = performance.now()) {
-    // Reuse the last shadow map between refreshes on touch devices.
-    if (touchGraphics && (refreshShadows || now - lastShadowUpdate >= 2000 / TOUCH_FRAME_LIMIT - 2)) {
+    if (graphics.shadowInterval && (refreshShadows || now - lastShadowUpdate >= graphics.shadowInterval - 1)) {
       renderer.shadowMap.needsUpdate = true;
       lastShadowUpdate = now;
     }
     occlusion.render(camera);
+  }
+
+  function isAiming() {
+    return zoomed || infantryAimMode !== 'noscope';
   }
 
   function renderFrame(now: number) {
@@ -1796,8 +1826,9 @@ export function createCompactField({
     }
 
     const frameMs = previousFrame === undefined ? 0 : now - previousFrame;
-    if (matchReady && inputActive && frameMs > 0 && renderBudget.sample(frameMs, 1000 / frameIntervalMs)) {
-      resizeDrawingBuffer();
+    if (matchReady && inputActive) {
+      if (isAiming()) renderBudget.resetTiming();
+      else if (frameMs > 0 && renderBudget.sample(frameMs, 1000 / frameIntervalMs)) resizeDrawingBuffer();
     }
     const dt = Math.min(frameMs / 1000, 0.05);
     previousFrame = now;
@@ -1997,7 +2028,8 @@ export function createCompactField({
           activePopups.splice(i, 1);
         }
       }
-      battlefield.update(now * 0.001, dt, player.alive ? [player] : undefined, camera.position, zoomed);
+      battlefield.update(now * 0.001, dt, player.alive ? [player] : undefined, camera.position, zoomed,
+        isAiming() ? 1 : graphics.foliageLodScale);
       renderFrame(now);
 
       hudTimer += dt;
@@ -2353,7 +2385,7 @@ export function createCompactField({
         activePopups.splice(i, 1);
       }
     }
-    battlefield.update(now * 0.001, dt, tanks, camera.position, zoomed);
+    battlefield.update(now * 0.001, dt, tanks, camera.position, zoomed, isAiming() ? 1 : graphics.foliageLodScale);
     renderFrame(now);
 
     if (networkRole === 'host' && dt > 0) {
@@ -2405,6 +2437,7 @@ export function createCompactField({
         onHostTreeKnock?.({ type: 'tree_knock', key, dx, dz });
       }
     });
+    updateRoadAnisotropy();
 
     onLoadProgress?.(28, 'Loading vehicles, infantry & buildings (0/8)...');
     await nextFrame();
@@ -2700,8 +2733,34 @@ export function createCompactField({
     onStatus('model-error');
   });
 
+  function updateRoadAnisotropy() {
+    battlefield?.setRoadAnisotropy(Math.min(graphics.roadAnisotropy, renderer.capabilities.getMaxAnisotropy() || 1));
+  }
+
   return {
     reset: resetMatch,
+    getCombatMode: () => isPlayerInTank() ? 'tank' as const : 'infantry' as const,
+    setGraphicsQuality(next: GraphicsQuality) {
+      if (next === quality) return;
+      quality = next;
+      graphics = GRAPHICS_PRESETS[next];
+      renderBudget = createRenderBudget(graphics.scales);
+      wrecks.setSparkCount(graphics.wreckSparks);
+      updateRoadAnisotropy();
+
+      const shadowSize = Math.min(graphics.shadowSize, renderer.capabilities.maxTextureSize);
+      if (sun.shadow.mapSize.x !== shadowSize) {
+        sun.shadow.dispose();
+        sun.shadow.map = null;
+        sun.shadow.mapPass = null;
+        sun.shadow.mapSize.setScalar(shadowSize);
+      }
+      renderer.shadowMap.autoUpdate = graphics.shadowInterval === 0;
+
+      const now = performance.now();
+      battlefield?.update(now * 0.001, 0, undefined, camera.position, zoomed, isAiming() ? 1 : graphics.foliageLodScale);
+      if (resizeDrawingBuffer()) renderScene(true, now);
+    },
     setFpsLimit(limit: FpsLimit) {
       frameIntervalMs = 1000 / limit;
       renderBudget.resetTiming();

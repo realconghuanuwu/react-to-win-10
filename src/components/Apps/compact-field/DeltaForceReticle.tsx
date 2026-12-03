@@ -244,7 +244,21 @@ export function DeltaForceReticle({ hud }: Props) {
       </div>
 
       {/* Physical Turret Barrel Convergence Indicator (only shows offset while turret traverses) */}
-      {!aim.barrelAligned && (
+      {aim.barrelBlock === 'offscreen' && <span className="df-barrel-block-label">BARREL BLOCKED</span>}
+      {aim.barrelBlock && aim.barrelBlock !== 'offscreen' && (
+        <div
+          className="df-barrel-block"
+          style={{ left: aim.barrelBlock.x, top: aim.barrelBlock.y }}
+          role="img"
+          aria-label="Barrel blocked"
+        >
+          <svg viewBox="0 0 18 18" width="18" height="18" aria-hidden="true">
+            <circle cx="9" cy="9" r="7" />
+            <path d="M6.5 6.5l5 5m0-5l-5 5" />
+          </svg>
+        </div>
+      )}
+      {!aim.barrelBlock && !aim.barrelAligned && (
         <div
           className="df-gun-lag"
           style={{ left: `${aim.gunX}px`, top: `${aim.gunY}px`, color: penColor }}

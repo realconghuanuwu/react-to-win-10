@@ -532,6 +532,45 @@
   }
   .setting-select:hover { border-color: var(--quiet); }
   .setting-select:focus-visible { outline: 2px solid var(--cta); outline-offset: 2px; }
+  .keybind-settings {
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: rgba(255, 255, 255, 0.03);
+    color: var(--ink);
+    text-align: left;
+  }
+  .keybind-settings summary { padding: 12px 14px; font-size: 14px; cursor: pointer; }
+  .keybind-body { display: grid; gap: 10px; padding: 4px 14px 14px; }
+  .keybind-groups { display: flex; flex-wrap: wrap; gap: 6px; }
+  .keybind-groups button,
+  .keybind-list button,
+  .keybind-list kbd {
+    min-height: 32px;
+    padding: 5px 8px;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius);
+    background: var(--surface-solid);
+    color: var(--ink);
+    font-size: 12px;
+  }
+  .keybind-settings button:hover,
+  .keybind-settings summary:hover { background: rgba(255, 255, 255, 0.1); }
+  .keybind-settings button[aria-pressed="true"] { color: var(--cta); border-color: var(--cta); }
+  .keybind-settings :is(button, summary):focus-visible { outline: 2px solid var(--cta); outline-offset: 2px; }
+  .keybind-instructions { margin: 0; color: var(--quiet); font-size: 12px; }
+  .keybind-list { display: grid; margin: 0; padding: 0; list-style: none; }
+  .keybind-list li {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 8px;
+    border-top: 1px solid var(--line);
+    padding-block: 5px;
+    font-size: 13px;
+  }
+  .keybind-list :is(button, kbd) { font-family: var(--mono); }
+  .keybind-list kbd { display: grid; align-items: center; }
+  .keybind-body > .menu-back-btn { justify-self: start; }
   .controls-hint-grid {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -893,6 +932,16 @@
     position: absolute; translate: -50% -50%;
     width: 14px; height: 14px; display: grid; place-items: center;
   }
+  .df-barrel-block {
+    position: absolute; translate: -50% -50%; color: #ffbe47;
+    filter: drop-shadow(0 1px 2px #000);
+  }
+  .df-barrel-block circle { fill: rgba(14, 17, 21, 0.7); stroke: currentColor; stroke-width: 1.5; }
+  .df-barrel-block path { fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; }
+  .df-barrel-block-label {
+    position: absolute; left: 50%; top: calc(50% + 42px); translate: -50% 0;
+    color: #ffbe47; font: 600 11px/1.2 var(--mono); text-shadow: 0 1px 3px #000;
+  }
   .df-gun-lag span {
     width: 12px; height: 12px; border-radius: 50%;
     border: 1.5px solid #ffd43b; box-shadow: 0 0 4px rgba(0, 0, 0, 0.85);
@@ -1251,7 +1300,8 @@
     color: #ffb066;
   }
 
-  .pause-card { width: min(380px, 100%); }
+  .pause-overlay { grid-template-rows: minmax(0, 1fr); }
+  .pause-card { width: min(380px, 100%); max-height: 100%; min-height: 0; overflow-y: auto; }
   .pause-actions { display: flex; flex-direction: column; align-items: stretch; gap: 8px; }
   .reset {
     display: inline-flex; align-items: center; justify-content: center; gap: 8px;

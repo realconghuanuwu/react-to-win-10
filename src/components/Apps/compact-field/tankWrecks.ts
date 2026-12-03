@@ -47,6 +47,7 @@ export function createTankWrecks(scene: THREE.Scene) {
   const templates: Partial<Record<TankId, GLTF>> = {};
   const wrecks: TankWreck[] = [];
   const particles: FireParticle[] = [];
+  let sparkCount = 8;
   const tmpNormal = new THREE.Vector3();
   const tmpUp = new THREE.Vector3(0, 1, 0);
   const tmpTilt = new THREE.Quaternion();
@@ -136,8 +137,8 @@ export function createTankWrecks(scene: THREE.Scene) {
     // Primary fireball
     spawnParticle(pos.x, pos.y + 0.45, pos.z, 0, 0.9, 0, 1.35, 0.55, blastMat, false);
     // Secondary fireballs & flying sparks
-    for (let i = 0; i < 8; i++) {
-      const ang = (i / 8) * Math.PI * 2 + Math.random() * 0.4;
+    for (let i = 0; i < sparkCount; i++) {
+      const ang = (i / sparkCount) * Math.PI * 2 + Math.random() * 0.4;
       const spd = 1.4 + Math.random() * 2.2;
       spawnParticle(
         pos.x,
@@ -170,6 +171,10 @@ export function createTankWrecks(scene: THREE.Scene) {
   }
 
   return {
+    setSparkCount(count: number) {
+      sparkCount = count;
+    },
+
     setTemplates(t34: GLTF, tiger1: GLTF) {
       templates.t34 = t34;
       templates.tiger1 = tiger1;
