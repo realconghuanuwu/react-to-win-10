@@ -1,6 +1,7 @@
 import { useEffect, type RefObject } from 'react';
 import { useDesktopStore } from '../../../store/useDesktopStore';
 import { getDesktopAppVolume } from '../../../utils/desktopAppVolume';
+import { useCompactFieldAudioSettings } from './audioSettings';
 
 const [menuTrack] = Object.values(import.meta.glob<string>('./hangar-music.{mp3,ogg,wav}', {
   eager: true,
@@ -18,7 +19,8 @@ export function useMenuMusic(root: RefObject<HTMLDivElement | null>, windowId: s
     let wasAllowed = false;
 
     function syncPlayback(state: ReturnType<typeof useDesktopStore.getState>, retry = false) {
-      const volume = getDesktopAppVolume(state, 'compact-field') * 0.35;
+      const musicVolume = useCompactFieldAudioSettings.getState().volumes.music / 100;
+      const volume = getDesktopAppVolume(state, 'compact-field') * musicVolume * 0.35;
       if (audio.volume !== volume) audio.volume = volume;
       const allowed = volume > 0 && !document.hidden && state.activeAppId === windowId &&
         !state.isLockScreenOpen && !state.isPeekingDesktop;
@@ -32,6 +34,7 @@ export function useMenuMusic(root: RefObject<HTMLDivElement | null>, windowId: s
 
     const retryPlayback = () => syncPlayback(useDesktopStore.getState(), true);
     const unsubscribe = useDesktopStore.subscribe((state) => syncPlayback(state));
+    const unsubscribeAudio = useCompactFieldAudioSettings.subscribe(retryPlayback);
     const listeners = new AbortController();
     const options = { capture: true, signal: listeners.signal };
     host.addEventListener('click', retryPlayback, options);
@@ -42,6 +45,7 @@ export function useMenuMusic(root: RefObject<HTMLDivElement | null>, windowId: s
     return () => {
       listeners.abort();
       unsubscribe();
+      unsubscribeAudio();
       audio.pause();
       audio.removeAttribute('src');
       audio.load();

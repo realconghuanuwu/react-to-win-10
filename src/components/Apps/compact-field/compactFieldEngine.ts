@@ -29,7 +29,7 @@ import { COAX_MUZZLE_SPEED, createRangeShots, predictNearbyPlantImpact } from '.
 import { createRenderBudget, hasCoarsePointer, renderPixelRatio, TOUCH_PIXEL_RATIO } from './renderBudget';
 import { defaultGraphicsQuality, GRAPHICS_PRESETS, type GraphicsQuality } from './graphicsQuality';
 import { createTankSound } from './sound';
-import { TANK_SPECS, TankActor, type ArmorZone, type TankId } from './tankActor';
+import { RESPAWN_SECONDS, TANK_SPECS, TankActor, type ArmorZone, type TankId } from './tankActor';
 import { createTankWrecks } from './tankWrecks';
 import { buildBattlefield } from './terrain';
 import { getTerrainHeight, isInFactionSafezone, MAP_HALF, type Faction, type ObstacleCollider } from './worldMap';
@@ -2277,6 +2277,7 @@ export function createCompactField({
         }
         const cmd = computeAiCommand(bot, dt, domination.zones, tanks, queryCollidersWithWrecks, infantryList, smoke.blocksSight);
         bot.step(dt, cmd.throttle, cmd.steer, cmd.yawChange, cmd.nextPitch, battlefield.queryColliders, tanks);
+        if (cmd.smoke) bot.deploySmoke();
         if (cmd.fire && bot.alive && bot.reloadLeft <= 0) {
           const { origin, direction } = bot.getMuzzleWorld();
           bot.reloadLeft = bot.spec.reloadSeconds;
@@ -2306,7 +2307,7 @@ export function createCompactField({
               if (driver) {
                 driver.alive = false;
                 driver.inVehicleId = null;
-                driver.respawnTimer = 8.0;
+                driver.respawnTimer = RESPAWN_SECONDS;
                 driver.deaths++;
                 driver.root.visible = false;
               }
@@ -3077,7 +3078,7 @@ export function createCompactField({
           if (localInfantry && localInfantry.inVehicleId === targetTank.id) {
             localInfantry.alive = false;
             localInfantry.inVehicleId = null;
-            localInfantry.respawnTimer = 8.0;
+            localInfantry.respawnTimer = RESPAWN_SECONDS;
             localInfantry.root.visible = false;
           }
           targetTank.occupiedBy = null;

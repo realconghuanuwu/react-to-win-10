@@ -3,7 +3,7 @@ import type { GLTF } from 'three/addons/loaders/GLTFLoader.js';
 import { TANK_SPECS, type TankActor, type TankId } from './tankActor';
 import { getTerrainHeight, getTerrainNormal, MAP_HALF, type ObstacleCollider } from './worldMap';
 
-const WRECK_LIFETIME = 60.0;
+const WRECK_FIRE_SECONDS = 60;
 
 interface FireParticle {
   mesh: THREE.Mesh<THREE.SphereGeometry, THREE.MeshBasicMaterial>;
@@ -192,7 +192,7 @@ export function createTankWrecks(scene: THREE.Scene) {
     ) {
       const template = templates[tankId];
       const spec = TANK_SPECS[tankId];
-      if (!template || !spec || age >= WRECK_LIFETIME) return;
+      if (!template || !spec) return;
 
       const root = new THREE.Group();
       const model = template.scene.clone(true);
@@ -389,17 +389,12 @@ export function createTankWrecks(scene: THREE.Scene) {
     },
 
     update(dt: number) {
-      for (let i = wrecks.length - 1; i >= 0; i--) {
-        const w = wrecks[i];
+      for (const w of wrecks) {
         w.age += dt;
-        if (w.age >= WRECK_LIFETIME) {
-          scene.remove(w.root);
-          wrecks.splice(i, 1);
-          continue;
-        }
+        if (w.age >= WRECK_FIRE_SECONDS) continue;
 
         // Ongoing fire & rising black smoke (fades slightly in final 5 seconds)
-        const intensity = w.age > WRECK_LIFETIME - 5 ? (WRECK_LIFETIME - w.age) / 5 : 1;
+        const intensity = Math.min(1, (WRECK_FIRE_SECONDS - w.age) / 5);
         w.fireSpawnTimer -= dt;
         if (w.fireSpawnTimer <= 0 && intensity > 0.1) {
           w.fireSpawnTimer = 0.09 + Math.random() * 0.06;

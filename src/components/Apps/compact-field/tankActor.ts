@@ -19,6 +19,7 @@ export type TankSmoke = 'exhaust' | 'launcher';
 
 export type ArmorZone = 'front' | 'side' | 'engine' | 'turret' | 'tracks';
 export const COAX_HITS_TO_BREAK_TRACK = 48;
+export const RESPAWN_SECONDS = 15;
 
 export interface HitboxResult {
   zone: ArmorZone;
@@ -889,7 +890,7 @@ export class TankActor {
     if (this.hp <= 0) {
       this.alive = false;
       this.aiAutoRepairTimer = 0;
-      this.respawnTimer = 8.0;
+      this.respawnTimer = RESPAWN_SECONDS;
       this.leftSpeed = 0;
       this.rightSpeed = 0;
       this.root.visible = false;

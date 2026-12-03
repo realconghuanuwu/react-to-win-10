@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import type { GLTF } from 'three/addons/loaders/GLTFLoader.js';
 import { clone as cloneSkinned } from 'three/addons/utils/SkeletonUtils.js';
 import type { TankActor } from './tankActor';
-import { WORLD_SCALE } from './tankActor';
+import { RESPAWN_SECONDS, WORLD_SCALE } from './tankActor';
 import {
   getTerrainHeight,
   intersectSegmentVerticalCylinder,
@@ -427,7 +427,7 @@ export class InfantryActor {
     this.hp = Math.max(0, this.hp - amount);
     if (this.hp <= 0) {
       this.alive = false;
-      this.respawnTimer = 5.0;
+      this.respawnTimer = RESPAWN_SECONDS;
       this.moveSpeed = 0;
       this.isRepairingVisual = false;
       this.root.visible = false;

@@ -29,6 +29,7 @@ import { KeybindSettings } from './KeybindSettings';
 import { TouchBattleControls } from './TouchBattleControls';
 import { useCompactFieldMultiplayer } from './useCompactFieldMultiplayer';
 import { useMenuMusic } from './useMenuMusic';
+import { VolumeSettings } from './VolumeSettings';
 import './compactField.css';
 
 const MOVEMENT_ACTIONS = {
@@ -395,9 +396,6 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
   const isSadmin = useAuthStore((state) => state.user?.userType === 'sadmin');
   const canUseDebugMap = import.meta.env.DEV || isSadmin;
   const debugConsoleAllowed = useAuthStore(canUseDebugConsole);
-
-  const appVolume = useDesktopStore((state) => state.appVolumes['compact-field'] ?? 100);
-  const setAppVolume = useDesktopStore((state) => state.setAppVolume);
 
   const ready = status === 'ready';
   const error = status.endsWith('-error');
@@ -1253,20 +1251,10 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
                     </button>
                   </div>
                   <div className="settings-list">
-                    <label className="setting-row">
-                      <div className="setting-label">
-                        <span>Game volume</span>
-                        <b>{appVolume}%</b>
-                      </div>
-                      <input
-                        type="range"
-                        min={0}
-                        max={100}
-                        step={1}
-                        value={appVolume}
-                        onChange={(e) => setAppVolume('compact-field', Number(e.target.value))}
-                      />
-                    </label>
+                    <details className="keybind-settings audio-settings" open>
+                      <summary>Audio</summary>
+                      <VolumeSettings />
+                    </details>
                     <label className="setting-row">
                       <div className="setting-label">
                         <span>{touchMode ? 'Aim sensitivity' : 'Mouse sensitivity'}</span>
@@ -1358,6 +1346,10 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
               )}
               {graphicsQualitySetting}
               {fpsLimitSetting}
+              <details className="keybind-settings audio-settings">
+                <summary>Audio</summary>
+                <VolumeSettings />
+              </details>
               <KeybindSettings bindings={keybinds} onChange={changeKeybinds} />
               <div className="pause-actions">
                 <button

@@ -1,12 +1,14 @@
 import { useDesktopStore } from '../../../store/useDesktopStore';
 import { getDesktopAppVolume } from '../../../utils/desktopAppVolume';
+import { useCompactFieldAudioSettings } from './audioSettings';
 
 export type SoundTankId = 't34' | 'tiger1';
 
 export function createTankSound(tankId: SoundTankId) {
   let ctx: AudioContext | null = null;
-  let output: GainNode | null = null;
+  let outputs: { sfx: GainNode; vehicles: GainNode; footsteps: GainNode } | null = null;
   let unsubscribeVolume: (() => void) | undefined;
+  let unsubscribeChannels: (() => void) | undefined;
   const buffers = new Map<string, AudioBuffer>();
   let loadingPromise: Promise<void> | null = null;
   let engineSource: AudioBufferSourceNode | null = null;
@@ -74,9 +76,23 @@ export function createTankSound(tankId: SoundTankId) {
       };
       updateVolume(useDesktopStore.getState());
       unsubscribeVolume = useDesktopStore.subscribe(updateVolume);
+
+      const channels = {
+        sfx: ctx.createGain(),
+        vehicles: ctx.createGain(),
+        footsteps: ctx.createGain(),
+      };
+      const updateChannels = ({ volumes }: ReturnType<typeof useCompactFieldAudioSettings.getState>) => {
+        channels.sfx.gain.value = volumes.sfx / 100;
+        channels.vehicles.gain.value = volumes.vehicles / 100;
+        channels.footsteps.gain.value = volumes.footsteps / 100;
+      };
+      updateChannels(useCompactFieldAudioSettings.getState());
+      unsubscribeChannels = useCompactFieldAudioSettings.subscribe(updateChannels);
+      for (const channel of Object.values(channels)) channel.connect(master);
       master.connect(compressor);
       compressor.connect(ctx.destination);
-      output = master;
+      outputs = channels;
     }
     if (ctx.state === 'suspended') {
       void ctx.resume();
@@ -107,7 +123,7 @@ export function createTankSound(tankId: SoundTankId) {
   }
 
   function startEngineLoop() {
-    if (disposed || !ctx || !output || engineSource) return;
+    if (disposed || !ctx || !outputs || engineSource) return;
     const engineBuf = buffers.get('engine');
     if (!engineBuf) return;
     engineGain = ctx.createGain();
@@ -116,12 +132,12 @@ export function createTankSound(tankId: SoundTankId) {
     engineSource.buffer = engineBuf;
     engineSource.loop = true;
     engineSource.connect(engineGain);
-    engineGain.connect(output);
+    engineGain.connect(outputs.vehicles);
     engineSource.start();
   }
 
   function startTurretLoop() {
-    if (disposed || !ctx || !output || turretSource) return;
+    if (disposed || !ctx || !outputs || turretSource) return;
     const turretBuf = buffers.get('turretTurn');
     if (!turretBuf) return;
     turretGain = ctx.createGain();
@@ -130,12 +146,12 @@ export function createTankSound(tankId: SoundTankId) {
     turretSource.buffer = turretBuf;
     turretSource.loop = true;
     turretSource.connect(turretGain);
-    turretGain.connect(output);
+    turretGain.connect(outputs.vehicles);
     turretSource.start();
   }
 
   function startCoaxLoop() {
-    if (disposed || !ctx || !output || coaxSource) return;
+    if (disposed || !ctx || !outputs || coaxSource) return;
     const buf = buffers.get('coaxLoop');
     if (!buf) return;
     const gain = ctx.createGain();
@@ -144,7 +160,7 @@ export function createTankSound(tankId: SoundTankId) {
     src.buffer = buf;
     src.loop = true;
     src.connect(gain);
-    gain.connect(output);
+    gain.connect(outputs.sfx);
     src.start();
     coaxSource = src;
     coaxGain = gain;
@@ -180,7 +196,7 @@ export function createTankSound(tankId: SoundTankId) {
   ) {
     if (volume <= 0.015) return;
     const audio = ensureContext();
-    if (!audio || !output) return;
+    if (!audio || !outputs) return;
     const buf = buffers.get(key);
     if (!buf) return;
     const src = audio.createBufferSource();
@@ -210,7 +226,7 @@ export function createTankSound(tankId: SoundTankId) {
       head.connect(gain);
     }
 
-    gain.connect(output);
+    gain.connect(key === 'engineStart' || key === 'engineStop' ? outputs.vehicles : outputs.sfx);
     src.start(audio.currentTime + delaySec);
   }
 
@@ -317,7 +333,7 @@ export function createTankSound(tankId: SoundTankId) {
 
     playVehicleToggle(entering: boolean) {
       const audio = ensureContext();
-      if (!audio || !output || disposed) return;
+      if (!audio || !outputs) return;
       const now = audio.currentTime;
       const osc = audio.createOscillator();
       const gain = audio.createGain();
@@ -327,7 +343,7 @@ export function createTankSound(tankId: SoundTankId) {
       gain.gain.setValueAtTime(0.18, now);
       gain.gain.exponentialRampToValueAtTime(0.001, now + 0.11);
       osc.connect(gain);
-      gain.connect(output);
+      gain.connect(outputs.vehicles);
       osc.start(now);
       osc.stop(now + 0.12);
     },
@@ -339,7 +355,7 @@ export function createTankSound(tankId: SoundTankId) {
       if (vol <= 0.015) return;
       lastFootstepTime = nowMs;
       const audio = ensureContext();
-      if (!audio || !output || disposed) return;
+      if (!audio || !outputs) return;
       const now = audio.currentTime;
       const osc = audio.createOscillator();
       const gain = audio.createGain();
@@ -357,7 +373,7 @@ export function createTankSound(tankId: SoundTankId) {
       } else {
         osc.connect(gain);
       }
-      gain.connect(output);
+      gain.connect(outputs.footsteps);
       osc.start(now);
       osc.stop(now + 0.065);
     },
@@ -366,7 +382,7 @@ export function createTankSound(tankId: SoundTankId) {
       const vol = 0.28 * distanceAtten(distance, 75);
       if (vol <= 0.015) return;
       const audio = ensureContext();
-      if (!audio || !output || disposed) return;
+      if (!audio || !outputs) return;
       const now = audio.currentTime;
       const osc = audio.createOscillator();
       const gain = audio.createGain();
@@ -384,7 +400,7 @@ export function createTankSound(tankId: SoundTankId) {
       } else {
         osc.connect(gain);
       }
-      gain.connect(output);
+      gain.connect(outputs.sfx);
       osc.start(now);
       osc.stop(now + 0.095);
     },
@@ -394,7 +410,7 @@ export function createTankSound(tankId: SoundTankId) {
       if (nowMs - lastRepairTickTime < 750) return;
       lastRepairTickTime = nowMs;
       const audio = ensureContext();
-      if (!audio || !output || disposed) return;
+      if (!audio || !outputs) return;
       const now = audio.currentTime;
       const osc = audio.createOscillator();
       const gain = audio.createGain();
@@ -404,7 +420,7 @@ export function createTankSound(tankId: SoundTankId) {
       gain.gain.setValueAtTime(0.045, now);
       gain.gain.exponentialRampToValueAtTime(0.001, now + 0.045);
       osc.connect(gain);
-      gain.connect(output);
+      gain.connect(outputs.sfx);
       osc.start(now);
       osc.stop(now + 0.05);
     },
@@ -413,7 +429,7 @@ export function createTankSound(tankId: SoundTankId) {
       const vol = 0.24 * distanceAtten(distance, 95);
       if (vol <= 0.015) return;
       const audio = ensureContext();
-      if (!audio || !output || disposed) return;
+      if (!audio || !outputs) return;
       const now = audio.currentTime;
       const osc = audio.createOscillator();
       const gain = audio.createGain();
@@ -431,7 +447,7 @@ export function createTankSound(tankId: SoundTankId) {
       } else {
         osc.connect(gain);
       }
-      gain.connect(output);
+      gain.connect(outputs.sfx);
       osc.start(now);
       osc.stop(now + 0.075);
     },
@@ -440,7 +456,7 @@ export function createTankSound(tankId: SoundTankId) {
       const vol = 0.38 * distanceAtten(distance, 125);
       if (vol <= 0.015) return;
       const audio = ensureContext();
-      if (!audio || !output || disposed) return;
+      if (!audio || !outputs) return;
       const now = audio.currentTime;
       const osc = audio.createOscillator();
       const gain = audio.createGain();
@@ -458,7 +474,7 @@ export function createTankSound(tankId: SoundTankId) {
       } else {
         osc.connect(gain);
       }
-      gain.connect(output);
+      gain.connect(outputs.sfx);
       osc.start(now);
       osc.stop(now + 0.27);
     },
@@ -467,6 +483,7 @@ export function createTankSound(tankId: SoundTankId) {
       disposed = true;
       coaxActive = false;
       unsubscribeVolume?.();
+      unsubscribeChannels?.();
       try {
         engineSource?.stop();
         turretSource?.stop();
@@ -477,7 +494,7 @@ export function createTankSound(tankId: SoundTankId) {
       }
       buffers.clear();
       ctx = null;
-      output = null;
+      outputs = null;
       engineSource = null;
       engineGain = null;
       turretSource = null;

@@ -20,6 +20,7 @@ export interface AiCommand {
   yawChange: number;
   nextPitch: number;
   fire: boolean;
+  smoke: boolean;
 }
 
 type TacticalRole = 'stack_lead' | 'stack_wing' | 'solo_flank' | 'defender';
@@ -329,7 +330,7 @@ export function computeAiCommand(
   if (!bot.alive) {
     brain.wasAlive = false;
     brain.spottedEnemyId = null;
-    return { throttle: 0, steer: 0, yawChange: 0, nextPitch: currentPitch, fire: false };
+    return { throttle: 0, steer: 0, yawChange: 0, nextPitch: currentPitch, fire: false, smoke: false };
   }
 
   if (!brain.wasAlive) {
@@ -631,5 +632,8 @@ export function computeAiCommand(
     yawChange = THREE.MathUtils.clamp(recenter, -maxStep, maxStep);
   }
 
-  return { throttle, steer, yawChange, nextPitch, fire };
+  const smoke = targetEnemy !== null && !bot.smoke.used && (
+    bot.hp <= bot.spec.maxHp / 2 || bot.engineDamaged || bot.leftTrackDamaged || bot.rightTrackDamaged
+  );
+  return { throttle, steer, yawChange, nextPitch, fire, smoke };
 }
