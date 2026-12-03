@@ -26,6 +26,7 @@ function PlantBatches({ layout, camera, zoomed }: {
 }) {
   const app = useApp();
   const boundsRef = useRef<{ x: number; z: number; near: Entity; far: Entity }[]>([]);
+  const lastView = useRef({ x: NaN, z: NaN, zoomed: false });
   const { asset: detailed } = useModel(SPRING);
   const { asset: distant } = useModel(SPRING_LOD);
   const { asset: rockOne } = useModel(NATURE_ROOT + 'Rock1.glb');
@@ -158,6 +159,7 @@ function PlantBatches({ layout, camera, zoomed }: {
       addDetail(poles, `Utility poles ${index}`, bucket, true, 0.01);
     }
     app.root.addChild(scene);
+    lastView.current.x = NaN;
 
     let disposed = false;
     const beforeDeviceTeardown = app.once('destroy', dispose);
@@ -182,6 +184,11 @@ function PlantBatches({ layout, camera, zoomed }: {
   useAppEvent('update', () => {
     const position = camera.current?.getPosition();
     if (!position) return;
+    const view = lastView.current;
+    if (position.x === view.x && position.z === view.z && zoomed === view.zoomed) return;
+    view.x = position.x;
+    view.z = position.z;
+    view.zoomed = zoomed;
     for (const { x, z, near, far } of boundsRef.current) {
       const radius = (zoomed ? 110 : 70) + (near.enabled ? 10 : 0);
       const dx = position.x - x;

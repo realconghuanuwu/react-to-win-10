@@ -1,6 +1,11 @@
 import * as THREE from 'three';
 import { CAPTURE_ZONES, getTerrainHeight, type CaptureId, type Faction } from './worldMap';
 
+export const DOMINATION_SCORE_LIMIT = 5000;
+// Two held points reach the target in about 18.5 minutes; three take about 12.3.
+export const POINTS_PER_ZONE_PER_SECOND = 2.25;
+const SCORE_EPSILON = 1e-7;
+
 export type ZoneOwner = 'neutral' | Faction;
 
 export interface ZoneState {
@@ -15,6 +20,9 @@ export interface ZoneState {
 }
 
 export interface DominationSnapshot {
+  sovietScore: number;
+  germanyScore: number;
+  // Ticket fields are consumed by older multiplayer clients.
   sovietTickets: number;
   germanyTickets: number;
   winner: Faction | null;
@@ -25,6 +33,8 @@ export interface DominationSnapshot {
     contested: boolean;
   }>;
 }
+
+export type IncomingDominationSnapshot = DominationSnapshot | Omit<DominationSnapshot, 'sovietScore' | 'germanyScore'>;
 
 const COLOR_NEUTRAL = new THREE.Color('#dfe4d2');
 const COLOR_SOVIET = new THREE.Color('#4fa3ff');
@@ -106,26 +116,15 @@ export function createDominationSystem(scene: THREE.Scene) {
     return { ringMat, flagMat, flag, y };
   });
 
-  let sovietTickets = 1000;
-  let germanyTickets = 1000;
+  let sovietScore = 0;
+  let germanyScore = 0;
   let winner: Faction | null = null;
 
   return {
     zones,
 
-    getTickets() {
-      return { soviet: sovietTickets, germany: germanyTickets, winner };
-    },
-
-    awardKill(killerFaction: Faction) {
-      if (winner) return;
-      if (killerFaction === 'soviet') {
-        germanyTickets = Math.max(0, germanyTickets - 35);
-      } else {
-        sovietTickets = Math.max(0, sovietTickets - 35);
-      }
-      if (sovietTickets <= 0) winner = 'germany';
-      else if (germanyTickets <= 0) winner = 'soviet';
+    get winner() {
+      return winner;
     },
 
     update(dt: number, units: ReadonlyArray<{ x: number; z: number; faction: Faction; alive: boolean }>) {
@@ -136,6 +135,9 @@ export function createDominationSystem(scene: THREE.Scene) {
 
       for (let i = 0; i < zones.length; i++) {
         const zone = zones[i];
+        if (zone.owner === 'soviet') sovietOwned++;
+        else if (zone.owner === 'germany') germanyOwned++;
+
         let sovietCount = 0;
         let germanyCount = 0;
         for (const u of units) {
@@ -161,9 +163,6 @@ export function createDominationSystem(scene: THREE.Scene) {
           }
         }
 
-        if (zone.owner === 'soviet') sovietOwned++;
-        else if (zone.owner === 'germany') germanyOwned++;
-
         const col = ownerColor(zone.owner);
         visuals[i].ringMat.color.copy(col);
         visuals[i].flagMat.color.copy(col);
@@ -171,22 +170,32 @@ export function createDominationSystem(scene: THREE.Scene) {
         visuals[i].flag.position.y = visuals[i].y + 1.8 + flagHeightRatio * 2.0;
       }
 
-      // Ticket bleed based on zone advantage
-      const diff = sovietOwned - germanyOwned;
-      if (diff > 0) {
-        germanyTickets = Math.max(0, germanyTickets - diff * 3.2 * dt);
-      } else if (diff < 0) {
-        sovietTickets = Math.max(0, sovietTickets - Math.abs(diff) * 3.2 * dt);
+      // Both sides can score in the same tick. A simultaneous finish goes to overtime.
+      if (sovietScore === DOMINATION_SCORE_LIMIT && germanyScore === DOMINATION_SCORE_LIMIT) {
+        if (sovietOwned !== germanyOwned) winner = sovietOwned > germanyOwned ? 'soviet' : 'germany';
+        return;
       }
+      const sovietRate = sovietOwned * POINTS_PER_ZONE_PER_SECOND;
+      const germanyRate = germanyOwned * POINTS_PER_ZONE_PER_SECOND;
+      const sovietFinish = sovietRate ? (DOMINATION_SCORE_LIMIT - sovietScore) / sovietRate : Infinity;
+      const germanyFinish = germanyRate ? (DOMINATION_SCORE_LIMIT - germanyScore) / germanyRate : Infinity;
+      const scoringTime = Math.min(dt, sovietFinish, germanyFinish);
+      sovietScore += sovietRate * scoringTime;
+      germanyScore += germanyRate * scoringTime;
 
-      if (sovietTickets <= 0) winner = 'germany';
-      else if (germanyTickets <= 0) winner = 'soviet';
+      const sovietReached = sovietFinish <= scoringTime + SCORE_EPSILON;
+      const germanyReached = germanyFinish <= scoringTime + SCORE_EPSILON;
+      if (sovietReached) sovietScore = DOMINATION_SCORE_LIMIT;
+      if (germanyReached) germanyScore = DOMINATION_SCORE_LIMIT;
+      if (sovietReached !== germanyReached) winner = sovietReached ? 'soviet' : 'germany';
     },
 
     snapshot(): DominationSnapshot {
       return {
-        sovietTickets: Math.ceil(sovietTickets),
-        germanyTickets: Math.ceil(germanyTickets),
+        sovietScore: Math.min(DOMINATION_SCORE_LIMIT, Math.floor(sovietScore + SCORE_EPSILON)),
+        germanyScore: Math.min(DOMINATION_SCORE_LIMIT, Math.floor(germanyScore + SCORE_EPSILON)),
+        sovietTickets: Math.ceil(1000 * (1 - germanyScore / DOMINATION_SCORE_LIMIT)),
+        germanyTickets: Math.ceil(1000 * (1 - sovietScore / DOMINATION_SCORE_LIMIT)),
         winner,
         zones: zones.map((z) => ({
           id: z.id,
@@ -197,9 +206,13 @@ export function createDominationSystem(scene: THREE.Scene) {
       };
     },
 
-    applySnapshot(snap: DominationSnapshot) {
-      sovietTickets = snap.sovietTickets;
-      germanyTickets = snap.germanyTickets;
+    applySnapshot(snap: IncomingDominationSnapshot) {
+      sovietScore = 'sovietScore' in snap
+        ? snap.sovietScore
+        : (1 - snap.germanyTickets / 1000) * DOMINATION_SCORE_LIMIT;
+      germanyScore = 'germanyScore' in snap
+        ? snap.germanyScore
+        : (1 - snap.sovietTickets / 1000) * DOMINATION_SCORE_LIMIT;
       winner = snap.winner;
       for (let i = 0; i < zones.length; i++) {
         const incoming = snap.zones.find((z) => z.id === zones[i].id);
@@ -216,8 +229,8 @@ export function createDominationSystem(scene: THREE.Scene) {
     },
 
     reset() {
-      sovietTickets = 1000;
-      germanyTickets = 1000;
+      sovietScore = 0;
+      germanyScore = 0;
       winner = null;
       for (let i = 0; i < zones.length; i++) {
         zones[i].owner = 'neutral';

@@ -8,6 +8,8 @@ import { createPlayCanvasGroundCover } from './playCanvasGroundCover';
 import { createPlayCanvasTerrain } from './playCanvasTerrain';
 import PlayCanvasPlantBatches from './PlayCanvasPlantBatches';
 import { PlayCanvasRangeTank } from './PlayCanvasRangeTank';
+import { hasCoarsePointer } from './renderBudget';
+import { usePlayCanvasRenderBudget } from './usePlayCanvasRenderBudget';
 import { getTerrainHeight } from './worldMap';
 
 const FOV = { 1: 42, 2: 22, 4: 12, 8: 7 } as const;
@@ -15,6 +17,7 @@ const VIEWS = [1, 2, 4, 8] as const;
 type Zoom = (typeof VIEWS)[number];
 const VIEW_TARGET = { x: -26, z: -53 };
 const CANVAS_STYLE = { display: 'block', width: '100%', height: '100%' };
+const TOUCH_GRAPHICS = { antialias: false };
 
 function Terrain({ camera, zoom, layout }: {
   camera: React.RefObject<PlayCanvasEntity | null>;
@@ -56,8 +59,9 @@ function RuralBuildings() {
   return asset ? <Gltf asset={asset} /> : null;
 }
 
-function RangeView({ zoom }: { zoom: Zoom }) {
+function RangeView({ zoom, touchGraphics }: { zoom: Zoom; touchGraphics: boolean }) {
   const app = useApp();
+  usePlayCanvasRenderBudget(1.25);
   const camera = useRef<PlayCanvasEntity>(null);
   const [layout] = useState(createNatureLayout);
 
@@ -66,13 +70,6 @@ function RangeView({ zoom }: { zoom: Zoom }) {
     app.scene.fog.type = FOG_EXP2;
     app.scene.fog.color.fromString('#cbd1cf');
     app.scene.fog.density = 0.0028;
-    const canvas = app.graphicsDevice.canvas as HTMLCanvasElement;
-    const observer = new ResizeObserver(() => {
-      app.graphicsDevice.maxPixelRatio = Math.min(window.devicePixelRatio || 1, 1.25);
-      app.updateCanvasSize();
-    });
-    observer.observe(canvas);
-    return () => observer.disconnect();
   }, [app]);
 
   useAppEvent('update', () => {
@@ -94,7 +91,7 @@ function RangeView({ zoom }: { zoom: Zoom }) {
       <Entity name="Battlefield sun" rotation={[32, 19, -35]}>
         <Light
           type="directional" color="#f4f2e8" intensity={1.95} castShadows
-          shadowResolution={1024} shadowDistance={80} shadowBias={0.25} normalOffsetBias={0.065}
+          shadowResolution={touchGraphics ? 512 : 1024} shadowDistance={80} shadowBias={0.25} normalOffsetBias={0.065}
         />
       </Entity>
       <PlayCanvasRangeTank id="t34" x={-29} z={-98} yaw={76} controllable />
@@ -105,13 +102,17 @@ function RangeView({ zoom }: { zoom: Zoom }) {
 
 export default function PlayCanvasFieldPreview() {
   const [zoom, setZoom] = useState<Zoom>(1);
+  const [touchGraphics] = useState(hasCoarsePointer);
 
   return (
     <section className="compact-field" aria-label="Compact Field renderer comparison">
       <div className="stage">
         <div className="viewport">
-          <Application style={CANVAS_STYLE}>
-            <RangeView zoom={zoom} />
+          <Application
+            style={CANVAS_STYLE} autoRender={!touchGraphics}
+            graphicsDeviceOptions={touchGraphics ? TOUCH_GRAPHICS : undefined}
+          >
+            <RangeView zoom={zoom} touchGraphics={touchGraphics} />
           </Application>
         </div>
         <div className="playcanvas-preview-controls">

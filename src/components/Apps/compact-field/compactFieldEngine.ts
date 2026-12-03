@@ -25,6 +25,7 @@ import type {
   WorldStatePacket,
 } from './multiplayerTypes';
 import { createRangeShots } from './rangeShots';
+import { createRenderBudget, hasCoarsePointer, renderPixelRatio, TOUCH_FRAME_LIMIT, TOUCH_PIXEL_RATIO } from './renderBudget';
 import { createTankSound } from './sound';
 import { TANK_SPECS, TankActor, type ArmorZone, type TankId } from './tankActor';
 import { createTankWrecks } from './tankWrecks';
@@ -224,9 +225,13 @@ export function createCompactField({
   onHostTreeKnock,
   onClientInput,
 }: FieldOptions) {
+  const touchGraphics = hasCoarsePointer();
+  const renderBudget = createRenderBudget();
+  const pixelRatioLimit = touchGraphics ? TOUCH_PIXEL_RATIO : 1.25;
+  let matchReady = false;
   let renderer: THREE.WebGLRenderer;
   try {
-    renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    renderer = new THREE.WebGLRenderer({ antialias: !touchGraphics, powerPreference: 'high-performance' });
   } catch {
     onStatus('webgl-error');
     return;
@@ -264,8 +269,8 @@ export function createCompactField({
   let pendingFullSync: FullSyncPacket | null = initialFullSync;
 
   const controller = new AbortController();
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.25));
   renderer.shadowMap.enabled = true;
+  renderer.shadowMap.autoUpdate = !touchGraphics;
   renderer.shadowMap.type = THREE.PCFShadowMap;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.0;
@@ -273,13 +278,15 @@ export function createCompactField({
 
   const scene = new THREE.Scene();
   const occlusion = createViewportOcclusion(renderer, scene);
+  let lastShadowUpdate = -Infinity;
   scene.background = new THREE.Color('#cbd1cf');
   scene.fog = new THREE.FogExp2('#cbd1cf', 0.0028);
   scene.add(new THREE.HemisphereLight('#e9eeed', '#4c533c', 1.9));
 
   const sun = new THREE.DirectionalLight('#f4f2e8', 1.95);
   sun.castShadow = true;
-  sun.shadow.mapSize.set(1024, 1024);
+  const shadowSize = touchGraphics ? 512 : 1024;
+  sun.shadow.mapSize.set(shadowSize, shadowSize);
   sun.shadow.camera.left = sun.shadow.camera.bottom = -20;
   sun.shadow.camera.right = sun.shadow.camera.top = 20;
   sun.shadow.camera.near = 1;
@@ -1021,7 +1028,7 @@ export function createCompactField({
     syncSun();
     frameCamera(1, 0);
     emitHud();
-    occlusion.render(camera);
+    renderScene(true);
   }
 
   function raymarchTerrain(ray: THREE.Ray, maxDist: number): number | null {
@@ -1181,7 +1188,7 @@ export function createCompactField({
   function flushClientInput(force = false) {
     if (networkRole !== 'client' || !onClientInput || !player) return;
     const inputActive = isActive() && !document.hidden;
-    const winner = domination.getTickets().winner;
+    const winner = domination.winner;
     const inTank = isPlayerInTank();
     const myAlive = localInfantry ? localInfantry.alive : player.alive;
     const canMove = inputActive && !winner && myAlive && (!inTank || (engineOn && fuelLevel > 0));
@@ -1262,7 +1269,7 @@ export function createCompactField({
 
   function fireCannon(): boolean {
     if (!isPlayerInTank() || !player || !player.alive || player.reloadLeft > 0 || !isActive() || document.hidden) return false;
-    if (domination.getTickets().winner) return false;
+    if (domination.winner) return false;
 
     const { origin, direction } = player.getMuzzleWorld();
     player.reloadLeft = player.spec.reloadSeconds;
@@ -1285,7 +1292,7 @@ export function createCompactField({
     if (!isPlayerInTank() || !player || !player.alive || coaxOverheated || coaxCooldown > 0 || !isActive() || document.hidden) {
       return false;
     }
-    if (domination.getTickets().winner) return false;
+    if (domination.winner) return false;
 
     const { origin, direction } = player.getMuzzleWorld();
     const spread = 0.0055;
@@ -1308,7 +1315,7 @@ export function createCompactField({
     if (!localInfantry || !localInfantry.alive || localInfantry.inVehicleId !== null || !isActive() || document.hidden) {
       return false;
     }
-    if (domination.getTickets().winner) return false;
+    if (domination.winner) return false;
     if (localInfantry.isRepairingVisual) cancelRepair();
 
     // Face aim direction when firing
@@ -1396,13 +1403,17 @@ export function createCompactField({
     return fireCannon();
   }
 
-  function resize() {
+  function resizeDrawingBuffer() {
     const { clientWidth: width, clientHeight: height } = viewport;
-    if (!width || !height) return;
+    if (!width || !height) return false;
     camera.aspect = width / height;
     updateFov();
-    renderer.setSize(width, height, false);
-    occlusion.render(camera);
+    renderer.setDrawingBufferSize(width, height, renderPixelRatio(width, height, pixelRatioLimit, renderBudget.scale));
+    return true;
+  }
+
+  function resize() {
+    if (resizeDrawingBuffer()) renderScene();
   }
 
   resize();
@@ -1582,7 +1593,7 @@ export function createCompactField({
       const sprint = input ? input.sprint : false;
       inf.step(dt, fwd, strafe, camYaw, sprint, queryCollidersWithWrecks, tanks, infantryList);
 
-      if (input && !domination.getTickets().winner) {
+      if (input && !domination.winner) {
         const aimVec = new THREE.Vector3(input.aimX, input.aimY, input.aimZ);
         if (input.infantryWeapon === 'at4' && input.fireSeq > runtime.lastFireSeq) {
           runtime.lastFireSeq = input.fireSeq;
@@ -1681,7 +1692,7 @@ export function createCompactField({
 
       if (input.fireSeq > runtime.lastFireSeq) {
         runtime.lastFireSeq = input.fireSeq;
-        if (tank.reloadLeft <= 0 && !domination.getTickets().winner) {
+        if (tank.reloadLeft <= 0 && !domination.winner) {
           const { origin, direction } = tank.getMuzzleWorld();
           tank.reloadLeft = tank.spec.reloadSeconds;
           tank.triggerRecoil(1);
@@ -1689,7 +1700,7 @@ export function createCompactField({
           const sp = getSpatialAudio(origin);
           sound.playFire(tank.spec.id, sp.distance, sp.pan);
         }
-      } else if (input.activeWeapon === 'coax' && input.fireCoaxHeld && !runtime.coaxOverheated && runtime.coaxCooldown <= 0 && !domination.getTickets().winner) {
+      } else if (input.activeWeapon === 'coax' && input.fireCoaxHeld && !runtime.coaxOverheated && runtime.coaxCooldown <= 0 && !domination.winner) {
         const { origin, direction } = tank.getMuzzleWorld();
         const spread = 0.0055;
         const shotDir = direction
@@ -1704,8 +1715,17 @@ export function createCompactField({
     }
   }
 
-  function renderFrame(now: number) {
+  function renderScene(refreshShadows = false, now = performance.now()) {
+    // Reuse the last shadow map between refreshes on touch devices.
+    if (touchGraphics && (refreshShadows || now - lastShadowUpdate >= 2000 / TOUCH_FRAME_LIMIT - 2)) {
+      renderer.shadowMap.needsUpdate = true;
+      lastShadowUpdate = now;
+    }
     occlusion.render(camera);
+  }
+
+  function renderFrame(now: number) {
+    renderScene(false, now);
     fpsFrames++;
     const elapsedMs = now - fpsWindowStart;
     if (elapsedMs >= 500) {
@@ -1721,7 +1741,10 @@ export function createCompactField({
   renderer.setAnimationLoop((now) => {
     if (!player || !battlefield) return;
     if (networkRole === 'offline' && (!isActive() || document.hidden)) {
-      if (previousFrame !== undefined) stop();
+      if (previousFrame !== undefined) {
+        stop();
+        renderBudget.resetTiming();
+      }
       previousFrame = undefined;
       nextFrameAt = undefined;
       return;
@@ -1743,10 +1766,14 @@ export function createCompactField({
       sound.setCoaxFiring(false);
     }
 
-    const dt = previousFrame === undefined ? 0 : Math.min((now - previousFrame) / 1000, 0.05);
+    const frameMs = previousFrame === undefined ? 0 : now - previousFrame;
+    if (matchReady && inputActive && frameMs > 0 && renderBudget.sample(frameMs, 1000 / frameIntervalMs)) {
+      resizeDrawingBuffer();
+    }
+    const dt = Math.min(frameMs / 1000, 0.05);
     previousFrame = now;
 
-    const winner = domination.getTickets().winner;
+    const winner = domination.winner;
     const myFaction = player.faction;
     const enemyRoots = tanks.filter((t) => t.alive && t.faction !== myFaction).map((t) => t.root);
 
@@ -1941,12 +1968,12 @@ export function createCompactField({
         }
       }
       battlefield.update(now * 0.001, dt, player.alive ? [player] : undefined, camera.position, zoomed);
-      if (player.alive) updateBarrelReadout(enemyRoots);
       renderFrame(now);
 
       hudTimer += dt;
       if (hudTimer >= 0.05) {
         hudTimer = 0;
+        if (player.alive && onMatchUpdate) updateBarrelReadout(enemyRoots);
         emitHud();
       }
       return;
@@ -2175,7 +2202,7 @@ export function createCompactField({
             }
             const hasHumanOwner = infantryList.some((inf) => inf.assignedTankId === hit.victim.id);
             hit.victim.occupiedBy = hasHumanOwner ? null : 'ai';
-            domination.awardKill(hit.attackerFaction);
+
             killfeed.unshift({
               id: killSeq++,
               killer: attacker?.name ?? hit.attackerFaction,
@@ -2254,7 +2281,7 @@ export function createCompactField({
           const attacker = tanks.find((t) => t.id === infHit.attackerId);
           if (infHit.killed) {
             if (attacker) attacker.kills++;
-            domination.awardKill(infHit.attackerFaction);
+
             killfeed.unshift({
               id: killSeq++,
               killer: attacker?.name ?? infHit.attackerFaction,
@@ -2269,7 +2296,7 @@ export function createCompactField({
         },
       );
 
-      // 4. Domination capture zones & ticket bleed (paused in debug mode)
+      // 4. Domination capture zones and score (paused in debug mode)
       if (mapMode !== 'debug') {
         const capUnits = [
           ...tanks.filter((t) => t.occupiedBy !== null).map((t) => ({ x: t.pose.x, z: t.pose.z, faction: t.faction, alive: t.alive })),
@@ -2296,7 +2323,6 @@ export function createCompactField({
       }
     }
     battlefield.update(now * 0.001, dt, tanks, camera.position, zoomed);
-    if (player.alive) updateBarrelReadout(enemyRoots);
     renderFrame(now);
 
     if (networkRole === 'host' && dt > 0) {
@@ -2321,6 +2347,7 @@ export function createCompactField({
     hudTimer += dt;
     if (hudTimer >= 0.05) {
       hudTimer = 0;
+      if (player.alive && onMatchUpdate) updateBarrelReadout(enemyRoots);
       emitHud();
     }
   });
@@ -2583,6 +2610,7 @@ export function createCompactField({
     onLoadProgress?.(100, 'Ready for deployment');
     await nextFrame();
     if (controller.signal.aborted) return;
+    matchReady = true;
     onStatus('ready');
   }
 
@@ -2644,6 +2672,7 @@ export function createCompactField({
     reset: resetMatch,
     setFpsLimit(limit: FpsLimit) {
       frameIntervalMs = 1000 / limit;
+      renderBudget.resetTiming();
       nextFrameAt = undefined;
     },
     orbit(dx: number, dy: number) {
@@ -2676,7 +2705,7 @@ export function createCompactField({
       if (zoomed) zoomed = false;
       updateFov();
       frameCamera(1, 0);
-      occlusion.render(camera);
+      renderScene();
       onViewChange?.(viewMode, zoomed);
       emitHud();
       return viewMode;
@@ -2692,7 +2721,7 @@ export function createCompactField({
           }
           updateFov();
           frameCamera(1, 0);
-          occlusion.render(camera);
+          renderScene();
           onViewChange?.(infantryAimMode === 'ads' ? '1p' : '3p', infantryAimMode !== 'noscope');
           emitHud();
           return infantryAimMode !== 'noscope';
@@ -2702,7 +2731,7 @@ export function createCompactField({
       zoomed = !zoomed;
       updateFov();
       frameCamera(1, 0);
-      occlusion.render(camera);
+      renderScene();
       onViewChange?.(viewMode, zoomed);
       emitHud();
       return zoomed;
@@ -2797,7 +2826,7 @@ export function createCompactField({
     },
     toggleEnterExitVehicle() {
       if (!localInfantry || !localInfantry.alive || !isActive()) return;
-      if (domination.getTickets().winner) return;
+      if (domination.winner) return;
 
       if (localInfantry.inVehicleId !== null) {
         const tank = tanks.find((t) => t.id === localInfantry!.inVehicleId);

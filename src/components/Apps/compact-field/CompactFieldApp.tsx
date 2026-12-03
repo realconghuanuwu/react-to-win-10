@@ -16,9 +16,11 @@ import {
   type ViewMode,
 } from './compactFieldEngine';
 import { DeltaForceReticle } from './DeltaForceReticle';
+import { DOMINATION_SCORE_LIMIT } from './domination';
 import { HangarScene } from './HangarScene';
 import { MultiplayerPanel } from './MultiplayerPanel';
 import { TacticalMinimap } from './TacticalMinimap';
+import { hasCoarsePointer, TOUCH_FRAME_LIMIT } from './renderBudget';
 import { TouchBattleControls } from './TouchBattleControls';
 import { useCompactFieldMultiplayer } from './useCompactFieldMultiplayer';
 import './compactField.css';
@@ -98,13 +100,15 @@ type HangarMode = 'single' | 'multiplayer' | 'debug';
 
 const SENSITIVITY_STORAGE_KEY = 'compact-field-mouse-sensitivity';
 const FPS_LIMIT_STORAGE_KEY = 'compact-field-fps-limit';
+const SCORE_TARGET = DOMINATION_SCORE_LIMIT.toLocaleString('en-US');
 
 function loadFpsLimit(): FpsLimit {
+  const fallback = hasCoarsePointer() ? TOUCH_FRAME_LIMIT : DEFAULT_FPS_LIMIT;
   try {
     const stored = Number(window.localStorage.getItem(FPS_LIMIT_STORAGE_KEY));
-    return FPS_LIMITS.find((limit) => limit === stored) ?? DEFAULT_FPS_LIMIT;
+    return FPS_LIMITS.find((limit) => limit === stored) ?? fallback;
   } catch {
-    return DEFAULT_FPS_LIMIT;
+    return fallback;
   }
 }
 
@@ -758,34 +762,42 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
 
         {started && hud && (
           <div className="battle-topbar">
-            <div className="topbar-team soviet" title="Soviet Tickets">
+            <div className="topbar-team soviet" title="Soviet score">
               <span className="topbar-team-tag">SU</span>
-              <b>{hud.domination.sovietTickets}</b>
-              <div className="topbar-ticket-track">
-                <i style={{ width: `${Math.max(0, Math.min(100, (hud.domination.sovietTickets / 1000) * 100))}%` }} />
+              <b>{hud.domination.sovietScore}</b>
+              <div className="topbar-score-track">
+                <i style={{ width: `${hud.domination.sovietScore / DOMINATION_SCORE_LIMIT * 100}%` }} />
               </div>
             </div>
 
-            <div className="capture-strip" aria-label="Capture point status">
-              {hud.domination.zones.map((z) => (
-                <div
-                  key={z.id}
-                  className={`cap-badge owner-${z.owner}${z.contested ? ' contested' : ''}`}
-                  title={`Capture point ${z.id}: ${z.owner}`}
-                >
-                  <span>{z.id}</span>
-                  <div className="cap-progress">
-                    <i style={{ width: `${Math.abs(z.progress)}%` }} />
+            <div className="topbar-objectives">
+              <div className="capture-strip" aria-label="Capture point status">
+                {hud.domination.zones.map((z) => (
+                  <div
+                    key={z.id}
+                    className={`cap-badge owner-${z.owner}${z.contested ? ' contested' : ''}`}
+                    title={`Capture point ${z.id}: ${z.owner}`}
+                  >
+                    <span>{z.id}</span>
+                    <div className="cap-progress">
+                      <i style={{ width: `${Math.abs(z.progress)}%` }} />
+                    </div>
                   </div>
-                </div>
-              ))}
+                ))}
+              </div>
+              <span className="topbar-score-target">
+                {!winner && hud.domination.sovietScore === DOMINATION_SCORE_LIMIT
+                  && hud.domination.germanyScore === DOMINATION_SCORE_LIMIT
+                  ? 'Overtime'
+                  : `First to ${SCORE_TARGET}`}
+              </span>
             </div>
 
-            <div className="topbar-team germany" title="Germany Tickets">
-              <div className="topbar-ticket-track">
-                <i style={{ width: `${Math.max(0, Math.min(100, (hud.domination.germanyTickets / 1000) * 100))}%` }} />
+            <div className="topbar-team germany" title="Germany score">
+              <div className="topbar-score-track">
+                <i style={{ width: `${hud.domination.germanyScore / DOMINATION_SCORE_LIMIT * 100}%` }} />
               </div>
-              <b>{hud.domination.germanyTickets}</b>
+              <b>{hud.domination.germanyScore}</b>
               <span className="topbar-team-tag">DE</span>
             </div>
 
@@ -1469,14 +1481,14 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
                   const teamEntries = (hud.scoreboard ?? [])
                     .filter((entry) => entry.faction === teamFaction)
                     .sort((a, b) => b.kills - a.kills || a.deaths - b.deaths);
-                  const teamTickets = teamFaction === 'soviet'
-                    ? hud.domination.sovietTickets
-                    : hud.domination.germanyTickets;
+                  const teamScore = teamFaction === 'soviet'
+                    ? hud.domination.sovietScore
+                    : hud.domination.germanyScore;
                   return (
                     <div key={teamFaction} className={`scoreboard-team ${teamFaction}`}>
                       <div className="scoreboard-team-title">
                         <span>{teamFaction === 'soviet' ? 'SOVIET · T-34' : 'GERMANY · TIGER I'}</span>
-                        <span>{teamTickets}</span>
+                        <span>{teamScore} / {SCORE_TARGET}</span>
                       </div>
                       <table className="scoreboard-table">
                         <thead>

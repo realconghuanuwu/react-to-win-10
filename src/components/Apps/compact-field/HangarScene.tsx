@@ -7,8 +7,10 @@ import {
   type Entity as PlayCanvasEntity,
 } from 'playcanvas';
 import { prefetchGltfModels } from './gltfCache';
+import { hasCoarsePointer } from './renderBudget';
 import { INFANTRY_SPECS, INFANTRY_WEAPON_URLS } from './infantryActor';
 import { TANK_SPECS } from './tankActor';
+import { usePlayCanvasRenderBudget } from './usePlayCanvasRenderBudget';
 import type { Faction } from './worldMap';
 
 type ModelStatus = 'ready' | 'error';
@@ -17,6 +19,7 @@ const BASE = import.meta.env.BASE_URL;
 const PILLARS = [[-6.5, -6.5], [6.5, -6.5], [-7.5, 1.5], [7.5, 1.5]];
 const CANVAS_STYLE = { width: '100%', height: '100%', display: 'block', touchAction: 'none' };
 const GRAPHICS_OPTIONS = { antialias: true, powerPreference: 'high-performance' } as const;
+const TOUCH_GRAPHICS_OPTIONS = { ...GRAPHICS_OPTIONS, antialias: false };
 
 function HangarOrbit() {
   const app = useApp();
@@ -29,11 +32,6 @@ function HangarOrbit() {
   useEffect(() => {
     const canvas = app.graphicsDevice.canvas as HTMLCanvasElement;
     const state = orbit.current;
-    const observer = new ResizeObserver(() => {
-      app.graphicsDevice.maxPixelRatio = Math.min(window.devicePixelRatio || 1, 2);
-      app.updateCanvasSize();
-    });
-    observer.observe(canvas);
     const down = (event: PointerEvent) => {
       if (event.button !== 0 || state.pointer !== -1) return;
       state.pointer = event.pointerId;
@@ -65,7 +63,6 @@ function HangarOrbit() {
     canvas.addEventListener('lostpointercapture', end, { signal });
     canvas.addEventListener('wheel', wheel, { passive: false, signal });
     return () => {
-      observer.disconnect();
       listeners.abort();
     };
   }, [app]);
@@ -136,8 +133,11 @@ function HangarTank({ url, onStatus }: { url: string; onStatus: (status: ModelSt
   return <Entity name="Hangar tank display" ref={model}>{asset && <Gltf asset={asset} />}</Entity>;
 }
 
-function HangarStage({ url, onStatus }: { url: string; onStatus: (status: ModelStatus) => void }) {
+function HangarStage({ url, onStatus, touchGraphics }: {
+  url: string; onStatus: (status: ModelStatus) => void; touchGraphics: boolean;
+}) {
   const app = useApp();
+  usePlayCanvasRenderBudget(2);
   const [materials, setMaterials] = useState<{
     floor: StandardMaterial; pad: StandardMaterial; pillar: StandardMaterial; ring: StandardMaterial;
   } | null>(null);
@@ -189,7 +189,7 @@ function HangarStage({ url, onStatus }: { url: string; onStatus: (status: ModelS
       <Entity name="Hangar key light" rotation={[34, 27, -27]}>
         <Light
           type="directional" color="#fff1dc" intensity={2.3} castShadows
-          shadowResolution={1024} shadowDistance={22} shadowBias={0.25} normalOffsetBias={0.07}
+          shadowResolution={touchGraphics ? 512 : 1024} shadowDistance={22} shadowBias={0.25} normalOffsetBias={0.07}
         />
       </Entity>
       <Entity name="Hangar rim light" rotation={[-42, 0, 53]}>
@@ -222,6 +222,7 @@ function HangarStage({ url, onStatus }: { url: string; onStatus: (status: ModelS
 }
 
 export function HangarScene({ faction }: { faction: Faction }) {
+  const [touchGraphics] = useState(hasCoarsePointer);
   const url = BASE + (faction === 'soviet' ? TANK_SPECS.t34.url : TANK_SPECS.tiger1.url);
   const [result, setResult] = useState<{ url: string; status: ModelStatus }>();
   const onStatus = useCallback((status: ModelStatus) => setResult({ url, status }), [url]);
@@ -243,8 +244,11 @@ export function HangarScene({ faction }: { faction: Faction }) {
 
   return (
     <div className="hangar-viewport" aria-label="3D tank hangar">
-      <Application graphicsDeviceOptions={GRAPHICS_OPTIONS} maxDeltaTime={0.05} style={CANVAS_STYLE}>
-        <HangarStage url={url} onStatus={onStatus} />
+      <Application
+        graphicsDeviceOptions={touchGraphics ? TOUCH_GRAPHICS_OPTIONS : GRAPHICS_OPTIONS}
+        autoRender={!touchGraphics} maxDeltaTime={0.05} style={CANVAS_STYLE}
+      >
+        <HangarStage url={url} onStatus={onStatus} touchGraphics={touchGraphics} />
       </Application>
       {status !== 'ready' && (
         <div className="hangar-loading-pill">

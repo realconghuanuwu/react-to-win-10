@@ -41,6 +41,8 @@ export function createViewportOcclusion(renderer: THREE.WebGLRenderer, scene: TH
   const lastProjection = new THREE.Matrix4();
   const lastPosition = new THREE.Vector3();
   const lastRotation = new THREE.Quaternion();
+  let lastWidth = 0;
+  let lastHeight = 0;
   let view = 0;
   let nextTarget = 0;
 
@@ -85,10 +87,14 @@ export function createViewportOcclusion(renderer: THREE.WebGLRenderer, scene: TH
       }
 
       camera.updateMatrixWorld();
-      const viewChanged = view === 0 || !lastProjection.equals(camera.projectionMatrix)
+      const { width, height } = renderer.domElement;
+      const viewChanged = view === 0 || width !== lastWidth || height !== lastHeight
+        || !lastProjection.equals(camera.projectionMatrix)
         || lastPosition.distanceToSquared(camera.position) > 0.05 ** 2
         || Math.abs(lastRotation.dot(camera.quaternion)) < MAX_ROTATION_CHANGE_DOT;
       if (viewChanged) {
+        lastWidth = width;
+        lastHeight = height;
         lastProjection.copy(camera.projectionMatrix);
         lastPosition.copy(camera.position);
         lastRotation.copy(camera.quaternion);

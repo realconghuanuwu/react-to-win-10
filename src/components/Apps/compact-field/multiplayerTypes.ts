@@ -1,4 +1,4 @@
-import type { DominationSnapshot } from './domination';
+import type { IncomingDominationSnapshot } from './domination';
 import type { InfantryNetSnapshot, InfantryStance, InfantryWeaponSlot } from './infantryActor';
 import type { ArmorZone, TankId, TankNetSnapshot } from './tankActor';
 import type { WreckSnapshot } from './tankWrecks';
@@ -43,7 +43,7 @@ export interface WorldStatePacket {
   ackInputSeqs?: Record<string, number>;
   tanks: TankNetSnapshot[];
   infantry: InfantryNetSnapshot[];
-  domination: DominationSnapshot;
+  domination: IncomingDominationSnapshot;
 }
 
 export interface ShotFiredPacket {
@@ -94,7 +94,7 @@ export interface FullSyncPacket {
   slots: BattleSlot[];
   tanks: TankNetSnapshot[];
   infantry: InfantryNetSnapshot[];
-  domination: DominationSnapshot;
+  domination: IncomingDominationSnapshot;
   killfeed: Array<{ id: number; killer: string; victim: string; killerFaction: Faction }>;
   knockedPlants: number[];
   wrecks: WreckSnapshot[];

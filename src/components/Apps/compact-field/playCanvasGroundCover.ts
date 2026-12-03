@@ -130,17 +130,25 @@ export function createPlayCanvasGroundCover(device: GraphicsDevice, layout: Retu
   addCover(grassBuckets, grassShape(32, 1), grassShape(8, 3), createCoverMaterial(0.032, 0.02, 0.18));
   addCover(wheatBuckets, wheatShape(16, 1), wheatShape(5, 2.5), createCoverMaterial(0.048, 0.04, 0.36));
 
+  let lastX = NaN;
+  let lastZ = NaN;
+  let lastZoomed = false;
   return {
     entity,
     update(time: number, camera: Vec3, zoomed: boolean) {
       for (const material of materials) material.setParameter('coverTime', time);
+      if (camera.x === lastX && camera.z === lastZ && zoomed === lastZoomed) return;
+      lastX = camera.x;
+      lastZ = camera.z;
+      lastZoomed = zoomed;
       const half = GROUND_COVER_CHUNK_SIZE / 2;
       const range = zoomed ? 75 : 42;
       for (const { x, z, instance, near, far } of chunks) {
         const dx = Math.max(0, Math.abs(camera.x - x) - half);
         const dz = Math.max(0, Math.abs(camera.z - z) - half);
         const limit = range + (instance.mesh === near ? 5 : 0);
-        instance.mesh = dx * dx + dz * dz <= limit * limit ? near : far;
+        const mesh = dx * dx + dz * dz <= limit * limit ? near : far;
+        if (instance.mesh !== mesh) instance.mesh = mesh;
       }
     },
     dispose() {

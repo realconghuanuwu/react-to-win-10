@@ -1052,7 +1052,7 @@
   }
   .loading-tip span { color: var(--ink); font-weight: 600; }
 
-  /* Unified Top Domination Bar: SU Tickets | A B C D | DE Tickets */
+  /* Unified Top Domination Bar: SU score | A B C D | DE score */
   .battle-topbar {
     position: absolute; top: 12px; left: 50%; translate: -50% 0; z-index: 4;
     display: flex; align-items: center; gap: 12px;
@@ -1079,17 +1079,19 @@
   .topbar-team.germany .topbar-team-tag { background: rgba(224, 88, 76, 0.2); color: #f08980; }
   .topbar-team.soviet b { color: #82bcf8; min-width: 34px; text-align: right; }
   .topbar-team.germany b { color: #f08980; min-width: 34px; text-align: left; }
-  .topbar-ticket-track {
+  .topbar-score-track {
     width: 64px;
     height: 5px;
     background: rgba(255, 255, 255, 0.1);
     border-radius: 2px;
     overflow: hidden;
   }
-  .topbar-ticket-track i { display: block; height: 100%; transition: width 0.2s linear; }
-  .topbar-team.soviet .topbar-ticket-track i { background: var(--soviet); margin-left: auto; }
-  .topbar-team.germany .topbar-ticket-track i { background: var(--germany); }
+  .topbar-score-track i { display: block; height: 100%; transition: width 0.2s linear; }
+  .topbar-team.soviet .topbar-score-track i { background: var(--soviet); margin-left: auto; }
+  .topbar-team.germany .topbar-score-track i { background: var(--germany); }
 
+  .topbar-objectives { display: grid; justify-items: center; gap: 4px; }
+  .topbar-score-target { color: var(--quiet); font: 600 10px/1 var(--mono); }
   .capture-strip { display: flex; gap: 5px; }
   .cap-badge {
     display: grid; gap: 2px; place-items: center; min-width: 32px; padding: 4px 6px;
@@ -1563,7 +1565,7 @@
     .hangar-battle-btn { min-width: 120px; padding: 0 18px; font-size: 18px; }
     :scope[data-touch="true"] .battle-topbar { top: 7px; gap: 5px; padding-inline: 5px; }
     :scope[data-touch="true"] .topbar-team { gap: 3px; }
-    :scope[data-touch="true"] .topbar-ticket-track { display: none; }
+    :scope[data-touch="true"] .topbar-score-track { display: none; }
     :scope[data-touch="true"] .capture-strip { gap: 3px; }
     :scope[data-touch="true"] .cap-badge { min-width: 23px; padding-inline: 4px; }
     :scope[data-touch="true"] .perf-hud-pill,
