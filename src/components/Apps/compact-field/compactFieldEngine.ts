@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { createTankSmoke } from './tankSmoke';
 import type { GLTF } from 'three/addons/loaders/GLTFLoader.js';
 import { clearAiBrain, computeAiCommand, resetAiState } from './aiController';
 import { createDominationSystem, type DominationSnapshot } from './domination';
@@ -97,7 +98,7 @@ export interface AimHudState {
   barrelAligned: boolean;
   distanceMeters: number;
   penState: PenState;
-  targetName: string | null;
+  targetDriver: { name: string; hostile: boolean } | null;
   barrelElevationDeg: number;
   activeWeapon: WeaponSlot;
   coaxHeat: number;
@@ -127,6 +128,7 @@ export interface MatchHudSnapshot {
     nearbyRepairTankLabel: string | null;
     repairSpeedMode: 'inside' | 'outside' | null;
     tankId: TankId;
+    smokeUsed: boolean;
     hp: number;
     maxHp: number;
     reloadLeft: number;
@@ -244,6 +246,7 @@ export function createCompactField({
   let networkRound = 1;
   let clientFireSeq = 0;
   let clientRepairSeq = 0;
+  let clientSmokeSeq = 0;
   let clientEnterExitSeq = 0;
   let clientJumpSeq = 0;
   let clientInputSeq = 0;
@@ -299,6 +302,7 @@ export function createCompactField({
   const domination = createDominationSystem(scene);
   const shots = createRangeShots(scene);
   const wrecks = createTankWrecks(scene);
+  const smoke = createTankSmoke(scene);
   const playerTankId: TankId = faction === 'soviet' ? 't34' : 'tiger1';
   const sound = createTankSound(playerTankId);
 
@@ -356,7 +360,7 @@ export function createCompactField({
 
   let aimDistanceMeters = 120;
   let aimPenState: PenState = 'none';
-  let aimTargetName: string | null = null;
+  let aimTargetDriver: AimHudState['targetDriver'] = null;
   let gunScreenX = 0;
   let gunScreenY = 0;
   let barrelAligned = true;
@@ -446,6 +450,7 @@ export function createCompactField({
     lastInputSeq: number;
     lastFireSeq: number;
     lastRepairSeq: number;
+    lastSmokeSeq: number;
     lastEnterExitSeq: number;
     lastJumpSeq: number;
     coaxCooldown: number;
@@ -468,6 +473,7 @@ export function createCompactField({
         lastInputSeq: 0,
         lastFireSeq: 0,
         lastRepairSeq: 0,
+        lastSmokeSeq: 0,
         lastEnterExitSeq: 0,
         lastJumpSeq: 0,
         coaxCooldown: 0,
@@ -892,7 +898,7 @@ export function createCompactField({
         barrelAligned,
         distanceMeters: aimDistanceMeters,
         penState: aimPenState,
-        targetName: aimTargetName,
+        targetDriver: inTank ? aimTargetDriver : null,
         barrelElevationDeg,
         activeWeapon,
         coaxHeat,
@@ -920,6 +926,7 @@ export function createCompactField({
         nearbyRepairTankLabel: nearbyRepairTank ? nearbyRepairTank.spec.label : null,
         repairSpeedMode,
         tankId: player.spec.id,
+        smokeUsed: player.smoke.used,
         hp: player.hp,
         maxHp: player.spec.maxHp,
         reloadLeft: player.reloadLeft,
@@ -977,6 +984,8 @@ export function createCompactField({
     stop();
     shots.reset();
     wrecks.reset();
+    smoke.reset();
+    aimTargetDriver = null;
     domination.reset();
     battlefield?.resetTrees();
     resetAiState();
@@ -986,6 +995,7 @@ export function createCompactField({
       t.kills = 0;
       t.deaths = 0;
       t.assists = 0;
+      t.smoke.reset();
       t.spawn();
       const infOwner = infantryList.find((inf) => inf.assignedTankId === t.id);
       t.occupiedBy = infOwner ? null : 'ai';
@@ -1059,20 +1069,21 @@ export function createCompactField({
     return null;
   }
 
-  function resolveRaycastTargets(raycaster: THREE.Raycaster, enemyRoots: THREE.Object3D[]) {
+  function resolveRaycastTargets(raycaster: THREE.Raycaster, targetRoots: THREE.Object3D[]) {
     raycaster.camera = camera;
-    const enemyHits = enemyRoots.length > 0 ? raycaster.intersectObjects(enemyRoots, true) : [];
-    const enemyHit = enemyHits.length > 0 ? enemyHits[0] : null;
-    const maxTerrainDist = enemyHit ? Math.min(440, enemyHit.distance) : 440;
+    const tankHit = raycaster.intersectObjects(targetRoots, true)
+      .find((hit) => hit.object instanceof THREE.Mesh);
+    const maxTerrainDist = tankHit ? Math.min(440, tankHit.distance) : 440;
     const terrainDist = raymarchTerrain(raycaster.ray, maxTerrainDist);
 
-    if (enemyHit && (terrainDist === null || enemyHit.distance <= terrainDist)) {
+    if (tankHit && (terrainDist === null || tankHit.distance <= terrainDist) &&
+      !smoke.blocksSight(raycaster.ray.origin, tankHit.point)) {
       return {
-        distance: enemyHit.distance,
-        point: enemyHit.point,
-        object: enemyHit.object,
-        face: enemyHit.face ?? null,
-        isEnemy: true,
+        distance: tankHit.distance,
+        point: tankHit.point,
+        object: tankHit.object,
+        face: tankHit.face ?? null,
+        isTank: true,
       };
     }
     if (terrainDist !== null && battlefield) {
@@ -1082,7 +1093,7 @@ export function createCompactField({
         point: rayHitPoint,
         object: battlefield.terrainMesh,
         face: null,
-        isEnemy: false,
+        isTank: false,
       };
     }
     return null;
@@ -1102,26 +1113,36 @@ export function createCompactField({
     aimRay.setFromCamera(centerNdc, camera);
     const hit = resolveRaycastTargets(aimRay, enemyRoots);
     const minDist = viewMode === '1p' && !zoomed ? 18 : 5;
-    if (hit && (hit.isEnemy ? hit.distance >= 4 : hit.distance >= minDist)) {
+    if (hit && (hit.isTank ? hit.distance >= 4 : hit.distance >= minDist)) {
       aimPoint.copy(hit.point);
     } else {
       aimRay.ray.at(300, aimPoint);
     }
   }
 
-  function updateBarrelReadout(enemyRoots: THREE.Object3D[]) {
+  function updateBarrelReadout() {
     if (!player) return;
     const muzzle = player.getMuzzleWorld();
     barrelElevationDeg = Math.round(player.getBarrelElevationDeg());
     barrelRay.set(muzzle.origin, muzzle.direction);
-    const barrelHit = resolveRaycastTargets(barrelRay, enemyRoots);
+    const targetRoots = tanks.filter((tank) => tank.alive && tank !== player).map((tank) => tank.root);
+    const barrelHit = resolveRaycastTargets(barrelRay, targetRoots);
+    aimTargetDriver = null;
 
     if (barrelHit) {
       barrelHitPoint.copy(barrelHit.point);
       aimDistanceMeters = Math.max(5, Math.round(barrelHit.distance * 3));
-      const enemy = findTankByObject(barrelHit.object);
-      if (enemy && enemy.faction !== faction) {
-        aimTargetName = enemy.name;
+      const target = barrelHit.isTank ? findTankByObject(barrelHit.object) : null;
+      const hostile = Boolean(target && target.faction !== player.faction);
+      if (target?.occupiedBy === 'ai') {
+        aimTargetDriver = { name: `Bot #${target.spawnIndex + 1}`, hostile };
+      } else if (target?.occupiedBy) {
+        const driver = infantryList.find((inf) =>
+          inf.id === target.occupiedBy && inf.alive && inf.inVehicleId === target.id);
+        if (driver) aimTargetDriver = { name: driver.name, hostile };
+      }
+
+      if (hostile) {
         const n = barrelHit.face
           ? barrelHit.face.normal.clone().transformDirection(barrelHit.object.matrixWorld).normalize()
           : null;
@@ -1130,13 +1151,11 @@ export function createCompactField({
         else if (cosAngle > 0.34) aimPenState = 'amber';
         else aimPenState = 'red';
       } else {
-        aimTargetName = null;
         aimPenState = 'none';
       }
     } else {
       barrelRay.ray.at(300, barrelHitPoint);
       aimDistanceMeters = 900;
-      aimTargetName = null;
       aimPenState = 'none';
     }
 
@@ -1258,6 +1277,7 @@ export function createCompactField({
       activeWeapon,
       infantryWeapon: myInfWeapon,
       repairSeq: clientRepairSeq,
+      smokeSeq: clientSmokeSeq,
       enterExitSeq: clientEnterExitSeq,
       jumpSeq: clientJumpSeq,
       stance: myStance,
@@ -1461,6 +1481,15 @@ export function createCompactField({
     const input = remoteInputs.get(peerId);
     if (input?.seq !== undefined && input.seq > runtime.lastInputSeq) {
       runtime.lastInputSeq = input.seq;
+    }
+
+    const smokeSeq = input?.smokeSeq ?? 0;
+    if (smokeSeq > runtime.lastSmokeSeq) {
+      runtime.lastSmokeSeq = smokeSeq;
+      if (inf.alive && inf.inVehicleId !== null) {
+        const tank = tanks.find((t) => t.id === inf.inVehicleId && t.occupiedBy === inf.id);
+        tank?.deploySmoke();
+      }
     }
 
     if (!inf.alive) {
@@ -1959,6 +1988,7 @@ export function createCompactField({
 
       syncSun();
       wrecks.update(dt);
+      smoke.update(dt, tanks, false, camera);
       for (let i = activePopups.length - 1; i >= 0; i--) {
         const p = activePopups[i];
         p.age += dt;
@@ -1973,7 +2003,7 @@ export function createCompactField({
       hudTimer += dt;
       if (hudTimer >= 0.05) {
         hudTimer = 0;
-        if (player.alive && onMatchUpdate) updateBarrelReadout(enemyRoots);
+        if (player.alive && onMatchUpdate) updateBarrelReadout();
         emitHud();
       }
       return;
@@ -2164,7 +2194,7 @@ export function createCompactField({
           bot.step(dt, 0.55, steerPatrol, 0, 0, battlefield.queryColliders, tanks);
           continue;
         }
-        const cmd = computeAiCommand(bot, dt, domination.zones, tanks, queryCollidersWithWrecks, infantryList);
+        const cmd = computeAiCommand(bot, dt, domination.zones, tanks, queryCollidersWithWrecks, infantryList, smoke.blocksSight);
         bot.step(dt, cmd.throttle, cmd.steer, cmd.yawChange, cmd.nextPitch, battlefield.queryColliders, tanks);
         if (cmd.fire && bot.alive && bot.reloadLeft <= 0) {
           const { origin, direction } = bot.getMuzzleWorld();
@@ -2314,6 +2344,7 @@ export function createCompactField({
 
     syncSun();
     wrecks.update(dt);
+    smoke.update(dt, tanks, true, camera);
     for (let i = activePopups.length - 1; i >= 0; i--) {
       const p = activePopups[i];
       p.age += dt;
@@ -2347,7 +2378,7 @@ export function createCompactField({
     hudTimer += dt;
     if (hudTimer >= 0.05) {
       hudTimer = 0;
-      if (player.alive && onMatchUpdate) updateBarrelReadout(enemyRoots);
+      if (player.alive && onMatchUpdate) updateBarrelReadout();
       emitHud();
     }
   });
@@ -2468,12 +2499,12 @@ export function createCompactField({
         scene.add(actor.root);
       });
     } else if (networkRole === 'offline') {
-      // Single Player: Spawn 4 Soviet (T-34) + 4 Germany (Tiger I)
+      // Single Player: Spawn 4 Soviet (T-34-57) + 4 Germany (Tiger I)
       for (let i = 0; i < 4; i++) {
         const isSovietPlayer = faction === 'soviet' && i === 0;
         const sovietActor = new TankActor(
           `soviet-${i}`,
-          isSovietPlayer ? 'You (T-34)' : `T-34 #${i + 1}`,
+          isSovietPlayer ? 'You (T-34-57)' : `T-34-57 #${i + 1}`,
           TANK_SPECS.t34,
           templates.t34,
           isSovietPlayer,
@@ -2531,11 +2562,11 @@ export function createCompactField({
         }
       }
     } else {
-      // Multiplayer 6v6: Spawn 6 Soviet (T-34) + 6 Germany (Tiger I) = 12 slots
+      // Multiplayer 6v6: Spawn 6 Soviet (T-34-57) + 6 Germany (Tiger I) = 12 slots
       for (let i = 0; i < 6; i++) {
         const sovietActor = new TankActor(
           `soviet-${i}`,
-          `T-34 Bot #${i + 1}`,
+          `T-34-57 Bot #${i + 1}`,
           TANK_SPECS.t34,
           templates.t34,
           false,
@@ -2565,7 +2596,7 @@ export function createCompactField({
             faction: 'soviet',
             controller: 'ai',
             peerId: null,
-            name: `T-34 Bot #${i + 1}`,
+            name: `T-34-57 Bot #${i + 1}`,
             ping: 0,
           });
         }
@@ -2630,6 +2661,7 @@ export function createCompactField({
       clientInputSeq = Math.max(clientInputSeq, packet.self.ack);
       clientFireSeq = Math.max(clientFireSeq, packet.self.fireSeq);
       clientRepairSeq = Math.max(clientRepairSeq, packet.self.repairSeq);
+      clientSmokeSeq = Math.max(clientSmokeSeq, packet.self.smokeSeq ?? 0);
       clientEnterExitSeq = Math.max(clientEnterExitSeq, packet.self.enterExitSeq ?? 0);
       fuelLevel = packet.self.fuel;
     }
@@ -2872,6 +2904,16 @@ export function createCompactField({
       syncMarkerVisibility();
       emitHud();
     },
+    deploySmoke() {
+      if (!player || !isPlayerInTank() || !isActive() || document.hidden || domination.winner) return;
+      if (player.smoke.used) return;
+      if (networkRole === 'client') {
+        clientSmokeSeq++;
+        flushClientInput(true);
+      } else {
+        player.deploySmoke();
+      }
+    },
     toggleRepair() {
       if (!localInfantry || !localInfantry.alive || !isActive()) return;
       if (networkRole === 'client') {
@@ -3071,7 +3113,7 @@ export function createCompactField({
       const slot = slots.find((s) => s.peerId === peerId);
       if (!slot) return null;
       const oldName = slot.name;
-      const label = slot.faction === 'soviet' ? `T-34 Bot #${slot.slotIndex + 1}` : `Tiger I Bot #${slot.slotIndex + 1}`;
+      const label = slot.faction === 'soviet' ? `T-34-57 Bot #${slot.slotIndex + 1}` : `Tiger I Bot #${slot.slotIndex + 1}`;
       slot.controller = 'ai';
       slot.peerId = null;
       slot.name = label;
@@ -3315,7 +3357,7 @@ export function createCompactField({
       reconOffsetYaw = 0;
       for (const slot of slots) {
         if (slot.controller === 'human' && slot.peerId && !activePeerIds.has(slot.peerId)) {
-          const label = slot.faction === 'soviet' ? `T-34 Bot #${slot.slotIndex + 1}` : `Tiger I Bot #${slot.slotIndex + 1}`;
+          const label = slot.faction === 'soviet' ? `T-34-57 Bot #${slot.slotIndex + 1}` : `Tiger I Bot #${slot.slotIndex + 1}`;
           slot.controller = 'ai';
           slot.peerId = null;
           slot.name = label;
@@ -3346,6 +3388,7 @@ export function createCompactField({
       domination.dispose();
       shots.dispose();
       wrecks.dispose();
+      smoke.dispose();
       sound.dispose();
       sun.shadow.dispose();
       occlusion.dispose();

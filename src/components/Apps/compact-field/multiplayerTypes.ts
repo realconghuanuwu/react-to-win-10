@@ -29,6 +29,7 @@ export interface RemoteClientInput {
   activeWeapon: 'cannon' | 'coax';
   infantryWeapon: InfantryWeaponSlot;
   repairSeq: number;
+  smokeSeq?: number;
   enterExitSeq: number;
   jumpSeq: number;
   stance: InfantryStance;
@@ -90,7 +91,7 @@ export interface FullSyncPacket {
   type: 'full_sync';
   seq: number;
   round: number;
-  self?: { ack: number; fireSeq: number; repairSeq: number; enterExitSeq: number; fuel: number };
+  self?: { ack: number; fireSeq: number; repairSeq: number; smokeSeq?: number; enterExitSeq: number; fuel: number };
   slots: BattleSlot[];
   tanks: TankNetSnapshot[];
   infantry: InfantryNetSnapshot[];

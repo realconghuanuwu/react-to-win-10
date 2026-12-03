@@ -1,3 +1,4 @@
+import type { SmokeSightTest } from './smokeScreen';
 import * as THREE from 'three';
 import type { ZoneState } from './domination';
 import type { InfantryActor } from './infantryActor';
@@ -298,7 +299,8 @@ export function computeAiCommand(
   colliders:
     | ReadonlyArray<ObstacleCollider>
     | ((x: number, z: number, radius: number, out?: ObstacleCollider[]) => ObstacleCollider[]),
-  infantry: ReadonlyArray<InfantryActor> = [],
+  infantry: ReadonlyArray<InfantryActor>,
+  smokeBlocksSight: SmokeSightTest,
 ): AiCommand {
   const currentPitch = -bot.barrel.rotation.z;
 
@@ -363,7 +365,8 @@ export function computeAiCommand(
     if (isInFactionSafezone(other.pose.x, other.pose.z, other.faction)) continue;
     const d = Math.hypot(other.pose.x - bot.pose.x, other.pose.z - bot.pose.z);
     if (d > 90) continue;
-    if (!hasLineOfSight(bot.pose.x, bot.pose.z, other.pose.x, other.pose.z, colliders)) continue;
+    if (smokeBlocksSight(bot.pose, other.pose) ||
+        !hasLineOfSight(bot.pose.x, bot.pose.z, other.pose.x, other.pose.z, colliders)) continue;
 
     const dZone = Math.hypot(other.pose.x - targetZone.x, other.pose.z - targetZone.z);
     const threatScore = (110 - d) + (dZone < 24 ? 18 : 0) + (other.hp < other.spec.maxHp * 0.45 ? 12 : 0);
@@ -379,7 +382,8 @@ export function computeAiCommand(
     if (isInFactionSafezone(inf.pose.x, inf.pose.z, inf.faction)) continue;
     const d = Math.hypot(inf.pose.x - bot.pose.x, inf.pose.z - bot.pose.z);
     if (d > 58) continue;
-    if (!hasLineOfSight(bot.pose.x, bot.pose.z, inf.pose.x, inf.pose.z, colliders)) continue;
+    if (smokeBlocksSight(bot.pose, inf.pose) ||
+        !hasLineOfSight(bot.pose.x, bot.pose.z, inf.pose.x, inf.pose.z, colliders)) continue;
 
     const threatScore = 80 - d;
     if (threatScore > bestEnemyScore) {

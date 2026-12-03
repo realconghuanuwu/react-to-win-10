@@ -169,7 +169,7 @@ export function MultiplayerPanel({
 
         <div className="mp-teams-grid">
           {([
-            { id: 'soviet' as const, label: 'SOVIET · T-34', list: sovietPeers, botPrefix: 'T-34 Bot' },
+            { id: 'soviet' as const, label: 'SOVIET · T-34-57', list: sovietPeers, botPrefix: 'T-34-57 Bot' },
             { id: 'germany' as const, label: 'GERMANY · TIGER I', list: germanyPeers, botPrefix: 'Tiger I Bot' },
           ]).map((team) => {
             const canSwitchHere = roomStatus === 'lobby' && myTeam !== team.id && team.list.length < MAX_TEAM_PLAYERS;
@@ -305,7 +305,7 @@ export function MultiplayerPanel({
             {([
               {
                 id: 'soviet' as const,
-                title: 'SOVIET · T-34',
+                title: 'SOVIET · T-34-57',
                 humans: pendingJoinRoom.teamCounts?.soviet ?? 0,
               },
               {
@@ -477,7 +477,7 @@ export function MultiplayerPanel({
                 className={`soviet${newTeam === 'soviet' ? ' active' : ''}`}
                 onClick={() => setNewTeam('soviet')}
               >
-                Soviet · T-34
+                Soviet · T-34-57
               </button>
               <button
                 type="button"

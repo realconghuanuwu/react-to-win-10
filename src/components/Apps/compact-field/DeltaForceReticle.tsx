@@ -220,7 +220,11 @@ export function DeltaForceReticle({ hud }: Props) {
           </div>
         )}
 
-        {aim.targetName && <div className="df-target-tag">{aim.targetName}</div>}
+        {aim.targetDriver && (
+          <div className="df-target-tag" style={{ color: aim.targetDriver.hostile ? PEN_COLORS.red : PEN_COLORS.green }}>
+            {aim.targetDriver.name}
+          </div>
+        )}
 
         {hitFlash && (
           <div className={`df-hitmarker${aim.hitKilled ? ' kill' : ''}`}>

@@ -10,7 +10,12 @@ import {
   type ObstacleCollider,
 } from './worldMap';
 
+import { TankSmokeState, type TankSmokeSnapshot } from './smokeScreen';
+
 export type TankId = 't34' | 'tiger1';
+export type TankClass = 'light' | 'medium' | 'heavy';
+export type TankSmoke = 'exhaust' | 'launcher';
+
 export type ArmorZone = 'front' | 'side' | 'engine' | 'turret' | 'tracks';
 
 export interface HitboxResult {
@@ -31,6 +36,8 @@ export interface TankSpec {
   id: TankId;
   faction: Faction;
   label: string;
+  tankClass: TankClass;
+  smoke: TankSmoke;
   url: string;
   scale: number;
   maxHp: number;
@@ -51,7 +58,9 @@ export const TANK_SPECS: Record<TankId, TankSpec> = {
   t34: {
     id: 't34',
     faction: 'soviet',
-    label: 'T-34',
+    label: 'T-34-57',
+    tankClass: 'medium',
+    smoke: 'exhaust',
     url: 'assets/compact-field/t34-articulated.glb',
     scale: 1,
     maxHp: 820,
@@ -76,6 +85,8 @@ export const TANK_SPECS: Record<TankId, TankSpec> = {
     id: 'tiger1',
     faction: 'germany',
     label: 'Tiger I',
+    tankClass: 'heavy',
+    smoke: 'launcher',
     url: 'assets/compact-field/tiger-1-articulated.glb',
     scale: 1,
     maxHp: 1150,
@@ -130,6 +141,7 @@ export interface TankNetSnapshot {
   rightSpeed: number;
   hp: number;
   reloadLeft: number;
+  smoke?: TankSmokeSnapshot;
   alive: boolean;
   respawnTimer: number;
   kills: number;
@@ -174,6 +186,7 @@ export class TankActor {
   rightSpeed = 0;
   hp: number;
   reloadLeft = 0;
+  readonly smoke = new TankSmokeState();
   recoil = 0;
   alive = true;
   respawnTimer = 0;
@@ -442,6 +455,11 @@ export class TankActor {
     }
   }
 
+  deploySmoke() {
+    if (!this.alive) return;
+    this.smoke.deploy(this.pose, this.spec.smoke === 'launcher' ? this.turret.rotation.y : undefined);
+  }
+
   exportSnapshot(): TankNetSnapshot {
     return {
       id: this.id,
@@ -454,6 +472,7 @@ export class TankActor {
       rightSpeed: Number(this.rightSpeed.toFixed(3)),
       hp: this.hp,
       reloadLeft: Number(this.reloadLeft.toFixed(2)),
+      smoke: this.smoke.snapshot(),
       alive: this.alive,
       respawnTimer: Number(this.respawnTimer.toFixed(2)),
       kills: this.kills,
@@ -476,6 +495,7 @@ export class TankActor {
     if (!opts?.preserveReload || snap.reloadLeft > 0) {
       this.reloadLeft = snap.reloadLeft;
     }
+    this.smoke.applySnapshot(snap.smoke);
     this.alive = snap.alive;
     this.respawnTimer = snap.respawnTimer;
     this.kills = snap.kills;
@@ -610,6 +630,7 @@ export class TankActor {
     this.barrel.visible = true;
     this.hp = this.spec.maxHp;
     this.reloadLeft = 0;
+    this.smoke.respawn();
     this.recoil = 0;
     this.alive = true;
     this.respawnTimer = 0;

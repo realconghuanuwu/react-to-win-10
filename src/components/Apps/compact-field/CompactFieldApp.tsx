@@ -20,9 +20,11 @@ import { DOMINATION_SCORE_LIMIT } from './domination';
 import { HangarScene } from './HangarScene';
 import { MultiplayerPanel } from './MultiplayerPanel';
 import { TacticalMinimap } from './TacticalMinimap';
+import { TANK_SPECS, type TankClass, type TankId } from './tankActor';
 import { hasCoarsePointer, TOUCH_FRAME_LIMIT } from './renderBudget';
 import { TouchBattleControls } from './TouchBattleControls';
 import { useCompactFieldMultiplayer } from './useCompactFieldMultiplayer';
+import { useMenuMusic } from './useMenuMusic';
 import './compactField.css';
 
 const DRIVE_KEYS = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ShiftLeft', 'ShiftRight']);
@@ -39,11 +41,17 @@ const STATUS = {
   'webgl-error': 'WebGL is unavailable in this browser',
 };
 
+const TANK_CLASS_LABELS: Record<TankClass, string> = {
+  light: 'Light Tank',
+  medium: 'Medium Tank',
+  heavy: 'Heavy Tank',
+};
+
 const FACTION_CARDS: ReadonlyArray<{
   id: Faction;
   title: string;
   tier: string;
-  tank: string;
+  tankId: TankId;
   gun: string;
   specs: string;
   stats: {
@@ -61,8 +69,8 @@ const FACTION_CARDS: ReadonlyArray<{
     id: 'soviet',
     title: 'SOVIET',
     tier: 'V',
-    tank: 'T-34',
-    gun: '76mm F-34 · West Base',
+    tankId: 't34',
+    gun: '57 mm · West Base',
     specs: '51.1 km/h · Reload 7.0s · HP 820 · DMG 195',
     stats: {
       firepower: 72,
@@ -79,7 +87,7 @@ const FACTION_CARDS: ReadonlyArray<{
     id: 'germany',
     title: 'GERMANY',
     tier: 'VII',
-    tank: 'Tiger I',
+    tankId: 'tiger1',
     gun: '88mm KwK36 · East Base',
     specs: '38.0 km/h · Reload 7.84s · HP 1150 · DMG 250',
     stats: {
@@ -200,7 +208,7 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
         faction: 'soviet',
         controller: human ? 'human' : 'ai',
         peerId: human?.peerId ?? null,
-        name: human?.username ?? `T-34 Bot #${i + 1}`,
+        name: human?.username ?? `T-34-57 Bot #${i + 1}`,
         ping: 0,
       });
     }
@@ -359,6 +367,7 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
 
   const ready = status === 'ready';
   const error = status.endsWith('-error');
+  useMenuMusic(appRoot, windowId, !started || !ready);
 
   function lockPointer(el: HTMLElement | null) {
     if (!el || appRoot.current?.dataset.touch === 'true' || document.pointerLockElement === el) return;
@@ -543,6 +552,11 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
         game.current?.toggleRepair();
         return;
       }
+      if (event.code === 'KeyG' && !event.repeat) {
+        event.preventDefault();
+        game.current?.deploySmoke();
+        return;
+      }
       if (event.code === 'KeyF' && !event.repeat) {
         event.preventDefault();
         game.current?.toggleEnterExitVehicle();
@@ -622,6 +636,8 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
     : 100;
   const winner = hud?.domination.winner ?? null;
   const activeFactionCard = FACTION_CARDS.find((card) => card.id === faction) ?? FACTION_CARDS[0];
+  const activeTank = TANK_SPECS[activeFactionCard.tankId];
+  const smokeStatus = hud?.player.smokeUsed ? 'Used' : 'Ready';
 
   function handleHangarBattleClick() {
     if (hangarMode === 'multiplayer') {
@@ -872,7 +888,7 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
               </span>
               <h2>COMPACT FIELD</h2>
               <p className="loading-sub">
-                {activeFactionCard.title} · {activeFactionCard.tank} ({activeFactionCard.gun})
+                {activeFactionCard.title} · {activeTank.label} · {TANK_CLASS_LABELS[activeTank.tankClass]} ({activeFactionCard.gun})
               </p>
               {error && (
                 <div className="loading-error-box">
@@ -920,7 +936,7 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
                   {touchMode ? (
                     <><span>Move stick</span> Walk or drive · <span>Drag</span> Aim · <span>Hold Fire</span> Shoot</>
                   ) : (
-                    <><span>WASD</span> Drive / Move · <span>LMB</span> Fire · <span>RMB</span> Zoom · <span>F</span> Enter / Exit Tank · <span>R</span> Repair</>
+                    <><span>WASD</span> Drive / Move · <span>LMB</span> Fire · <span>RMB</span> Zoom · <span>F</span> Enter / Exit Tank · <span>R</span> Repair · <span>G</span> Smoke</>
                   )}
                 </div>
               </div>
@@ -1102,12 +1118,12 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
             {/* Right Compact Tank Spec Strip */}
             <aside className="hangar-spec-panel" aria-label="Tank stats">
               <div className="hangar-spec-head">
-                <strong>{activeFactionCard.tank}</strong>
+                <strong>{activeTank.label}</strong>
                 <span className={`hangar-spec-nation ${activeFactionCard.id}`}>
                   {activeFactionCard.title}
                 </span>
               </div>
-              <div className="hangar-spec-gun">{activeFactionCard.gun}</div>
+              <div className="hangar-spec-gun">{TANK_CLASS_LABELS[activeTank.tankClass]} · {activeFactionCard.gun}</div>
               <div className="hangar-stat-list">
                 <div className="hangar-stat-row">
                   <div className="hangar-stat-label"><span>Firepower</span><b>{activeFactionCard.stats.dmgLabel} DMG</b></div>
@@ -1156,8 +1172,8 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
                     )}
                   </div>
                   <div className="hangar-tank-meta">
-                    <strong>{card.tank}</strong>
-                    <span>{card.title} · {card.stats.hpLabel} HP</span>
+                    <strong>{TANK_SPECS[card.tankId].label}</strong>
+                    <span>{TANK_CLASS_LABELS[TANK_SPECS[card.tankId].tankClass]} · {card.stats.hpLabel} HP</span>
                   </div>
                 </button>
               ))}
@@ -1289,6 +1305,7 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
                       <div><span>C</span> Switch tank view</div>
                       <div><span>F</span> Enter / Exit tank</div>
                       <div><span>R</span> Repair tank (4× faster from outside)</div>
+                      <div><span>G</span> Deploy smoke (once per tank life)</div>
                       <div><span>M</span> Expand map</div>
                       <div><span>Tab / ESC</span> Scoreboard / Pause</div>
                     </div>
@@ -1339,7 +1356,7 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
                       setFaction('soviet');
                     }}
                   >
-                    Soviet · T-34
+                    Soviet · T-34-57
                   </button>
                   <button
                     type="button"
@@ -1487,7 +1504,7 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
                   return (
                     <div key={teamFaction} className={`scoreboard-team ${teamFaction}`}>
                       <div className="scoreboard-team-title">
-                        <span>{teamFaction === 'soviet' ? 'SOVIET · T-34' : 'GERMANY · TIGER I'}</span>
+                        <span>{teamFaction === 'soviet' ? 'SOVIET · T-34-57' : 'GERMANY · TIGER I'}</span>
                         <span>{teamScore} / {SCORE_TARGET}</span>
                       </div>
                       <table className="scoreboard-table">
@@ -1744,6 +1761,8 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
                   ? Boolean(hud.player.nearbyRepairTankLabel)
                   : hud.player.engineDamaged || hud.player.tracked || hud.player.hp < hud.player.maxHp)}
                 repairing={hud.player.repairing}
+                smokeStatus={smokeStatus}
+                canSmoke={!hud.player.smokeUsed && !winner}
                 onMove={moveByTouch}
                 onFire={fireByTouch}
                 onAim={() => game.current?.toggleZoom()}
@@ -1755,6 +1774,7 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
                 onProne={() => game.current?.toggleProne()}
                 onJump={() => game.current?.jumpInfantry()}
                 onRepair={() => game.current?.toggleRepair()}
+                onSmoke={() => game.current?.deploySmoke()}
                 onVehicle={() => game.current?.toggleEnterExitVehicle()}
               />
             )}
@@ -1795,6 +1815,11 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
                       {!hud.player.repairing && (
                         <span className="module-alert is-repair-hint">{!touchMode && '[R] '}REPAIR FROM INSIDE (¼ SPEED)</span>
                       )}
+                    </div>
+                  )}
+                  {!isInfantryMode && !touchMode && hud.player.alive && !winner && (
+                    <div className="vital-box">
+                      <span>[G] {TANK_SPECS[hud.player.tankId].smoke === 'launcher' ? 'Smoke Grenades' : 'Exhaust Smoke'} · {smokeStatus}</span>
                     </div>
                   )}
                   <div className="vital-box">

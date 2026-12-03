@@ -9,6 +9,8 @@ type Props = {
   canEnter: boolean;
   canRepair: boolean;
   repairing: boolean;
+  smokeStatus: string;
+  canSmoke: boolean;
   onMove: (keys: string[]) => void;
   onFire: (held: boolean) => void;
   onAim: () => void;
@@ -18,12 +20,13 @@ type Props = {
   onProne: () => void;
   onJump: () => void;
   onRepair: () => void;
+  onSmoke: () => void;
   onVehicle: () => void;
 };
 
 export function TouchBattleControls({
-  infantry, aimed, weapon, fireStatus, stance, canEnter, canRepair, repairing,
-  onMove, onFire, onAim, onZoomStep, onWeapon, onView, onProne, onJump, onRepair, onVehicle,
+  infantry, aimed, weapon, fireStatus, stance, canEnter, canRepair, repairing, smokeStatus, canSmoke,
+  onMove, onFire, onAim, onZoomStep, onWeapon, onView, onProne, onJump, onRepair, onSmoke, onVehicle,
 }: Props) {
   const stick = useRef<HTMLDivElement>(null);
   const movePointer = useRef<number | null>(null);
@@ -162,6 +165,9 @@ export function TouchBattleControls({
           </>
         ) : (
           <>
+            <button type="button" className="touch-control" disabled={!canSmoke} onClick={onSmoke}>
+              Smoke <small>{smokeStatus}</small>
+            </button>
             <button type="button" className="touch-control" aria-label="Zoom in" onClick={() => onZoomStep(-1)}>Zoom +</button>
             <button type="button" className="touch-control" aria-label="Zoom out" onClick={() => onZoomStep(1)}>Zoom −</button>
           </>
