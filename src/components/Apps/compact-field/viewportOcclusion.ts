@@ -1,72 +1,114 @@
 import * as THREE from 'three';
+import type { WebGPURenderer } from 'three/webgpu';
 
-const QUERIES_PER_FRAME = 12;
-const OCCLUDER_RENDER_ORDER = -2;
-const MAX_ROTATION_CHANGE_DOT = Math.cos(THREE.MathUtils.degToRad(0.15) / 2);
-
-interface OcclusionTarget {
-  object: THREE.Object3D;
-  center: THREE.Vector3;
-  size: THREE.Vector3;
-  query: WebGLQuery | null;
-  view: number;
-}
+const RESULT_FRAMES = 8;
 
 export function createViewportOcclusion(renderer: THREE.WebGLRenderer, scene: THREE.Scene) {
-  // WebGLRenderer only creates WebGL 2 contexts in the installed Three.js version.
-  const gl = renderer.getContext() as WebGL2RenderingContext;
-  const targets: OcclusionTarget[] = [];
-  const pending = new Set<OcclusionTarget>();
-  const hidden = new Set<OcclusionTarget>();
-  const suppressed: THREE.Object3D[] = [];
-  const geometry = new THREE.BoxGeometry();
-  const material = new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false, fog: false });
+  const depthScene = new THREE.Scene();
+  const depthCamera = new THREE.PerspectiveCamera();
+  depthCamera.matrixAutoUpdate = false;
+  const occluders = new THREE.Group();
   const proxies = new THREE.Group();
-  scene.add(proxies);
-
-  const slots = Array.from({ length: QUERIES_PER_FRAME }, () => {
-    const box = new THREE.Mesh(geometry, material);
-    box.visible = false;
-    box.frustumCulled = false;
-    box.renderOrder = OCCLUDER_RENDER_ORDER + 1;
-    const slot = { box, query: null as WebGLQuery | null };
-    box.onBeforeRender = () => { gl.beginQuery(gl.ANY_SAMPLES_PASSED_CONSERVATIVE, slot.query!); };
-    box.onAfterRender = () => { gl.endQuery(gl.ANY_SAMPLES_PASSED_CONSERVATIVE); };
-    proxies.add(box);
-    return slot;
+  depthScene.add(occluders, proxies);
+  const boxGeometry = new THREE.BoxGeometry();
+  const proxyMaterial = new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false });
+  const emptyQueryMaterial = new THREE.MeshBasicMaterial({
+    colorWrite: false,
+    depthWrite: false,
+    depthFunc: THREE.NeverDepth,
   });
-
+  const resolveProxy = new THREE.Mesh(boxGeometry, emptyQueryMaterial);
+  resolveProxy.occlusionTest = true;
+  resolveProxy.frustumCulled = false;
+  resolveProxy.visible = false;
+  depthScene.add(resolveProxy);
+  const depthMaterials = new Map<THREE.Side, THREE.MeshBasicMaterial>();
+  const depthMeshes = new Map<THREE.Mesh, THREE.Mesh>();
+  const targets: { object: THREE.Object3D; center: THREE.Vector3; size: THREE.Vector3 }[] = [];
+  const queries = new Map<THREE.Mesh, THREE.Object3D>();
+  const hidden = new Set<THREE.Object3D>();
+  const suppressed: THREE.Object3D[] = [];
   const frustum = new THREE.Frustum();
   const viewProjection = new THREE.Matrix4();
-  const lastProjection = new THREE.Matrix4();
-  const lastPosition = new THREE.Vector3();
-  const lastRotation = new THREE.Quaternion();
-  let lastWidth = 0;
-  let lastHeight = 0;
-  let view = 0;
-  let nextTarget = 0;
+  const context = renderer.getContext();
+  const samples = context.getParameter(context.SAMPLES) as number;
+  let queryRenderer: WebGPURenderer | undefined;
+  let disposed = false;
+  let dirty = true;
+  let width = 0;
+  let height = 0;
+  let resultFrames = 0;
+  let completionProxy: THREE.Mesh | undefined;
+
+  function depthMaterial(side: THREE.Side) {
+    let material = depthMaterials.get(side);
+    if (!material) {
+      material = new THREE.MeshBasicMaterial({ colorWrite: false, side });
+      depthMaterials.set(side, material);
+    }
+    return material;
+  }
 
   function invalidate() {
-    view++;
     hidden.clear();
+    queries.clear();
+    proxies.clear();
+    completionProxy = undefined;
+    resultFrames = 0;
   }
 
-  function onContextLost() {
-    for (const target of targets) target.query = null;
-    pending.clear();
-    invalidate();
-  }
+  // isOccluded reads results for the active render context.
+  depthScene.onBeforeRender = () => {
+    if (proxies.visible || !completionProxy || !queryRenderer?.isOccluded(completionProxy)) return;
+    for (const [proxy, target] of queries) {
+      if (queryRenderer.isOccluded(proxy)) hidden.add(target);
+    }
+    queries.clear();
+  };
 
-  renderer.domElement.addEventListener('webglcontextlost', onContextLost);
+  // Give the query pass its own canvas so it cannot change the battle renderer's state.
+  async function prepareQueries() {
+    const { WebGPURenderer } = await import('three/webgpu');
+    if (disposed) return;
+    const prepare = new WebGPURenderer({
+      canvas: document.createElement('canvas'),
+      forceWebGL: true,
+      antialias: samples > 0,
+      samples,
+      outputBufferType: THREE.UnsignedByteType,
+    });
+    await prepare.init();
+    if (disposed) {
+      void prepare.dispose();
+      return;
+    }
+    queryRenderer = prepare;
+    dirty = true;
+  }
+  void prepareQueries().catch(() => {
+    // The battle can render without occlusion if another context is unavailable.
+  });
 
   return {
     markOccluders(root: THREE.Object3D) {
       root.traverse((object) => {
-        if (!(object instanceof THREE.Mesh)) return;
+        if (!(object instanceof THREE.Mesh) || object instanceof THREE.InstancedMesh ||
+          object instanceof THREE.SkinnedMesh || depthMeshes.has(object)) return;
         const materials = Array.isArray(object.material) ? object.material : [object.material];
-        if (materials.every((item) => !item.transparent && item.depthWrite)) {
-          object.renderOrder = OCCLUDER_RENDER_ORDER;
-        }
+        if (!materials.length || !materials.every((material) =>
+          material.visible && !material.transparent && material.depthWrite && material.depthTest &&
+          material.alphaTest === 0 && !material.alphaHash && !material.stencilWrite &&
+          !material.polygonOffset && !material.displacementMap
+        )) return;
+        const material = Array.isArray(object.material)
+          ? materials.map((source) => depthMaterial(source.side))
+          : depthMaterial(materials[0].side);
+        const mesh = new THREE.Mesh(object.geometry, material);
+        mesh.matrixAutoUpdate = false;
+        mesh.renderOrder = -1;
+        depthMeshes.set(object, mesh);
+        occluders.add(mesh);
+        dirty = true;
       });
     },
     add(object: THREE.Object3D, bounds: THREE.Box3) {
@@ -74,66 +116,83 @@ export function createViewportOcclusion(renderer: THREE.WebGLRenderer, scene: TH
       targets.push({
         object,
         center: bounds.getCenter(new THREE.Vector3()),
-        size: bounds.getSize(new THREE.Vector3()),
-        query: null,
-        view: -1,
+        size: bounds.getSize(new THREE.Vector3()).addScalar(0.02),
       });
+      dirty = true;
     },
     render(camera: THREE.PerspectiveCamera) {
-      for (const { box } of slots) box.visible = false;
-      if (gl.isContextLost() || !targets.length) {
-        renderer.render(scene, camera);
-        return;
-      }
-
-      camera.updateMatrixWorld();
-      const { width, height } = renderer.domElement;
-      const viewChanged = view === 0 || width !== lastWidth || height !== lastHeight
-        || !lastProjection.equals(camera.projectionMatrix)
-        || lastPosition.distanceToSquared(camera.position) > 0.05 ** 2
-        || Math.abs(lastRotation.dot(camera.quaternion)) < MAX_ROTATION_CHANGE_DOT;
-      if (viewChanged) {
-        lastWidth = width;
-        lastHeight = height;
-        lastProjection.copy(camera.projectionMatrix);
-        lastPosition.copy(camera.position);
-        lastRotation.copy(camera.quaternion);
-        invalidate();
-      }
-
-      for (const target of pending) {
-        const query = target.query!;
-        if (!gl.getQueryParameter(query, gl.QUERY_RESULT_AVAILABLE)) continue;
-        pending.delete(target);
-        if (target.view === view && !gl.getQueryParameter(query, gl.QUERY_RESULT)) hidden.add(target);
-      }
-
-      if (!viewChanged) {
-        viewProjection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
-        frustum.setFromProjectionMatrix(viewProjection);
-        let used = 0;
-        // Only classify bounds wholly in view so a small turn cannot reveal an untested edge.
-        for (let checked = 0; checked < targets.length && used < slots.length; checked++) {
-          const target = targets[nextTarget];
-          nextTarget = (nextTarget + 1) % targets.length;
-          if (!target.object.visible || target.view === view || pending.has(target)) continue;
-          target.view = view;
-          const { center, size } = target;
-          if (frustum.planes.some(({ normal, constant }) => normal.dot(center) + constant <= 0.2
-            + (Math.abs(normal.x) * size.x + Math.abs(normal.y) * size.y + Math.abs(normal.z) * size.z) / 2)) continue;
-
-          target.query ??= gl.createQuery();
-          if (!target.query) break;
-          pending.add(target);
-          const slot = slots[used++];
-          slot.query = target.query;
-          slot.box.position.copy(center);
-          slot.box.scale.copy(size);
-          slot.box.visible = true;
+      const query = queryRenderer;
+      if (query && targets.length && !context.isContextLost() &&
+        !(query.getContext() as WebGL2RenderingContext).isContextLost()) {
+        camera.updateMatrixWorld();
+        const canvas = renderer.domElement;
+        const moved = width !== canvas.width || height !== canvas.height ||
+          !depthCamera.matrix.equals(camera.matrixWorld) ||
+          !depthCamera.projectionMatrix.equals(camera.projectionMatrix);
+        if (moved || dirty) {
+          invalidate();
+          if (width !== canvas.width || height !== canvas.height) {
+            width = canvas.width;
+            height = canvas.height;
+            query.setDrawingBufferSize(width, height, 1);
+          }
+          depthCamera.matrix.copy(camera.matrixWorld);
+          depthCamera.matrixWorldNeedsUpdate = true;
+          depthCamera.projectionMatrix.copy(camera.projectionMatrix);
+          depthCamera.projectionMatrixInverse.copy(camera.projectionMatrixInverse);
+          dirty = false;
+          resultFrames = RESULT_FRAMES + 1;
+        } else if (width > 0 && height > 0 && resultFrames === RESULT_FRAMES + 1) {
+          viewProjection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+          frustum.setFromProjectionMatrix(viewProjection);
+          for (const { object, center, size } of targets) {
+            if (!object.visible || frustum.planes.some(({ normal, constant }) =>
+              normal.dot(center) + constant <= 0.2 +
+              (Math.abs(normal.x) * size.x + Math.abs(normal.y) * size.y + Math.abs(normal.z) * size.z) / 2
+            )) continue;
+            const proxy = new THREE.Mesh(boxGeometry, proxyMaterial);
+            proxy.occlusionTest = true;
+            proxy.frustumCulled = false;
+            proxy.position.copy(center);
+            proxy.scale.copy(size);
+            proxies.add(proxy);
+            queries.set(proxy, object);
+          }
+          if (queries.size) {
+            // A query that always fails the depth test distinguishes a ready batch from no result.
+            completionProxy = new THREE.Mesh(boxGeometry, emptyQueryMaterial);
+            completionProxy.occlusionTest = true;
+            completionProxy.frustumCulled = false;
+            proxies.add(completionProxy);
+            for (const [source, mesh] of depthMeshes) {
+              source.updateWorldMatrix(true, false);
+              mesh.matrix.copy(source.matrixWorld);
+              mesh.visible = source.visible;
+            }
+            proxies.visible = occluders.visible = true;
+            resolveProxy.visible = false;
+            query.autoClear = true;
+            query.render(depthScene, depthCamera);
+          }
+          resultFrames--;
+        } else if (resultFrames > 0 && queries.size) {
+          proxies.visible = occluders.visible = false;
+          // The WebGL2 backend starts reading the previous batch on the next query pass.
+          resolveProxy.visible = resultFrames === RESULT_FRAMES;
+          query.autoClear = false;
+          query.render(depthScene, depthCamera);
+          if (--resultFrames === 0 || !queries.size) {
+            queries.clear();
+            proxies.clear();
+            completionProxy = undefined;
+          }
         }
+      } else {
+        invalidate();
+        dirty = true;
       }
 
-      for (const { object } of hidden) {
+      for (const object of hidden) {
         if (!object.visible) continue;
         object.visible = false;
         suppressed.push(object);
@@ -146,11 +205,15 @@ export function createViewportOcclusion(renderer: THREE.WebGLRenderer, scene: TH
       }
     },
     dispose() {
-      renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
-      for (const { query } of targets) if (query) gl.deleteQuery(query);
-      proxies.removeFromParent();
-      geometry.dispose();
-      material.dispose();
+      disposed = true;
+      void queryRenderer?.dispose();
+      invalidate();
+      depthMeshes.clear();
+      occluders.clear();
+      boxGeometry.dispose();
+      proxyMaterial.dispose();
+      emptyQueryMaterial.dispose();
+      for (const material of depthMaterials.values()) material.dispose();
     },
   };
 }
