@@ -1,6 +1,7 @@
 import { GLTFLoader, type GLTF } from 'three/addons/loaders/GLTFLoader.js';
 
 const MODEL_CACHE_NAME = 'compact-field-models-v2';
+const inFlightBuffers = new Map<string, Promise<ArrayBuffer>>();
 
 function createAbortError() {
   return new DOMException('Aborted', 'AbortError');
@@ -22,52 +23,59 @@ function isCacheFresh(cached: Response, head: Response): boolean {
   return false;
 }
 
-/**
- * Fetch a binary model (.glb) with browser Cache Storage persistence so models
- * are stored on disk across page reloads, while automatically revalidating
- * against ETag / Last-Modified when assets change.
- */
-export async function fetchCachedModelBuffer(url: string): Promise<ArrayBuffer> {
+async function putInCache(cache: Cache, url: string, response: Response): Promise<void> {
+  try {
+    await cache.put(url, response);
+  } catch {
+    // Ignore quota / opaque storage errors
+  }
+}
+
+async function fetchAndCache(cache: Cache, url: string): Promise<ArrayBuffer> {
+  const networkRes = await fetch(url, { cache: 'no-store' });
+  if (!networkRes.ok) {
+    throw new Error(`Model request failed (${networkRes.status}): ${url}`);
+  }
+  await putInCache(cache, url, networkRes.clone());
+  return networkRes.arrayBuffer();
+}
+
+async function loadModelBuffer(url: string): Promise<ArrayBuffer> {
   if (typeof window !== 'undefined' && 'caches' in window) {
     try {
       const cache = await window.caches.open(MODEL_CACHE_NAME);
       const cached = await cache.match(url);
       if (cached && cached.ok) {
-        if (import.meta.env.DEV) {
-          // In dev, verify asset hasn't been replaced on disk before using cached bytes
-          try {
-            const head = await fetch(url, { method: 'HEAD', cache: 'no-cache' });
-            if (head.ok && isCacheFresh(cached, head)) {
+        try {
+          const head = await fetch(url, { method: 'HEAD', cache: 'no-store' });
+          if (head.ok) {
+            if (isCacheFresh(cached, head)) {
               return await cached.arrayBuffer();
             }
-          } catch {
-            // If HEAD fails (e.g. offline), still serve cached copy
-            return await cached.arrayBuffer();
+            return await fetchAndCache(cache, url);
           }
-        } else {
-          // In production, return immediately and revalidate in background
-          void fetch(url, { method: 'HEAD', cache: 'no-cache' })
-            .then(async (head) => {
-              if (head.ok && !isCacheFresh(cached, head)) {
-                const fresh = await fetch(url, { cache: 'no-cache' });
-                if (fresh.ok) {
-                  await cache.put(url, fresh);
-                }
-              }
-            })
-            .catch(() => {});
+          if (head.status === 405) {
+            const headers: HeadersInit = {};
+            const etag = cached.headers.get('etag');
+            const lastMod = cached.headers.get('last-modified');
+            if (etag) headers['If-None-Match'] = etag;
+            if (lastMod) headers['If-Modified-Since'] = lastMod;
+            const conditionalRes = await fetch(url, { cache: 'no-store', headers });
+            if (conditionalRes.status === 304) {
+              return await cached.arrayBuffer();
+            }
+            if (conditionalRes.ok) {
+              await putInCache(cache, url, conditionalRes.clone());
+              return await conditionalRes.arrayBuffer();
+            }
+          }
+        } catch {
+          // If revalidation fails (e.g. offline), serve cached copy
           return await cached.arrayBuffer();
         }
       }
 
-      const networkRes = await fetch(url, { cache: 'no-cache' });
-      if (!networkRes.ok) {
-        throw new Error(`Model request failed (${networkRes.status}): ${url}`);
-      }
-      void cache.put(url, networkRes.clone()).catch(() => {
-        // Ignore quota / opaque storage errors
-      });
-      return await networkRes.arrayBuffer();
+      return await fetchAndCache(cache, url);
     } catch (err) {
       if (err instanceof Error && err.message.startsWith('Model request failed')) {
         throw err;
@@ -76,11 +84,28 @@ export async function fetchCachedModelBuffer(url: string): Promise<ArrayBuffer> 
     }
   }
 
-  const response = await fetch(url);
+  const response = await fetch(url, { cache: 'no-store' });
   if (!response.ok) {
     throw new Error(`Model request failed (${response.status}): ${url}`);
   }
   return response.arrayBuffer();
+}
+
+/**
+ * Fetch a binary model (.glb) with browser Cache Storage persistence so models
+ * are stored on disk across page reloads, while automatically checking HEAD
+ * metadata (ETag / Last-Modified / Content-Length) and reloading Cache Storage
+ * whenever a model has been updated.
+ */
+export function fetchCachedModelBuffer(url: string): Promise<ArrayBuffer> {
+  const existing = inFlightBuffers.get(url);
+  if (existing) return existing;
+
+  const pending = loadModelBuffer(url).finally(() => {
+    inFlightBuffers.delete(url);
+  });
+  inFlightBuffers.set(url, pending);
+  return pending;
 }
 
 /**
