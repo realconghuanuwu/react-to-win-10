@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { GLTF } from 'three/addons/loaders/GLTFLoader.js';
-import { driveTank, trackDamp, trackTargets, type TankDriveStats } from './drive';
+import { driveTank, trackDamp, trackTargets, trackSlopeFactor, type TankDriveStats } from './drive';
 import {
   getTerrainHeight,
   getTerrainNormal,
@@ -826,17 +826,7 @@ export class TankActor {
         targets.left *= 0.45;
       }
     }
-    // Slope physics: climbing uphill slows down, descending downhill speeds up
-    const fx = -Math.cos(this.pose.yaw);
-    const fz = Math.sin(this.pose.yaw);
-    const hAhead = getTerrainHeight(this.pose.x + fx * 0.6, this.pose.z + fz * 0.6);
-    const hBehind = getTerrainHeight(this.pose.x - fx * 0.6, this.pose.z - fz * 0.6);
-    const grade = (hAhead - hBehind) / 1.2;
-    const travelSign = throttle !== 0 ? Math.sign(throttle) : Math.sign(this.leftSpeed + this.rightSpeed);
-    const signedGrade = grade * travelSign;
-    const slopeFactor = signedGrade >= 0
-      ? Math.max(0.42, 1 - signedGrade * 1.9)
-      : Math.min(1.38, 1 - signedGrade * 1.2);
+    const slopeFactor = trackSlopeFactor(this.pose, throttle, this.leftSpeed + this.rightSpeed, getTerrainHeight);
 
     const targetLeft = targets.left * slopeFactor;
     const targetRight = targets.right * slopeFactor;

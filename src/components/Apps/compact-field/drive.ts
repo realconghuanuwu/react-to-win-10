@@ -36,3 +36,19 @@ export function driveTank(
   return speed;
 }
 
+
+
+export function trackSlopeFactor(
+  pose: { x: number; z: number; yaw: number },
+  throttle: number,
+  combinedTrackSpeed: number,
+  height: (x: number, z: number) => number,
+) {
+  const fx = -Math.cos(pose.yaw) * 0.6;
+  const fz = Math.sin(pose.yaw) * 0.6;
+  const grade = (height(pose.x + fx, pose.z + fz) - height(pose.x - fx, pose.z - fz)) / 1.2;
+  const signedGrade = grade * Math.sign(throttle || combinedTrackSpeed);
+  return signedGrade >= 0
+    ? Math.max(0.42, 1 - signedGrade * 1.9)
+    : Math.min(1.38, 1 - signedGrade * 1.2);
+}

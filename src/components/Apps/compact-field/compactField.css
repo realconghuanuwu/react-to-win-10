@@ -51,6 +51,22 @@
   }
   .viewport { position: absolute; inset: 0; }
   .viewport canvas { display: block; width: 100%; height: 100%; }
+  .playcanvas-preview-controls {
+    position: absolute;
+    top: 12px;
+    left: 12px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 10px;
+    color: white;
+    background: #14191ee6;
+  }
+  .playcanvas-preview-controls button {
+    padding: 2px 7px;
+    cursor: pointer;
+  }
+  .playcanvas-preview-controls button[aria-pressed="true"] { color: #ffbd74; }
   .viewport[data-aiming="true"], .viewport[data-sniper="true"] { cursor: none; }
 
   .stage::after {

@@ -3,72 +3,28 @@ import type { createViewportOcclusion } from './viewportOcclusion';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { fetchCachedModelBuffer } from './gltfCache';
 import { SpatialGrid } from './spatialGrid';
+import { colorTerrainSurface, paintTerrainRoads } from './terrainSurface';
+import {
+  createGroundCover, createNatureLayout, createUtilityPoleLayout, GROUND_COVER_CHUNKS, GROUND_COVER_CHUNK_SIZE,
+  GROUND_COVER_TINTS, grassShape, wheatShape, type FoliageShape, type GroundCoverItem,
+} from './natureLayout';
 import {
   BASE_BACK_X,
   BASE_CENTER_X,
   BASE_GATE_X,
   BASE_HALF_Z,
   BASE_PARK_X,
-  BASE_SAFEZONES,
-  CAPTURE_ZONES,
   COMPOUND_BUILDINGS,
-  DIRT_HALF_WIDTH,
-  DIRT_SEGMENTS,
-  FARMLAND_RECTS,
-  getDirtTrailDistance,
   getMilitaryBaseColliders,
   getCompoundBuildingColliders,
-  isInsideBuilding,
-  getRoadCenterX,
   getTerrainHeight,
-  getZoneBiome,
   intersectSegmentVerticalCylinder,
-  isFarmland,
-  isInFactionSafezone,
-  isWestStubbleField,
   MAP_HALF,
   ROAD_CURVE,
-  ROAD_HALF_WIDTH,
   SPAWN_POINTS,
   TERRAIN_SEGMENTS,
   type ObstacleCollider,
 } from './worldMap';
-
-function seededRandom(seed: number) {
-  let s = seed >>> 0;
-  return () => {
-    s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
-    return s / 4294967296;
-  };
-}
-
-const WHEAT_PLOT_W = 18;
-const WHEAT_PLOT_D = 20;
-const WHEAT_PLOT_BORDER = 1.3;
-
-function getWheatPlotInfo(x: number, z: number) {
-  const gx = x + MAP_HALF;
-  const gz = z + MAP_HALF;
-  const plotX = Math.floor(gx / WHEAT_PLOT_W);
-  const plotZ = Math.floor(gz / WHEAT_PLOT_D);
-  const localX = gx - plotX * WHEAT_PLOT_W;
-  const localZ = gz - plotZ * WHEAT_PLOT_D;
-  const inBorder =
-    localX < WHEAT_PLOT_BORDER * 0.5 ||
-    localX > WHEAT_PLOT_W - WHEAT_PLOT_BORDER * 0.5 ||
-    localZ < WHEAT_PLOT_BORDER * 0.5 ||
-    localZ > WHEAT_PLOT_D - WHEAT_PLOT_BORDER * 0.5;
-  const plotHash = ((plotX * 73856093) ^ (plotZ * 19349663)) >>> 0;
-  return {
-    plotX,
-    plotZ,
-    localX,
-    localZ,
-    inBorder,
-    rowsAlongX: (plotX + plotZ) % 2 === 0,
-    shadeIdx: plotHash % 3,
-  };
-}
 
 function buildTerrainMesh(): THREE.Mesh {
   const size = MAP_HALF * 2;
@@ -76,63 +32,16 @@ function buildTerrainMesh(): THREE.Mesh {
   const geo = new THREE.PlaneGeometry(size, size, segs, segs);
   geo.rotateX(-Math.PI / 2);
 
-  const pos = geo.attributes.position;
-  const colors = new Float32Array(pos.count * 3);
-  const cGrass = new THREE.Color('#4b5930');
-  const cHill = new THREE.Color('#5a6739');
-  const cFarm = new THREE.Color('#7f6f44');
-  const cFarmBorder = new THREE.Color('#5a4c35');
-  const cStubble = new THREE.Color('#8a7b49');
-  const cDirt = new THREE.Color('#645642');
-  const cRock = new THREE.Color('#65685c');
-  const tmp = new THREE.Color();
-
-  for (let i = 0; i < pos.count; i++) {
-    const x = pos.getX(i);
-    const z = pos.getZ(i);
-    const y = getTerrainHeight(x, z);
-    pos.setY(i, y);
-
-    const trailDist = getDirtTrailDistance(x, z);
-    const roadDist = Math.abs(x - getRoadCenterX(z));
-    tmp.copy(cGrass).lerp(cHill, Math.min(1, Math.max(0, (y - 1.5) / 5.5)));
-
-    if (isFarmland(x, z) || isWestStubbleField(x, z)) {
-      const plot = getWheatPlotInfo(x, z);
-      if (plot.inBorder) {
-        tmp.lerp(cFarmBorder, 0.88);
-      } else if (isFarmland(x, z)) {
-        const shade = plot.shadeIdx === 0 ? 0.86 : plot.shadeIdx === 1 ? 0.74 : 0.64;
-        tmp.lerp(cFarm, shade);
-      } else {
-        tmp.lerp(cStubble, 0.76);
-      }
-    }
-    if (trailDist < DIRT_HALF_WIDTH + 1.1) {
-      tmp.lerp(cDirt, THREE.MathUtils.clamp(1 - trailDist / (DIRT_HALF_WIDTH + 1.1), 0, 1));
-    }
-    if (roadDist < ROAD_HALF_WIDTH + 1.2) {
-      tmp.lerp(cDirt, 0.72);
-    }
-    if (isInFactionSafezone(x, z, 'soviet') || isInFactionSafezone(x, z, 'germany')) {
-      tmp.lerp(cDirt, 0.85);
-    }
-    if (y > 6.2) {
-      tmp.lerp(cRock, Math.min(0.55, (y - 6.2) / 3.5));
-    }
-
-    const jitter = Math.sin(x * 0.27 + z * 0.23) * 0.028;
-    colors[i * 3] = Math.max(0, Math.min(1, tmp.r + jitter));
-    colors[i * 3 + 1] = Math.max(0, Math.min(1, tmp.g + jitter));
-    colors[i * 3 + 2] = Math.max(0, Math.min(1, tmp.b + jitter * 0.5));
-  }
-
+  const colors = colorTerrainSurface(geo.attributes.position.array as Float32Array);
   geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   geo.computeVertexNormals();
 
+  const roadTexture = new THREE.CanvasTexture(paintTerrainRoads());
+  roadTexture.colorSpace = THREE.SRGBColorSpace;
+  roadTexture.anisotropy = 8;
   const mat = new THREE.MeshStandardMaterial({
     vertexColors: true,
-    map: buildRoadTexture(),
+    map: roadTexture,
     roughness: 0.96,
     metalness: 0.02,
   });
@@ -159,40 +68,6 @@ function buildTerrainMesh(): THREE.Mesh {
   return mesh;
 }
 
-function buildRoadTexture(): THREE.CanvasTexture {
-  const canvas = document.createElement('canvas');
-  canvas.width = canvas.height = 2048;
-  const context = canvas.getContext('2d')!;
-  const scale = canvas.width / (MAP_HALF * 2);
-  context.setTransform(scale, 0, 0, scale, canvas.width * 0.5, canvas.height * 0.5);
-  context.lineCap = 'round';
-
-  for (const [ax, az, bx, bz, halfWidth = DIRT_HALF_WIDTH] of DIRT_SEGMENTS) {
-    context.beginPath();
-    context.moveTo(ax, az);
-    context.lineTo(bx, bz);
-    context.lineWidth = halfWidth * 2;
-    context.strokeStyle = '#695942';
-    context.stroke();
-  }
-
-  context.beginPath();
-  context.moveTo(getRoadCenterX(-MAP_HALF - 1), -MAP_HALF - 1);
-  for (let z = -MAP_HALF; z <= MAP_HALF + 1; z++) {
-    context.lineTo(getRoadCenterX(z), z);
-  }
-  context.lineCap = 'butt';
-  context.lineJoin = 'round';
-  context.lineWidth = ROAD_HALF_WIDTH * 2;
-  context.strokeStyle = '#333638';
-  context.stroke();
-
-  const texture = new THREE.CanvasTexture(canvas);
-  texture.colorSpace = THREE.SRGBColorSpace;
-  texture.anisotropy = 8;
-  return texture;
-}
-
 interface BuiltUtilityPoles {
   group: THREE.Group;
   poleInst: THREE.InstancedMesh;
@@ -202,38 +77,7 @@ interface BuiltUtilityPoles {
 
 function buildUtilityPoles(): BuiltUtilityPoles {
   const group = new THREE.Group();
-  const poles: Array<{ x: number; z: number; yaw: number }> = [];
-
-  // Poles along right shoulder of central highway
-  for (let z = -MAP_HALF + 14; z <= MAP_HALF - 14; z += 22) {
-    const cx = getRoadCenterX(z);
-    const dx = getRoadCenterX(z + 1) - cx;
-    const yaw = Math.atan2(dx, 1);
-    poles.push({ x: cx + ROAD_HALF_WIDTH + 1.35, z, yaw });
-  }
-
-  // Poles along main B/C/central dirt tracks
-  const poleSegments = [
-    DIRT_SEGMENTS[0], DIRT_SEGMENTS[1], DIRT_SEGMENTS[2], DIRT_SEGMENTS[3],
-    DIRT_SEGMENTS[10], DIRT_SEGMENTS[11], DIRT_SEGMENTS[15], DIRT_SEGMENTS[16],
-    DIRT_SEGMENTS[25], DIRT_SEGMENTS[26],
-  ].filter(Boolean);
-  for (const [ax, az, bx, bz] of poleSegments) {
-    const len = Math.hypot(bx - ax, bz - az);
-    const count = Math.floor(len / 24);
-    const dx = (bx - ax) / len;
-    const dz = (bz - az) / len;
-    const nx = -dz;
-    const nz = dx;
-    const yaw = Math.atan2(dx, dz);
-    for (let i = 1; i < count; i++) {
-      const t = i / count;
-      const px = ax + (bx - ax) * t + nx * (DIRT_HALF_WIDTH + 1.15);
-      const pz = az + (bz - az) * t + nz * (DIRT_HALF_WIDTH + 1.15);
-      if (Math.abs(px - getRoadCenterX(pz)) < ROAD_HALF_WIDTH + 2.5) continue;
-      poles.push({ x: px, z: pz, yaw });
-    }
-  }
+  const poles = createUtilityPoleLayout();
 
   const poleGeo = new THREE.CylinderGeometry(0.065, 0.085, 3.2, 6);
   poleGeo.translate(0, 1.6, 0);
@@ -502,23 +346,6 @@ function buildMilitaryBases(colliders: ObstacleCollider[]): THREE.Group {
   return group;
 }
 
-function isClearZone(x: number, z: number): boolean {
-  if (Math.abs(x - getRoadCenterX(z)) < ROAD_HALF_WIDTH + 3.4) return true;
-  if (getDirtTrailDistance(x, z) < DIRT_HALF_WIDTH + 2.4) return true;
-  if (isFarmland(x, z) || isWestStubbleField(x, z)) return true;
-  for (const zone of CAPTURE_ZONES) {
-    if (Math.hypot(x - zone.x, z - zone.z) < zone.radius + 3.5) return true;
-  }
-  for (const faction of ['soviet', 'germany'] as const) {
-    const sz = BASE_SAFEZONES[faction];
-    if (x >= sz.minX - 6 && x <= sz.maxX + 10 && z >= sz.minZ - 6 && z <= sz.maxZ + 6) return true;
-    const s = faction === 'soviet' ? -1 : 1;
-    if (Math.hypot(x - BASE_GATE_X * s, z) < 16) return true;
-  }
-  if (isInsideBuilding(x, z, 2.2)) return true;
-  return false;
-}
-
 interface NormalizedMeshPart {
   geometry: THREE.BufferGeometry;
   material: THREE.Material | THREE.Material[];
@@ -758,131 +585,15 @@ export interface BattlefieldTerrain {
   dispose: () => void;
 }
 
-function buildScaledGrassGeometry(bladesPerTuft: number, bladeWidth: number): THREE.BufferGeometry {
-  const positions: number[] = [];
-  const colors: number[] = [];
-  const indices: number[] = [];
-
-  const rootCol = new THREE.Color('#4a5a26');
-  const tipCol = new THREE.Color('#a4be4d');
-  let vertOffset = 0;
-
-  for (let t = 0; t < bladesPerTuft; t++) {
-    // Golden-angle spiral distribution inside a compact 0.52u-diameter clump
-    const radius = 0.02 + Math.sqrt((t + 0.5) / bladesPerTuft) * 0.25;
-    const posAng = t * 2.399963;
-    const ox = Math.cos(posAng) * radius;
-    const oz = Math.sin(posAng) * radius;
-    const hScale = 0.80 + ((t * 37) % 10) * 0.032;
-
-    const ang = t * 1.31;
-    const cos = Math.cos(ang);
-    const sin = Math.sin(ang);
-    const w0 = 0.022 * bladeWidth;
-    const h2 = 0.245 * hScale;
-    const lean = 0.045 + (t % 4) * 0.012;
-
-    const base = vertOffset;
-    vertOffset += 3;
-    positions.push(ox - sin * w0, 0, oz + cos * w0);
-    positions.push(ox + sin * w0, 0, oz - cos * w0);
-    positions.push(ox + cos * lean, h2, oz + sin * lean);
-
-    colors.push(
-      rootCol.r, rootCol.g, rootCol.b,
-      rootCol.r, rootCol.g, rootCol.b,
-      tipCol.r, tipCol.g, tipCol.b,
-    );
-
-    indices.push(base, base + 1, base + 2);
-  }
-
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
-  geo.setIndex(indices);
-  geo.computeVertexNormals();
-  return geo;
+function buildFoliageGeometry({ positions, colors, indices }: FoliageShape): THREE.BufferGeometry {
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geometry.setIndex(indices);
+  geometry.computeVertexNormals();
+  return geometry;
 }
 
-function buildWheatGeometry(stalksPerClump: number, stalkWidth: number): THREE.BufferGeometry {
-  const positions: number[] = [];
-  const colors: number[] = [];
-  const indices: number[] = [];
-
-  const stemRootCol = new THREE.Color('#8c6f30');
-  const stemTopCol = new THREE.Color('#c8a852');
-  const earBaseCol = new THREE.Color('#e2c46a');
-  const earTipCol = new THREE.Color('#f7e6a0');
-  let vertOffset = 0;
-
-  for (let t = 0; t < stalksPerClump; t++) {
-    const radius = 0.02 + Math.sqrt((t + 0.5) / stalksPerClump) * 0.25;
-    const posAng = t * 2.399963;
-    const ox = Math.cos(posAng) * radius;
-    const oz = Math.sin(posAng) * radius;
-    const hScale = 0.80 + ((t * 37) % 10) * 0.038;
-
-    const ang = t * 1.47;
-    const cos = Math.cos(ang);
-    const sin = Math.sin(ang);
-    const stemW = 0.011 * stalkWidth;
-    const stemH = 0.30 * hScale;
-    const earH = 0.165 * hScale;
-    const earMidY = stemH + earH * 0.48;
-    const earTopY = stemH + earH;
-    const lean = 0.036 + (t % 3) * 0.016;
-    const stemTopX = ox + cos * lean * 0.45;
-    const stemTopZ = oz + sin * lean * 0.45;
-    const earMidX = ox + cos * lean * 0.85;
-    const earMidZ = oz + sin * lean * 0.85;
-    const earTopX = ox + cos * lean * 1.15;
-    const earTopZ = oz + sin * lean * 1.15;
-
-    // Tapered stem (triangle)
-    const sBase = vertOffset;
-    vertOffset += 3;
-    positions.push(ox - sin * stemW, 0, oz + cos * stemW);
-    positions.push(ox + sin * stemW, 0, oz - cos * stemW);
-    positions.push(stemTopX, stemH, stemTopZ);
-    colors.push(
-      stemRootCol.r, stemRootCol.g, stemRootCol.b,
-      stemRootCol.r, stemRootCol.g, stemRootCol.b,
-      stemTopCol.r, stemTopCol.g, stemTopCol.b,
-    );
-    indices.push(sBase, sBase + 1, sBase + 2);
-
-    // Crossed plump wheat ear (2 orthogonal diamond blades so head reads 3D from all angles)
-    const earW = 0.026 * stalkWidth;
-    for (let plane = 0; plane < 2; plane++) {
-      const pCos = plane === 0 ? cos : -sin;
-      const pSin = plane === 0 ? sin : cos;
-      const eBase = vertOffset;
-      vertOffset += 4;
-      positions.push(stemTopX, stemH * 0.94, stemTopZ);
-      positions.push(earMidX - pSin * earW, earMidY, earMidZ + pCos * earW);
-      positions.push(earMidX + pSin * earW, earMidY, earMidZ - pCos * earW);
-      positions.push(earTopX, earTopY, earTopZ);
-      colors.push(
-        stemTopCol.r, stemTopCol.g, stemTopCol.b,
-        earBaseCol.r, earBaseCol.g, earBaseCol.b,
-        earBaseCol.r, earBaseCol.g, earBaseCol.b,
-        earTipCol.r, earTipCol.g, earTipCol.b,
-      );
-      indices.push(eBase, eBase + 1, eBase + 2, eBase + 1, eBase + 3, eBase + 2);
-    }
-  }
-
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
-  geo.setIndex(indices);
-  geo.computeVertexNormals();
-  return geo;
-}
-
-// Keep the original placement indices and seeded scales in sync with the server.
-const TREE_SPECIES_SCALE = [0.95, 0.85, 0.85, 0.72, 1.0, 0.95] as const;
 const TREE_VARIANTS = [
   ['Oak', 'Tree1.glb'], ['Poplar', 'Tree2.glb'], ['Pine', 'Tree2.glb'],
   ['Hornbeam', 'Tree4.glb'], ['Birch', 'BirchTree_1.glb'], ['Sapling', 'BirchTree_2.glb'],
@@ -925,7 +636,6 @@ export function buildBattlefield(
     bounds: THREE.Box3;
   }>();
 
-  const rand = seededRandom(481516);
   interface KnockablePlant {
     key: number;
     x: number;
@@ -977,7 +687,6 @@ export function buildBattlefield(
     allPlants.push(item);
     return item;
   });
-  const rockPlacements: Array<{ x: number; z: number; scale: number; rotY: number; kind: number }> = [];
 
   const createPlant = (
     x: number,
@@ -1013,93 +722,15 @@ export function buildBattlefield(
     return item;
   };
 
-  const addTree = (x: number, z: number, scale: number, rotY: number, kind: number) => {
+  const nature = createNatureLayout();
+  const { rocks: rockPlacements } = nature;
+  for (const { x, z, scale, rotY, kind } of nature.trees) {
     treePlacements.push(createPlant(x, z, scale, rotY, kind, 0.34 * scale, 'tree', 4.6 * scale));
-  };
-
-  // 1. Windbreak treelines along central highway & dirt roads (2x denser Birch + Deciduous)
-  for (let z = -MAP_HALF + 10; z <= MAP_HALF - 10; z += 2.4) {
-    const cx = getRoadCenterX(z);
-    for (const side of [-1, 1]) {
-      if (rand() > 0.78) continue;
-      const x = cx + side * (ROAD_HALF_WIDTH + 3.6 + rand() * 4.5);
-      if (isClearZone(x, z)) continue;
-      const kind = rand() < 0.45 ? (rand() < 0.5 ? 4 : 5) : Math.floor(rand() * 4);
-      const scale = TREE_SPECIES_SCALE[kind] * (0.85 + rand() * 0.32);
-      addTree(x, z, scale, rand() * Math.PI * 2, kind);
-    }
   }
-  for (const [ax, az, bx, bz] of DIRT_SEGMENTS) {
-    const len = Math.hypot(bx - ax, bz - az);
-    const steps = Math.floor(len / 2.2);
-    const dx = (bx - ax) / len;
-    const dz = (bz - az) / len;
-    const nx = -dz;
-    const nz = dx;
-    for (let i = 1; i < steps; i++) {
-      const t = i / steps;
-      for (const side of [-1, 1]) {
-        if (rand() > 0.74) continue;
-        const x = ax + (bx - ax) * t + nx * side * (DIRT_HALF_WIDTH + 2.8 + rand() * 3.6);
-        const z = az + (bz - az) * t + nz * side * (DIRT_HALF_WIDTH + 2.8 + rand() * 3.6);
-        if (isClearZone(x, z)) continue;
-        const kind = rand() < 0.48 ? (rand() < 0.5 ? 4 : 5) : Math.floor(rand() * 4);
-        const scale = TREE_SPECIES_SCALE[kind] * (0.85 + rand() * 0.32);
-        addTree(x, z, scale, rand() * Math.PI * 2, kind);
-      }
-    }
+  for (const { x, z, scale, rotY, kind } of nature.bushes) {
+    bushPlacements.push(createPlant(x, z, scale, rotY, kind, 0.32 * scale, 'bush', 1.1 * scale));
   }
-
-  // 2. Dense wooded rolling hills & outer forest belts (keeping open sightlines in clear zones)
-  for (let i = 0; i < 34000; i++) {
-    const x = (rand() * 2 - 1) * (MAP_HALF - 4);
-    const z = (rand() * 2 - 1) * (MAP_HALF - 4);
-    if (isClearZone(x, z)) continue;
-    const edgeBias = Math.max(Math.abs(x), Math.abs(z)) / MAP_HALF;
-    const groveNoise = 0.52 + 0.48 * Math.sin(x * 0.028 + 0.4) * Math.cos(z * 0.028 - 0.3);
-    const density = edgeBias > 0.54 ? 0.80 * groveNoise : 0.30 * groveNoise;
-    if (rand() > density) continue;
-    const kind = Math.floor(rand() * 6);
-    const scale = TREE_SPECIES_SCALE[kind] * (0.85 + rand() * 0.34);
-    addTree(x, z, scale, rand() * Math.PI * 2, kind);
-  }
-
-  // 3. Waist-to-hull-height scrub bushes along treelines & forest floor (also knockable)
-  for (let i = 0; i < 4200; i++) {
-    const x = (rand() * 2 - 1) * (MAP_HALF - 4);
-    const z = (rand() * 2 - 1) * (MAP_HALF - 4);
-    if (isClearZone(x, z)) continue;
-    const scale = 0.38 + rand() * 0.26;
-    bushPlacements.push(createPlant(x, z, scale, rand() * Math.PI * 2, Math.floor(rand() * 3), 0.32 * scale, 'bush', 1.1 * scale));
-  }
-
-  // 4. Individual scattered rocks + boulder cover clusters for hull-down tank hiding
-  for (let i = 0; i < 1100; i++) {
-    const x = (rand() * 2 - 1) * (MAP_HALF - 5);
-    const z = (rand() * 2 - 1) * (MAP_HALF - 5);
-    if (isClearZone(x, z)) continue;
-    if (getTerrainHeight(x, z) < 2.2 && rand() > 0.4) continue;
-    const scale = 0.28 + rand() * 0.34;
-    rockPlacements.push({ x, z, scale, rotY: rand() * Math.PI * 2, kind: Math.floor(rand() * 3) });
-    colliders.push({ x, z, radius: 0.50 * scale, height: 0.82 * scale });
-  }
-
-  for (let c = 0; c < 240; c++) {
-    const cx = (rand() * 2 - 1) * (MAP_HALF - 8);
-    const cz = (rand() * 2 - 1) * (MAP_HALF - 8);
-    if (isClearZone(cx, cz)) continue;
-    const count = 4 + Math.floor(rand() * 2); // 4-5 boulders per cover cluster
-    for (let j = 0; j < count; j++) {
-      const ang = (j / count) * Math.PI * 2 + rand() * 0.7;
-      const dist = j === 0 ? rand() * 0.45 : 0.65 + rand() * 1.1;
-      const rx = cx + Math.cos(ang) * dist;
-      const rz = cz + Math.sin(ang) * dist;
-      if (isClearZone(rx, rz)) continue;
-      const scale = j < 2 ? 0.52 + rand() * 0.30 : 0.30 + rand() * 0.28;
-      rockPlacements.push({ x: rx, z: rz, scale, rotY: rand() * Math.PI * 2, kind: Math.floor(rand() * 3) });
-      colliders.push({ x: rx, z: rz, radius: 0.52 * scale, height: 0.85 * scale });
-    }
-  }
+  for (const { x, z, radius, height } of rockPlacements) colliders.push({ x, z, radius, height });
 
   // 5. Keep rooted cover at every distance and simplify individual tufts farther away.
   const grassTimeUniform = { value: 0 };
@@ -1120,133 +751,25 @@ export function buildBattlefield(
     };
   };
 
-  const tallGrassGeo = buildScaledGrassGeometry(32, 1);
-  const farGrassGeo = buildScaledGrassGeometry(8, 3);
+  const tallGrassGeo = buildFoliageGeometry(grassShape(32, 1));
+  const farGrassGeo = buildFoliageGeometry(grassShape(8, 3));
   const tallGrassMat = new THREE.MeshLambertMaterial({
     vertexColors: true,
     side: THREE.DoubleSide,
   });
   attachWind(tallGrassMat, 0.032, 0.02, 0.18);
 
-  const wheatGeo = buildWheatGeometry(16, 1);
-  const farWheatGeo = buildWheatGeometry(5, 2.5);
+  const wheatGeo = buildFoliageGeometry(wheatShape(16, 1));
+  const farWheatGeo = buildFoliageGeometry(wheatShape(5, 2.5));
   const wheatMat = new THREE.MeshLambertMaterial({
     vertexColors: true,
     side: THREE.DoubleSide,
   });
   attachWind(wheatMat, 0.048, 0.04, 0.36);
 
-  const CHUNKS = 20;
-  const chunkSize = (MAP_HALF * 2) / CHUNKS;
-  type GrassItem = { x: number; z: number; sx: number; sy: number; rotY: number; color: THREE.Color };
-  const grassBuckets: GrassItem[][] = Array.from({ length: CHUNKS * CHUNKS }, () => []);
-  const wheatBuckets: GrassItem[][] = Array.from({ length: CHUNKS * CHUNKS }, () => []);
-
-  const colOlive = new THREE.Color('#809644');
-  const colDeepOlive = new THREE.Color('#667b36');
-  const colWheatShades = [
-    new THREE.Color('#f5e5a8'),
-    new THREE.Color('#ebd288'),
-    new THREE.Color('#e0be70'),
-  ] as const;
-  const WHEAT_ROW_SPACING = 0.56;
-
-  const rockGrid = new SpatialGrid<(typeof rockPlacements)[number]>(6);
-  for (let i = 0; i < rockPlacements.length; i++) {
-    rockGrid.insert(rockPlacements[i]);
-  }
-  const rockQueryOut: Array<(typeof rockPlacements)[number]> = [];
-
-  const isNearRock = (x: number, z: number) => {
-    rockGrid.queryRadius(x, z, 0.6, rockQueryOut);
-    for (let i = 0; i < rockQueryOut.length; i++) {
-      const r = rockQueryOut[i];
-      const rad = 0.55 * r.scale;
-      const dx = x - r.x;
-      const dz = z - r.z;
-      if (dx * dx + dz * dz < rad * rad) return true;
-    }
-    return false;
-  };
-
-  // Jittered grid for grass coverage across all non-road / non-building / non-wheat land
-  const GRASS_STEP = 0.78;
-  const grassSpan = MAP_HALF - 2;
-  for (let gx = -grassSpan; gx <= grassSpan; gx += GRASS_STEP) {
-    for (let gz = -grassSpan; gz <= grassSpan; gz += GRASS_STEP) {
-      const x = gx + (rand() - 0.5) * GRASS_STEP * 0.92;
-      const z = gz + (rand() - 0.5) * GRASS_STEP * 0.92;
-      if (Math.abs(x - getRoadCenterX(z)) < ROAD_HALF_WIDTH + 0.45) continue;
-      if (getDirtTrailDistance(x, z) < DIRT_HALF_WIDTH - 0.15) continue;
-      if (isInsideBuilding(x, z)) continue;
-      if (isNearRock(x, z)) continue;
-      if (isInFactionSafezone(x, z, 'soviet') || isInFactionSafezone(x, z, 'germany')) continue;
-
-      const biome = getZoneBiome(x, z);
-      if (biome === 'farmland') continue;
-
-      const cxIdx = Math.min(CHUNKS - 1, Math.max(0, Math.floor((x + MAP_HALF) / chunkSize)));
-      const czIdx = Math.min(CHUNKS - 1, Math.max(0, Math.floor((z + MAP_HALF) / chunkSize)));
-      grassBuckets[czIdx * CHUNKS + cxIdx].push({
-        x,
-        z,
-        sx: 1.45 + rand() * 0.55,
-        sy: 0.8 + rand() * 0.44,
-        rotY: rand() * Math.PI * 2,
-        color: biome === 'forest' ? colDeepOlive : colOlive,
-      });
-    }
-  }
-
-  // Preserve the seeded random sequence used to place the wheat below.
-  for (let b = 0; b < grassBuckets.length; b++) {
-    const bucket = grassBuckets[b];
-    for (let i = bucket.length - 1; i > 0; i--) {
-      const j = Math.floor(rand() * (i + 1));
-      const tmp = bucket[i];
-      bucket[i] = bucket[j];
-      bucket[j] = tmp;
-    }
-  }
-
-  // Dense deterministic furrow-rowed wheat plots in farmland & stubble regions
-  const WHEAT_ALONG_STEP = 0.46;
-  const farmRegions = [
-    { rect: FARMLAND_RECTS.northFarm, isStubble: false },
-    { rect: FARMLAND_RECTS.southField, isStubble: false },
-    { rect: FARMLAND_RECTS.westStubble, isStubble: true },
-    { rect: FARMLAND_RECTS.eastStubble, isStubble: true },
-  ];
-  for (const { rect, isStubble } of farmRegions) {
-    for (let gx = rect.minX; gx <= rect.maxX; gx += WHEAT_ROW_SPACING) {
-      for (let gz = rect.minZ; gz <= rect.maxZ; gz += WHEAT_ALONG_STEP) {
-        const x = gx + (rand() - 0.5) * 0.14;
-        const z = gz + (rand() - 0.5) * 0.18;
-        if (Math.abs(x - getRoadCenterX(z)) < ROAD_HALF_WIDTH + 0.5) continue;
-        if (getDirtTrailDistance(x, z) < DIRT_HALF_WIDTH - 0.1) continue;
-        if (isInsideBuilding(x, z)) continue;
-        if (isNearRock(x, z)) continue;
-
-        const plot = getWheatPlotInfo(x, z);
-        if (plot.inBorder) continue;
-
-        // Per-plot height variation: 0.6m - 1.5m in-game scale (0.58 - 1.15 world scale)
-        const plotHeightBoost = plot.shadeIdx === 0 ? 1.02 : plot.shadeIdx === 1 ? 0.88 : 0.74;
-        const baseSy = isStubble ? 0.52 + rand() * 0.24 : plotHeightBoost * (0.80 + rand() * 0.34);
-
-        const cxIdx = Math.min(CHUNKS - 1, Math.max(0, Math.floor((x + MAP_HALF) / chunkSize)));
-        const czIdx = Math.min(CHUNKS - 1, Math.max(0, Math.floor((z + MAP_HALF) / chunkSize)));
-        wheatBuckets[czIdx * CHUNKS + cxIdx].push({
-          x,
-          z,
-          sx: 1.02 + rand() * 0.30,
-          sy: baseSy,
-          rotY: rand() * Math.PI * 2,
-          color: colWheatShades[plot.shadeIdx],
-        });
-      }
-    }
-  }
+  const { grassBuckets, wheatBuckets } = createGroundCover(nature);
+  const chunkSize = GROUND_COVER_CHUNK_SIZE;
+  const terrainTints = GROUND_COVER_TINTS.map((color) => new THREE.Color(color));
 
   const grassChunks: Array<{
     inst: THREE.InstancedMesh;
@@ -1257,7 +780,7 @@ export function buildBattlefield(
   }> = [];
   const grassDummy = new THREE.Object3D();
   const buildFoliageChunks = (
-    buckets: GrassItem[][],
+    buckets: GroundCoverItem[][],
     near: THREE.BufferGeometry,
     far: THREE.BufferGeometry,
     mat: THREE.MeshLambertMaterial,
@@ -1279,7 +802,7 @@ export function buildBattlefield(
         grassDummy.scale.set(g.sx, g.sy, g.sx);
         grassDummy.updateMatrix();
         inst.setMatrixAt(i, grassDummy.matrix);
-        inst.setColorAt(i, g.color);
+        inst.setColorAt(i, terrainTints[g.tint]);
       }
       inst.instanceMatrix.needsUpdate = true;
       if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
@@ -1290,8 +813,8 @@ export function buildBattlefield(
       if (inst.boundingBox) occlusion.add(inst, inst.boundingBox.expandByScalar(0.25));
       inst.geometry = far;
       natureGroup.add(inst);
-      const czIdx = Math.floor(idx / CHUNKS);
-      const cxIdx = idx % CHUNKS;
+      const czIdx = Math.floor(idx / GROUND_COVER_CHUNKS);
+      const cxIdx = idx % GROUND_COVER_CHUNKS;
       grassChunks.push({
         inst,
         near,

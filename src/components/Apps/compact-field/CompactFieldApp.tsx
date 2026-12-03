@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { useAuthStore } from '../../../store/useAuthStore';
 import { useDesktopStore } from '../../../store/useDesktopStore';
 import {
@@ -24,6 +24,7 @@ import { useCompactFieldMultiplayer } from './useCompactFieldMultiplayer';
 import './compactField.css';
 
 const DRIVE_KEYS = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ShiftLeft', 'ShiftRight']);
+const PlayCanvasPreview = import.meta.env.DEV ? lazy(() => import('./PlayCanvasFieldPreview')) : null;
 
 function canUseDebugConsole(state: ReturnType<typeof useAuthStore.getState>) {
   return import.meta.env.DEV && state.user?.userType === 'sadmin';
@@ -121,6 +122,13 @@ function loadMouseSensitivity(): number {
 }
 
 export default function CompactFieldApp({ windowId }: { windowId: string }) {
+  if (PlayCanvasPreview && new URLSearchParams(window.location.search).get('compact-field-preview') === 'playcanvas') {
+    return <Suspense><PlayCanvasPreview /></Suspense>;
+  }
+  return <CompactFieldGame windowId={windowId} />;
+}
+
+function CompactFieldGame({ windowId }: { windowId: string }) {
   const appRoot = useRef<HTMLDivElement>(null);
   const viewport = useRef<HTMLDivElement>(null);
   const game = useRef<ReturnType<typeof createCompactField>>(undefined);

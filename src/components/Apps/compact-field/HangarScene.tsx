@@ -1,332 +1,256 @@
-import { useEffect, useRef, useState } from 'react';
-import * as THREE from 'three';
-import { loadCachedGltf, prefetchGltfModels } from './gltfCache';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Application, Entity, Gltf } from '@playcanvas/react';
+import { Camera, Light, Render } from '@playcanvas/react/components';
+import { useApp, useAppEvent, useModel } from '@playcanvas/react/hooks';
+import {
+  BLEND_NORMAL, BoundingBox, FOG_EXP2, StandardMaterial, TONEMAP_ACES, math,
+  type Entity as PlayCanvasEntity,
+} from 'playcanvas';
+import { prefetchGltfModels } from './gltfCache';
 import { INFANTRY_SPECS, INFANTRY_WEAPON_URLS } from './infantryActor';
 import { TANK_SPECS } from './tankActor';
 import type { Faction } from './worldMap';
 
-interface HangarSceneProps {
-  faction: Faction;
-}
+type ModelStatus = 'ready' | 'error';
 
-export function HangarScene({ faction }: HangarSceneProps) {
-  const containerRef = useRef<HTMLDivElement>(null);
-  const factionRef = useRef<Faction>(faction);
-  factionRef.current = faction;
-  const swapModelRef = useRef<((nextFaction: Faction) => void) | null>(null);
-  const [loadingModel, setLoadingModel] = useState(true);
+const BASE = import.meta.env.BASE_URL;
+const PILLARS = [[-6.5, -6.5], [6.5, -6.5], [-7.5, 1.5], [7.5, 1.5]];
+const CANVAS_STYLE = { width: '100%', height: '100%', display: 'block', touchAction: 'none' };
+const GRAPHICS_OPTIONS = { antialias: true, powerPreference: 'high-performance' } as const;
+
+function HangarOrbit() {
+  const app = useApp();
+  const camera = useRef<PlayCanvasEntity>(null);
+  const orbit = useRef({
+    yaw: 0.62, targetYaw: 0.62, pitch: 0.24, targetPitch: 0.24,
+    distance: 5.3, targetDistance: 5.3, pointer: -1, lastX: 0, lastY: 0, resumeAt: 0,
+  });
 
   useEffect(() => {
-    const container = containerRef.current;
-    if (!container) return;
-
-    const controller = new AbortController();
-    let disposed = false;
-
-    let renderer: THREE.WebGLRenderer;
-    try {
-      renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-    } catch {
-      setLoadingModel(false);
-      return;
-    }
-
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-    renderer.outputColorSpace = THREE.SRGBColorSpace;
-    renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.18;
-    renderer.shadowMap.enabled = true;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    renderer.setSize(container.clientWidth || 800, container.clientHeight || 500);
-    container.appendChild(renderer.domElement);
-
-    const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x0d1014);
-    scene.fog = new THREE.FogExp2(0x0d1014, 0.048);
-
-    const camera = new THREE.PerspectiveCamera(
-      38,
-      (container.clientWidth || 800) / Math.max(1, container.clientHeight || 500),
-      0.1,
-      80,
-    );
-
-    // Three-point industrial hangar lighting
-    const hemi = new THREE.HemisphereLight(0x9fb8d4, 0x161a1f, 0.85);
-    scene.add(hemi);
-
-    const keyLight = new THREE.DirectionalLight(0xfff1dc, 2.3);
-    keyLight.position.set(4.5, 7.5, 5.0);
-    keyLight.castShadow = true;
-    keyLight.shadow.mapSize.set(1024, 1024);
-    keyLight.shadow.camera.near = 1;
-    keyLight.shadow.camera.far = 22;
-    keyLight.shadow.camera.left = -4.5;
-    keyLight.shadow.camera.right = 4.5;
-    keyLight.shadow.camera.top = 4.5;
-    keyLight.shadow.camera.bottom = -4.5;
-    keyLight.shadow.bias = -0.0005;
-    scene.add(keyLight);
-
-    const rimLight = new THREE.DirectionalLight(0x5b9be0, 1.5);
-    rimLight.position.set(-5.5, 3.2, -5.0);
-    scene.add(rimLight);
-
-    const amberAccent = new THREE.PointLight(0xf5821f, 4.2, 12, 1.8);
-    amberAccent.position.set(3.2, 1.8, -2.6);
-    scene.add(amberAccent);
-
-    // Hangar floor & turntable pad
-    const floorGeo = new THREE.CircleGeometry(30, 48);
-    const floorMat = new THREE.MeshStandardMaterial({
-      color: 0x161a1f,
-      roughness: 0.82,
-      metalness: 0.22,
+    const canvas = app.graphicsDevice.canvas as HTMLCanvasElement;
+    const state = orbit.current;
+    const observer = new ResizeObserver(() => {
+      app.graphicsDevice.maxPixelRatio = Math.min(window.devicePixelRatio || 1, 2);
+      app.updateCanvasSize();
     });
-    const floor = new THREE.Mesh(floorGeo, floorMat);
-    floor.rotation.x = -Math.PI / 2;
-    floor.receiveShadow = true;
-    scene.add(floor);
-
-    const padGeo = new THREE.CylinderGeometry(2.8, 3.05, 0.1, 48);
-    const padMat = new THREE.MeshStandardMaterial({
-      color: 0x1e242b,
-      roughness: 0.65,
-      metalness: 0.45,
-    });
-    const pad = new THREE.Mesh(padGeo, padMat);
-    pad.position.y = 0.05;
-    pad.receiveShadow = true;
-    scene.add(pad);
-
-    const ringGeo = new THREE.RingGeometry(2.84, 2.91, 64);
-    const ringMat = new THREE.MeshBasicMaterial({
-      color: 0xf5821f,
-      transparent: true,
-      opacity: 0.42,
-      side: THREE.DoubleSide,
-    });
-    const ring = new THREE.Mesh(ringGeo, ringMat);
-    ring.rotation.x = -Math.PI / 2;
-    ring.position.y = 0.012;
-    scene.add(ring);
-
-    // Subtle industrial pillars in background for depth
-    const pillarGeo = new THREE.BoxGeometry(0.42, 7.5, 0.42);
-    const pillarMat = new THREE.MeshStandardMaterial({
-      color: 0x1b2026,
-      roughness: 0.75,
-      metalness: 0.35,
-    });
-    const pillarCoords: [number, number][] = [
-      [-6.5, -6.5],
-      [6.5, -6.5],
-      [-7.5, 1.5],
-      [7.5, 1.5],
-    ];
-    for (const [px, pz] of pillarCoords) {
-      const pillar = new THREE.Mesh(pillarGeo, pillarMat);
-      pillar.position.set(px, 3.75, pz);
-      scene.add(pillar);
-    }
-
-    const tankPivot = new THREE.Group();
-    tankPivot.position.y = 0.1;
-    scene.add(tankPivot);
-
-    let activeModel: THREE.Object3D | null = null;
-    let targetCamDist = 5.4;
-    let currentCamDist = 5.4;
-
-    async function showFactionTank(targetFaction: Faction) {
-      setLoadingModel(true);
-      try {
-        const spec = targetFaction === 'soviet' ? TANK_SPECS.t34 : TANK_SPECS.tiger1;
-        const url = `${import.meta.env.BASE_URL}${spec.url}`;
-        const gltf = await loadCachedGltf(url, controller.signal);
-        if (disposed || factionRef.current !== targetFaction) return;
-
-        if (activeModel) {
-          tankPivot.remove(activeModel);
-          activeModel = null;
-        }
-
-        const model = gltf.scene.clone(true);
-        model.traverse((obj) => {
-          if (obj instanceof THREE.Mesh) {
-            obj.castShadow = true;
-            obj.receiveShadow = true;
-          }
-        });
-
-        // Normalize framing so both T-34 and Tiger I sit centered on the pad
-        const rawBox = new THREE.Box3().setFromObject(model);
-        const size = new THREE.Vector3();
-        const center = new THREE.Vector3();
-        rawBox.getSize(size);
-        rawBox.getCenter(center);
-
-        const maxHoriz = Math.max(size.x, size.z, 0.01);
-        const targetLength = 3.4;
-        const normScale = targetLength / maxHoriz;
-        model.scale.setScalar(normScale);
-
-        const scaledBox = new THREE.Box3().setFromObject(model);
-        const scaledCenter = new THREE.Vector3();
-        scaledBox.getCenter(scaledCenter);
-        model.position.set(-scaledCenter.x, -scaledBox.min.y, -scaledCenter.z);
-
-        tankPivot.add(model);
-        activeModel = model;
-        targetCamDist = 5.3;
-      } catch {
-        // Ignore abort/transient errors
-      } finally {
-        if (!disposed) setLoadingModel(false);
-      }
-    }
-
-    swapModelRef.current = (nextFaction: Faction) => {
-      void showFactionTank(nextFaction);
+    observer.observe(canvas);
+    const down = (event: PointerEvent) => {
+      if (event.button !== 0 || state.pointer !== -1) return;
+      state.pointer = event.pointerId;
+      state.lastX = event.clientX;
+      state.lastY = event.clientY;
+      canvas.setPointerCapture(event.pointerId);
     };
-    void showFactionTank(factionRef.current);
-
-    // Warm remaining battle models in the background while the user is in the Hangar
-    const prefetchTimer = window.setTimeout(() => {
-      if (disposed) return;
-      const base = import.meta.env.BASE_URL;
-      prefetchGltfModels([
-        `${base}${TANK_SPECS.t34.url}`,
-        `${base}${TANK_SPECS.tiger1.url}`,
-        `${base}${INFANTRY_SPECS.azusa.url}`,
-        `${base}${INFANTRY_SPECS.koharu.url}`,
-        `${base}${INFANTRY_WEAPON_URLS.ak47}`,
-        `${base}${INFANTRY_WEAPON_URLS.m4a1}`,
-        `${base}${INFANTRY_WEAPON_URLS.at4}`,
-        `${base}assets/compact-field/rural-buildings.glb`,
-      ]);
-    }, 600);
-
-    // Orbit controls state (lightweight, zero external dependency)
-    let yaw = 0.62;
-    let targetYaw = 0.62;
-    let pitch = 0.24;
-    let targetPitch = 0.24;
-    let dragging = false;
-    let lastX = 0;
-    let lastY = 0;
-    let idleResumeAt = 0;
-
-    const canvas = renderer.domElement;
-    const onPointerDown = (e: PointerEvent) => {
-      if (e.button !== 0) return;
-      dragging = true;
-      lastX = e.clientX;
-      lastY = e.clientY;
-      canvas.setPointerCapture?.(e.pointerId);
+    const move = (event: PointerEvent) => {
+      if (state.pointer !== event.pointerId) return;
+      state.targetYaw -= (event.clientX - state.lastX) * 0.0075;
+      state.targetPitch = math.clamp(state.targetPitch + (event.clientY - state.lastY) * 0.0055, 0.08, 0.68);
+      state.lastX = event.clientX;
+      state.lastY = event.clientY;
+      state.resumeAt = performance.now() + 2600;
     };
-    const onPointerMove = (e: PointerEvent) => {
-      if (!dragging) return;
-      const dx = e.clientX - lastX;
-      const dy = e.clientY - lastY;
-      lastX = e.clientX;
-      lastY = e.clientY;
-      targetYaw -= dx * 0.0075;
-      targetPitch = THREE.MathUtils.clamp(targetPitch + dy * 0.0055, 0.08, 0.68);
-      idleResumeAt = performance.now() + 2600;
+    const end = (event: PointerEvent) => {
+      if (state.pointer === event.pointerId) state.pointer = -1;
     };
-    const onPointerUp = (e: PointerEvent) => {
-      if (!dragging) return;
-      dragging = false;
-      canvas.releasePointerCapture?.(e.pointerId);
+    const wheel = (event: WheelEvent) => {
+      event.preventDefault();
+      state.targetDistance = math.clamp(state.targetDistance + event.deltaY * 0.003, 3.8, 7.6);
     };
-    const onWheel = (e: WheelEvent) => {
-      e.preventDefault();
-      targetCamDist = THREE.MathUtils.clamp(targetCamDist + e.deltaY * 0.003, 3.8, 7.6);
-    };
-
-    canvas.addEventListener('pointerdown', onPointerDown);
-    window.addEventListener('pointermove', onPointerMove);
-    window.addEventListener('pointerup', onPointerUp);
-    canvas.addEventListener('wheel', onWheel, { passive: false });
-
-    const resizeObserver = new ResizeObserver(() => {
-      if (!container || disposed) return;
-      const w = Math.max(1, container.clientWidth);
-      const h = Math.max(1, container.clientHeight);
-      camera.aspect = w / h;
-      camera.updateProjectionMatrix();
-      renderer.setSize(w, h);
-    });
-    resizeObserver.observe(container);
-
-    let rafId = 0;
-    let prevTime = performance.now();
-    const lookTarget = new THREE.Vector3(0, 0.78, 0);
-
-    const tick = (now: number) => {
-      if (disposed) return;
-      const dt = Math.min(0.05, (now - prevTime) / 1000);
-      prevTime = now;
-
-      if (!dragging && now > idleResumeAt) {
-        targetYaw += dt * 0.14;
-      }
-
-      const damp = 1 - Math.exp(-8 * dt);
-      yaw += (targetYaw - yaw) * damp;
-      pitch += (targetPitch - pitch) * damp;
-      currentCamDist += (targetCamDist - currentCamDist) * damp;
-
-      const cosP = Math.cos(pitch);
-      camera.position.set(
-        Math.sin(yaw) * cosP * currentCamDist,
-        0.78 + Math.sin(pitch) * currentCamDist,
-        Math.cos(yaw) * cosP * currentCamDist,
-      );
-      camera.lookAt(lookTarget);
-
-      renderer.render(scene, camera);
-      rafId = requestAnimationFrame(tick);
-    };
-    rafId = requestAnimationFrame(tick);
-
+    const listeners = new AbortController();
+    const { signal } = listeners;
+    canvas.addEventListener('pointerdown', down, { signal });
+    canvas.addEventListener('pointermove', move, { signal });
+    canvas.addEventListener('pointerup', end, { signal });
+    canvas.addEventListener('pointercancel', end, { signal });
+    canvas.addEventListener('lostpointercapture', end, { signal });
+    canvas.addEventListener('wheel', wheel, { passive: false, signal });
     return () => {
-      disposed = true;
-      window.clearTimeout(prefetchTimer);
-      swapModelRef.current = null;
-      controller.abort();
-      cancelAnimationFrame(rafId);
-      resizeObserver.disconnect();
-      canvas.removeEventListener('pointerdown', onPointerDown);
-      window.removeEventListener('pointermove', onPointerMove);
-      window.removeEventListener('pointerup', onPointerUp);
-      canvas.removeEventListener('wheel', onWheel);
-
-      scene.traverse((obj) => {
-        if (obj instanceof THREE.Mesh) {
-          obj.geometry?.dispose();
-          if (Array.isArray(obj.material)) {
-            obj.material.forEach((m) => m.dispose());
-          } else {
-            obj.material?.dispose();
-          }
-        }
-      });
-      renderer.dispose();
-      if (canvas.parentNode === container) {
-        container.removeChild(canvas);
-      }
+      observer.disconnect();
+      listeners.abort();
     };
-  }, []);
+  }, [app]);
 
-  useEffect(() => {
-    swapModelRef.current?.(faction);
-  }, [faction]);
+  useAppEvent('update', (dt) => {
+    const state = orbit.current;
+    if (state.pointer === -1 && performance.now() > state.resumeAt) state.targetYaw += dt * 0.14;
+    const damp = 1 - Math.exp(-8 * dt);
+    state.yaw = math.lerp(state.yaw, state.targetYaw, damp);
+    state.pitch = math.lerp(state.pitch, state.targetPitch, damp);
+    state.distance = math.lerp(state.distance, state.targetDistance, damp);
+    const radius = Math.cos(state.pitch) * state.distance;
+    camera.current?.setPosition(
+      Math.sin(state.yaw) * radius,
+      0.78 + Math.sin(state.pitch) * state.distance,
+      Math.cos(state.yaw) * radius,
+    );
+    camera.current?.lookAt(0, 0.78, 0);
+  });
 
   return (
-    <div className="hangar-viewport" ref={containerRef} aria-label="3D tank hangar">
-      {loadingModel && <div className="hangar-loading-pill">Loading tank model…</div>}
+    <Entity name="Hangar orbit camera" ref={camera}>
+      <Camera fov={38} nearClip={0.1} farClip={80} clearColor="#0d1014" toneMapping={TONEMAP_ACES} />
+    </Entity>
+  );
+}
+
+function HangarTank({ url, onStatus }: { url: string; onStatus: (status: ModelStatus) => void }) {
+  const { asset, error } = useModel(url);
+  const model = useRef<PlayCanvasEntity>(null);
+  const calibrated = useRef(false);
+
+  useEffect(() => {
+    if (error) onStatus('error');
+  }, [error, onStatus]);
+
+  useAppEvent('update', () => {
+    const root = model.current;
+    if (calibrated.current || !root) return;
+    const renders = root.findComponents('render');
+    if (!renders.length) return;
+    const bounds = new BoundingBox();
+    let hasBounds = false;
+    for (const render of renders) {
+      render.castShadows = true;
+      render.receiveShadows = true;
+      for (const mesh of render.meshInstances) {
+        if (hasBounds) bounds.add(mesh.aabb);
+        else {
+          bounds.copy(mesh.aabb);
+          hasBounds = true;
+        }
+      }
+    }
+    if (!hasBounds) return;
+
+    const scale = 3.4 / Math.max(2 * bounds.halfExtents.x, 2 * bounds.halfExtents.z, 0.01);
+    root.setLocalScale(scale, scale, scale);
+    root.setLocalPosition(
+      -bounds.center.x * scale,
+      0.1 - (bounds.center.y - bounds.halfExtents.y) * scale,
+      -bounds.center.z * scale,
+    );
+    calibrated.current = true;
+    onStatus('ready');
+  });
+
+  return <Entity name="Hangar tank display" ref={model}>{asset && <Gltf asset={asset} />}</Entity>;
+}
+
+function HangarStage({ url, onStatus }: { url: string; onStatus: (status: ModelStatus) => void }) {
+  const app = useApp();
+  const [materials, setMaterials] = useState<{
+    floor: StandardMaterial; pad: StandardMaterial; pillar: StandardMaterial; ring: StandardMaterial;
+  } | null>(null);
+
+  useEffect(() => {
+    app.scene.fog.type = FOG_EXP2;
+    app.scene.fog.color.fromString('#0d1014');
+    app.scene.fog.density = 0.048;
+    app.scene.ambientLight.fromString('#63788f');
+    const surface = (color: string, roughness: number, metalness: number) => {
+      const material = new StandardMaterial();
+      material.diffuse.fromString(color);
+      material.gloss = 1 - roughness;
+      material.useMetalness = true;
+      material.metalness = metalness;
+      material.update();
+      return material;
+    };
+    const ring = new StandardMaterial();
+    ring.useLighting = false;
+    ring.emissive.fromString('#f5821f');
+    ring.opacity = 0.48;
+    ring.blendType = BLEND_NORMAL;
+    ring.depthWrite = false;
+    ring.update();
+    const next = {
+      floor: surface('#161a1f', 0.82, 0.22),
+      pad: surface('#1e242b', 0.65, 0.45),
+      pillar: surface('#1b2026', 0.75, 0.35),
+      ring,
+    };
+    setMaterials(next);
+    let disposed = false;
+    const disposeMaterials = () => {
+      if (disposed) return;
+      disposed = true;
+      for (const material of Object.values(next)) material.destroy();
+    };
+    const beforeDeviceTeardown = app.once('destroy', disposeMaterials);
+    return () => {
+      beforeDeviceTeardown.off();
+      disposeMaterials();
+    };
+  }, [app]);
+
+  return (
+    <>
+      <HangarOrbit />
+      <Entity name="Hangar key light" rotation={[34, 27, -27]}>
+        <Light
+          type="directional" color="#fff1dc" intensity={2.3} castShadows
+          shadowResolution={1024} shadowDistance={22} shadowBias={0.25} normalOffsetBias={0.07}
+        />
+      </Entity>
+      <Entity name="Hangar rim light" rotation={[-42, 0, 53]}>
+        <Light type="directional" color="#5b9be0" intensity={1.5} />
+      </Entity>
+      <Entity name="Hangar amber light" position={[3.2, 1.8, -2.6]}>
+        <Light type="omni" color="#f5821f" intensity={4.2} range={12} />
+      </Entity>
+      {materials && (
+        <>
+          <Entity name="Hangar floor" scale={[60, 1, 60]}>
+            <Render type="plane" material={materials.floor} castShadows={false} />
+          </Entity>
+          <Entity name="Hangar turntable" position={[0, 0.05, 0]} scale={[5.6, 0.1, 5.6]}>
+            <Render type="cylinder" material={materials.pad} castShadows={false} />
+          </Entity>
+          <Entity name="Hangar turntable ring" position={[0, 0.013, 0]} scale={[6.4, 0.025, 6.4]}>
+            <Render type="torus" material={materials.ring} castShadows={false} />
+          </Entity>
+          {PILLARS.map(([x, z]) => (
+            <Entity key={x} name="Hangar pillar" position={[x, 3.75, z]} scale={[0.42, 7.5, 0.42]}>
+              <Render type="box" material={materials.pillar} castShadows={false} />
+            </Entity>
+          ))}
+        </>
+      )}
+      <HangarTank key={url} url={url} onStatus={onStatus} />
+    </>
+  );
+}
+
+export function HangarScene({ faction }: { faction: Faction }) {
+  const url = BASE + (faction === 'soviet' ? TANK_SPECS.t34.url : TANK_SPECS.tiger1.url);
+  const [result, setResult] = useState<{ url: string; status: ModelStatus }>();
+  const onStatus = useCallback((status: ModelStatus) => setResult({ url, status }), [url]);
+  const status = result?.url === url ? result.status : 'loading';
+
+  useEffect(() => {
+    const prefetch = window.setTimeout(() => prefetchGltfModels([
+      TANK_SPECS.t34.url,
+      TANK_SPECS.tiger1.url,
+      INFANTRY_SPECS.azusa.url,
+      INFANTRY_SPECS.koharu.url,
+      INFANTRY_WEAPON_URLS.ak47,
+      INFANTRY_WEAPON_URLS.m4a1,
+      INFANTRY_WEAPON_URLS.at4,
+      'assets/compact-field/rural-buildings.glb',
+    ].map((path) => BASE + path)), 600);
+    return () => window.clearTimeout(prefetch);
+  }, []);
+
+  return (
+    <div className="hangar-viewport" aria-label="3D tank hangar">
+      <Application graphicsDeviceOptions={GRAPHICS_OPTIONS} maxDeltaTime={0.05} style={CANVAS_STYLE}>
+        <HangarStage url={url} onStatus={onStatus} />
+      </Application>
+      {status !== 'ready' && (
+        <div className="hangar-loading-pill">
+          {status === 'error' ? 'Tank model unavailable' : 'Loading tank model…'}
+        </div>
+      )}
     </div>
   );
 }

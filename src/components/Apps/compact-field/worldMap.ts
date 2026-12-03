@@ -1,4 +1,6 @@
-import * as THREE from 'three';
+function lerp(from: number, to: number, amount: number): number {
+  return (1 - amount) * from + amount * to;
+}
 
 export type Faction = 'soviet' | 'germany';
 export type CaptureId = 'A' | 'B' | 'C' | 'D';
@@ -296,13 +298,39 @@ function distToSegment(px: number, pz: number, ax: number, az: number, bx: numbe
   return Math.hypot(px - (ax + vx * t), pz - (az + vz * t));
 }
 
-export function getDirtTrailDistance(x: number, z: number): number {
+const TRAIL_QUERY_RADIUS = DIRT_HALF_WIDTH + 2.4;
+const TRAIL_CELL_SIZE = 16;
+const TRAIL_GRID_STRIDE = Math.ceil(MAP_HALF * 2 / TRAIL_CELL_SIZE);
+const trailCells: DirtSegment[][] = Array.from({ length: TRAIL_GRID_STRIDE ** 2 }, () => []);
+for (const segment of DIRT_SEGMENTS) {
+  const [ax, az, bx, bz, halfWidth = DIRT_HALF_WIDTH] = segment;
+  // Distances are adjusted by the trail width. The expanded bounds cover every
+  // segment that could fall below any of the terrain or foliage cutoffs.
+  const reach = TRAIL_QUERY_RADIUS + halfWidth - DIRT_HALF_WIDTH;
+  const minX = Math.max(0, Math.floor((Math.min(ax, bx) - reach + MAP_HALF) / TRAIL_CELL_SIZE));
+  const maxX = Math.min(TRAIL_GRID_STRIDE - 1, Math.floor((Math.max(ax, bx) + reach + MAP_HALF) / TRAIL_CELL_SIZE));
+  const minZ = Math.max(0, Math.floor((Math.min(az, bz) - reach + MAP_HALF) / TRAIL_CELL_SIZE));
+  const maxZ = Math.min(TRAIL_GRID_STRIDE - 1, Math.floor((Math.max(az, bz) + reach + MAP_HALF) / TRAIL_CELL_SIZE));
+  for (let iz = minZ; iz <= maxZ; iz++) {
+    for (let ix = minX; ix <= maxX; ix++) {
+      trailCells[iz * TRAIL_GRID_STRIDE + ix].push(segment);
+    }
+  }
+}
+
+export function getDirtTrailDistance(x: number, z: number, cutoff = Infinity): number {
+  const ix = Math.floor((x + MAP_HALF) / TRAIL_CELL_SIZE);
+  const iz = Math.floor((z + MAP_HALF) / TRAIL_CELL_SIZE);
+  const segments = cutoff <= TRAIL_QUERY_RADIUS
+    && ix >= 0 && ix < TRAIL_GRID_STRIDE && iz >= 0 && iz < TRAIL_GRID_STRIDE
+    ? trailCells[iz * TRAIL_GRID_STRIDE + ix]
+    : DIRT_SEGMENTS;
   let minD = Infinity;
-  for (const [ax, az, bx, bz, halfWidth = DIRT_HALF_WIDTH] of DIRT_SEGMENTS) {
+  for (const [ax, az, bx, bz, halfWidth = DIRT_HALF_WIDTH] of segments) {
     const d = distToSegment(x, z, ax, az, bx, bz) + DIRT_HALF_WIDTH - halfWidth;
     if (d < minD) minD = d;
   }
-  return minD;
+  return minD < cutoff ? minD : Infinity;
 }
 
 export function isFarmland(x: number, z: number): boolean {
@@ -321,9 +349,12 @@ export function isWestStubbleField(x: number, z: number): boolean {
   return inWest || inEast;
 }
 
-export function getZoneBiome(x: number, z: number): ZoneBiome {
-  const roadDist = Math.abs(x - getRoadCenterX(z));
-  const dirtDist = getDirtTrailDistance(x, z);
+export function getZoneBiome(
+  x: number,
+  z: number,
+  roadDist = Math.abs(x - getRoadCenterX(z)),
+  dirtDist = getDirtTrailDistance(x, z, TRAIL_QUERY_RADIUS),
+): ZoneBiome {
   if (roadDist < ROAD_HALF_WIDTH + 3.2 || dirtDist < DIRT_HALF_WIDTH + 2.4) return 'road_verge';
   if (isFarmland(x, z) || isWestStubbleField(x, z)) return 'farmland';
   const edgeRatio = Math.max(Math.abs(x), Math.abs(z)) / MAP_HALF;
@@ -352,15 +383,15 @@ function getBaseTerrainHeight(x: number, z: number): number {
 
   // Symmetric northern & southern agricultural plateaus around A & D
   const northFarmFactor = (1 - smoothstep(-115, -75, z)) * (1 - smoothstep(75, 130, Math.abs(x)));
-  h = THREE.MathUtils.lerp(h, 1.85 + Math.cos(x * 0.02) * 0.35, northFarmFactor * 0.78);
+  h = lerp(h, 1.85 + Math.cos(x * 0.02) * 0.35, northFarmFactor * 0.78);
   const southFarmFactor = smoothstep(75, 115, z) * (1 - smoothstep(75, 130, Math.abs(x)));
-  h = THREE.MathUtils.lerp(h, 1.85 + Math.cos(x * 0.02) * 0.35, southFarmFactor * 0.78);
+  h = lerp(h, 1.85 + Math.cos(x * 0.02) * 0.35, southFarmFactor * 0.78);
 
   // Flatten Central Crossroads village pad gently
   const centerDist = Math.hypot(x, z);
   if (centerDist < 38) {
     const b = 1 - smoothstep(20, 38, centerDist);
-    h = THREE.MathUtils.lerp(h, 2.75, b * 0.92);
+    h = lerp(h, 2.75, b * 0.92);
   }
 
   // Flatten capture pads gently so flags/tanks sit cleanly
@@ -369,7 +400,7 @@ function getBaseTerrainHeight(x: number, z: number): number {
     if (d < zone.radius + 12) {
       const targetH = zone.id === 'A' || zone.id === 'D' ? 1.95 : 3.45;
       const b = 1 - smoothstep(zone.radius * 0.75, zone.radius + 12, d);
-      h = THREE.MathUtils.lerp(h, targetH, b * 0.88);
+      h = lerp(h, targetH, b * 0.88);
     }
   }
 
@@ -381,7 +412,7 @@ function getBaseTerrainHeight(x: number, z: number): number {
     const edgeDist = Math.hypot(dx, dz);
     if (edgeDist < 14) {
       const b = 1 - smoothstep(0, 14, edgeDist);
-      h = THREE.MathUtils.lerp(h, 2.7, b);
+      h = lerp(h, 2.7, b);
     }
   }
 
@@ -395,7 +426,7 @@ function highwayHeight(z: number): number {
 function gradeHighway(x: number, z: number, ground: number): number {
   const offset = Math.abs(x - getRoadCenterX(z));
   const blend = 1 - smoothstep(ROAD_HALF_WIDTH + 1.25, ROAD_HALF_WIDTH + 12, offset);
-  return THREE.MathUtils.lerp(ground, highwayHeight(z), blend);
+  return lerp(ground, highwayHeight(z), blend);
 }
 
 const BUILDING_PADS = COMPOUND_BUILDINGS.map((b, i) => {
@@ -427,7 +458,7 @@ function gradeBuildingPads(x: number, z: number, ground: number): number {
       Math.abs(dx * b.cos - dz * b.sin) - b.w * 0.5,
       Math.abs(dx * b.sin + dz * b.cos) - b.d * 0.5,
     );
-    if (outside < 4) y = THREE.MathUtils.lerp(y, b.y, 1 - smoothstep(0.9, 4, outside));
+    if (outside < 4) y = lerp(y, b.y, 1 - smoothstep(0.9, 4, outside));
   }
   return y;
 }
@@ -456,17 +487,17 @@ function getGradedTerrainHeight(x: number, z: number): number {
   let roadBlend = 0;
   for (const road of DIRT_GRADES) {
     if (x < road.minX || x > road.maxX || z < road.minZ || z > road.maxZ) continue;
-    const t = THREE.MathUtils.clamp(((x - road.ax) * road.dx + (z - road.az) * road.dz) * road.invLengthSq, 0, 1);
+    const t = Math.max(0, Math.min(1, ((x - road.ax) * road.dx + (z - road.az) * road.dz) * road.invLengthSq));
     const distance = Math.hypot(x - road.ax - t * road.dx, z - road.az - t * road.dz);
     const blend = 1 - smoothstep(road.halfWidth + 1.25, road.outer, distance);
     const weight = blend / (distance * distance + 0.5);
-    roadHeight += THREE.MathUtils.lerp(road.ay, road.by, t) * weight;
+    roadHeight += lerp(road.ay, road.by, t) * weight;
     totalWeight += weight;
     roadBlend = Math.max(roadBlend, blend);
   }
 
   const ground = getBaseTerrainHeight(x, z);
-  const graded = totalWeight > 0 ? THREE.MathUtils.lerp(ground, roadHeight / totalWeight, roadBlend) : ground;
+  const graded = totalWeight > 0 ? lerp(ground, roadHeight / totalWeight, roadBlend) : ground;
   return gradeHighway(x, z, gradeBuildingPads(x, z, graded));
 }
 
@@ -512,7 +543,11 @@ export function getCompoundBuildingColliders(): ObstacleCollider[] {
   return colliders;
 }
 
-export function getTerrainNormal(x: number, z: number, out = new THREE.Vector3()): THREE.Vector3 {
+export function getTerrainNormal<T extends { set(x: number, y: number, z: number): T; normalize(): T }>(
+  x: number,
+  z: number,
+  out: T,
+): T {
   const eps = 0.55;
   const hL = getTerrainHeight(x - eps, z);
   const hR = getTerrainHeight(x + eps, z);
