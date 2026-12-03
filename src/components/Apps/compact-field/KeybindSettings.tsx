@@ -38,18 +38,20 @@ export function KeybindSettings({ bindings, onChange }: { bindings: Keybinds; on
     }}>
       <summary>Keybinds</summary>
       <div className="keybind-body">
-        <div className="keybind-groups" role="group" aria-label="Keybind groups">
-          {KEYBIND_TABS.map(([id, label]) => (
-            <button key={id} type="button" aria-pressed={group === id} onClick={() => {
-              setGroup(id);
-              setCapturing(null);
-              setMessage('');
-            }}>{label}</button>
-          ))}
+        <div className="keybind-toolbar">
+          <div className="keybind-groups" role="group" aria-label="Keybind groups">
+            {KEYBIND_TABS.map(([id, label]) => (
+              <button key={id} type="button" aria-pressed={group === id} onClick={() => {
+                setGroup(id);
+                setCapturing(null);
+                setMessage('');
+              }}>{label}</button>
+            ))}
+          </div>
+          <p className="keybind-instructions" role="status">
+            {message || (capturing ? 'Press a key. Esc cancels.' : 'Select a binding to change it.')}
+          </p>
         </div>
-        <p className="keybind-instructions" role="status">
-          {message || (capturing ? 'Press a key. Esc cancels.' : 'Select a binding to change it.')}
-        </p>
         <ul className="keybind-list">
           {Object.entries(KEYBIND_GROUPS[group]).map(([action, [label]]) => {
             const code = (bindings[group] as Record<string, string>)[action];

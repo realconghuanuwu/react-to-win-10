@@ -11,12 +11,14 @@ import {
 } from './worldMap';
 
 import { TankSmokeState, type TankSmokeSnapshot } from './smokeScreen';
+import { fabricAlbedo, isFabricPaint, isPaintedArmor, TANK_PAINTS, TANK_PAINT_VARYING, type TankPaint } from './tankPaint';
 
 export type TankId = 't34' | 'tiger1';
 export type TankClass = 'light' | 'medium' | 'heavy';
 export type TankSmoke = 'exhaust' | 'launcher';
 
 export type ArmorZone = 'front' | 'side' | 'engine' | 'turret' | 'tracks';
+export const COAX_HITS_TO_BREAK_TRACK = 48;
 
 export interface HitboxResult {
   zone: ArmorZone;
@@ -50,9 +52,17 @@ export interface TankSpec {
   maxPitchDeg: number;
   reloadSeconds: number;
   muzzleSpeed: number;
+  machineGunArc: { traverseDeg: number; minPitchDeg: number; maxPitchDeg: number };
 }
 
 export const WORLD_SCALE = 3;
+const HULL_MG_ARC = { traverseDeg: 120, minPitchDeg: -10, maxPitchDeg: 20 };
+
+// Hull-local points just outside the machine gun tips in the shipped GLBs.
+const HULL_MG_MUZZLES = {
+  t34: [-0.85, 0.444, -0.1675],
+  tiger1: [-0.89034, 0.551314, -0.184265],
+} as const;
 
 export const TANK_SPECS: Record<TankId, TankSpec> = {
   t34: {
@@ -80,6 +90,7 @@ export const TANK_SPECS: Record<TankId, TankSpec> = {
     maxPitchDeg: 28,
     reloadSeconds: 7.0,
     muzzleSpeed: 990 / 10,
+    machineGunArc: HULL_MG_ARC,
   },
   tiger1: {
     id: 'tiger1',
@@ -106,6 +117,7 @@ export const TANK_SPECS: Record<TankId, TankSpec> = {
     maxPitchDeg: 16,
     reloadSeconds: 7.84,
     muzzleSpeed: 1000 / 10,
+    machineGunArc: HULL_MG_ARC,
   },
 };
 
@@ -150,6 +162,7 @@ export interface TankNetSnapshot {
   engineDamaged: boolean;
   leftTrackDamaged: boolean;
   rightTrackDamaged: boolean;
+  coaxTrackHits?: { left: number; right: number };
   occupiedBy: string | null;
 }
 
@@ -169,6 +182,9 @@ export class TankActor {
   readonly hullOffsetZ: number;
   private customSpawn: { x: number; z: number; yaw: number } | null = null;
   readonly root = new THREE.Group();
+  private readonly armorMaterials = new Map<THREE.Mesh, THREE.MeshStandardMaterial>();
+  private appliedPaint: TankPaint = 'factory';
+  private paintMaterial?: THREE.MeshStandardMaterial;
   readonly pose = { x: 0, z: 0, yaw: 0 };
 
   readonly mixer: THREE.AnimationMixer;
@@ -179,6 +195,8 @@ export class TankActor {
   readonly barrel: THREE.Object3D;
   readonly barrelRestPos: THREE.Vector3;
   readonly muzzle: THREE.Vector3;
+  private readonly hullMachineGunMuzzle: THREE.Object3D;
+  private readonly hullMachineGun: THREE.Object3D | null;
   readonly minPitch: number;
   readonly maxPitch: number;
 
@@ -197,6 +215,7 @@ export class TankActor {
   leftTrackDamaged = false;
   rightTrackDamaged = false;
   private aiAutoRepairTimer = 0;
+  private readonly coaxTrackHits = { left: 0, right: 0 };
 
   get tracked(): boolean {
     return this.leftTrackDamaged || this.rightTrackDamaged;
@@ -251,9 +270,28 @@ export class TankActor {
       if (obj instanceof THREE.Mesh) {
         obj.castShadow = true;
         obj.receiveShadow = true;
+        if (obj.material instanceof THREE.MeshStandardMaterial && isPaintedArmor(obj.material.name)) {
+          this.armorMaterials.set(obj, obj.material);
+        }
       }
     });
     this.root.add(model);
+
+    const hullMachineGun = model.getObjectByName('T34_HullMG') ?? null;
+    if (hullMachineGun) {
+      hullMachineGun.rotation.order = 'YXZ';
+    }
+    this.hullMachineGun = hullMachineGun;
+
+    const hullMachineGunMuzzle = model.getObjectByName('HullMGMuzzle');
+    if (hullMachineGunMuzzle) {
+      this.hullMachineGunMuzzle = hullMachineGunMuzzle;
+    } else {
+      this.hullMachineGunMuzzle = new THREE.Object3D();
+      const [x, y, z] = HULL_MG_MUZZLES[spec.id];
+      this.hullMachineGunMuzzle.position.set(x, y, z);
+      model.add(this.hullMachineGunMuzzle);
+    }
 
     const leftClip = THREE.AnimationClip.findByName(template.animations, 'Tracks_Left');
     const rightClip = THREE.AnimationClip.findByName(template.animations, 'Tracks_Right');
@@ -481,6 +519,7 @@ export class TankActor {
       engineDamaged: this.engineDamaged,
       leftTrackDamaged: this.leftTrackDamaged,
       rightTrackDamaged: this.rightTrackDamaged,
+      coaxTrackHits: this.coaxTrackHits.left || this.coaxTrackHits.right ? { ...this.coaxTrackHits } : undefined,
       occupiedBy: this.occupiedBy,
     };
   }
@@ -504,6 +543,8 @@ export class TankActor {
     this.engineDamaged = snap.engineDamaged;
     this.leftTrackDamaged = snap.leftTrackDamaged;
     this.rightTrackDamaged = snap.rightTrackDamaged;
+    this.coaxTrackHits.left = snap.coaxTrackHits?.left ?? 0;
+    this.coaxTrackHits.right = snap.coaxTrackHits?.right ?? 0;
     this.occupiedBy = snap.occupiedBy;
     this.root.visible = this.alive;
 
@@ -610,6 +651,33 @@ export class TankActor {
   dispose() {
     this.mixer.stopAllAction();
     for (const { mesh } of this.trackBatches) mesh.dispose();
+    this.setPaint('factory');
+  }
+
+  setPaint(paint: TankPaint) {
+    if (this.appliedPaint === paint) return;
+    this.appliedPaint = paint;
+    const original = this.armorMaterials.values().next().value;
+    this.paintMaterial?.dispose();
+    this.paintMaterial = undefined;
+    if (original && paint !== 'factory') {
+      const material = original.clone();
+      material.color.set(TANK_PAINTS[paint].colors[0]);
+      if (isFabricPaint(paint)) {
+        material.customProgramCacheKey = () => `tank-fabric-${paint}`;
+        material.onBeforeCompile = (shader) => {
+          shader.vertexShader = `${TANK_PAINT_VARYING}\n${shader.vertexShader}`.replace(
+            '#include <begin_vertex>', '#include <begin_vertex>\nvTankPaintPosition = position;',
+          );
+          const albedo = fabricAlbedo(paint, (color) => new THREE.Color(color).toArray());
+          shader.fragmentShader = `${TANK_PAINT_VARYING}\n${albedo}\n${shader.fragmentShader}`.replace(
+            '#include <color_fragment>', '#include <color_fragment>\ndiffuseColor.rgb = tankFabricAlbedo();',
+          );
+        };
+      }
+      this.paintMaterial = material;
+    }
+    for (const [mesh, material] of this.armorMaterials) mesh.material = this.paintMaterial ?? material;
   }
 
   setCustomSpawn(x: number, z: number, yaw: number) {
@@ -628,6 +696,9 @@ export class TankActor {
     this.barrel.rotation.z = 0;
     this.barrel.position.copy(this.barrelRestPos);
     this.barrel.visible = true;
+    if (this.hullMachineGun) {
+      this.hullMachineGun.rotation.set(0, 0, 0);
+    }
     this.hp = this.spec.maxHp;
     this.reloadLeft = 0;
     this.smoke.respawn();
@@ -635,8 +706,7 @@ export class TankActor {
     this.alive = true;
     this.respawnTimer = 0;
     this.engineDamaged = false;
-    this.leftTrackDamaged = false;
-    this.rightTrackDamaged = false;
+    this.repairTracks();
     this.aiAutoRepairTimer = 0;
     this.root.visible = true;
     this.syncTransform();
@@ -701,6 +771,30 @@ export class TankActor {
     this.root.updateMatrixWorld(true);
   }
 
+  aimMachineGunAtWorldPoint(dt: number, worldPoint: THREE.Vector3 | null) {
+    if (!this.hullMachineGun) return;
+    let targetYaw = 0;
+    let targetPitch = 0;
+    if (worldPoint) {
+      const origin = this.hullMachineGunMuzzle.getWorldPosition(this.tmpVecA);
+      const direction = this.tmpVecB.copy(worldPoint).sub(origin);
+      if (direction.lengthSq() >= 1e-10) {
+        const inverseHull = this.root.getWorldQuaternion(this.tmpQuatA).invert();
+        const local = direction.applyQuaternion(inverseHull);
+        const horizontal = Math.hypot(local.x, local.z);
+        const yawDeg = horizontal > 1e-6 ? THREE.MathUtils.radToDeg(Math.atan2(local.z, -local.x)) : 0;
+        const pitchDeg = THREE.MathUtils.radToDeg(Math.atan2(local.y, horizontal));
+        const arc = this.spec.machineGunArc;
+        const halfTraverse = arc.traverseDeg / 2;
+        targetYaw = THREE.MathUtils.degToRad(THREE.MathUtils.clamp(yawDeg, -halfTraverse, halfTraverse));
+        targetPitch = THREE.MathUtils.degToRad(THREE.MathUtils.clamp(pitchDeg, arc.minPitchDeg, arc.maxPitchDeg));
+      }
+    }
+    const blend = dt > 0 ? 1 - Math.exp(-18 * dt) : 1;
+    this.hullMachineGun.rotation.y = THREE.MathUtils.lerp(this.hullMachineGun.rotation.y, targetYaw, blend);
+    this.hullMachineGun.rotation.z = THREE.MathUtils.lerp(this.hullMachineGun.rotation.z, -targetPitch, blend);
+  }
+
   private applyBarrelRecoilOffset() {
     const kick = Math.pow(Math.max(0, this.recoil), 1.5) * 0.22;
     const pitch = -this.barrel.rotation.z;
@@ -755,19 +849,41 @@ export class TankActor {
     return { zone: bestBox.zone, multiplier: bestBox.multiplier, worldPoint, trackSide };
   }
 
+  repairTracks() {
+    this.leftTrackDamaged = false;
+    this.rightTrackDamaged = false;
+    this.coaxTrackHits.left = this.coaxTrackHits.right = 0;
+  }
+
+  applyCoaxTrackHit(side: 'left' | 'right'): boolean {
+    if (!this.alive || (side === 'left' ? this.leftTrackDamaged : this.rightTrackDamaged)) return false;
+    if (++this.coaxTrackHits[side] < COAX_HITS_TO_BREAK_TRACK) return false;
+    this.breakTrack(side);
+    this.restartAiRepair();
+    return true;
+  }
+
+  private breakTrack(side: 'left' | 'right') {
+    if (side === 'left') this.leftTrackDamaged = true;
+    else this.rightTrackDamaged = true;
+    this.coaxTrackHits[side] = 0;
+  }
+
+  private restartAiRepair() {
+    if (!this.isPlayer && this.occupiedBy === 'ai') {
+      this.aiAutoRepairTimer = (this.engineDamaged ? 8.0 : 0) +
+        (this.leftTrackDamaged ? 3.5 : 0) +
+        (this.rightTrackDamaged ? 3.5 : 0);
+    }
+  }
+
   applyDamage(amount: number, zone?: ArmorZone, trackSide?: 'left' | 'right'): boolean {
     if (!this.alive || amount <= 0) return false;
     if (zone === 'engine') {
       this.engineDamaged = true;
     } else if (zone === 'tracks') {
-      if (trackSide === 'left') {
-        this.leftTrackDamaged = true;
-      } else if (trackSide === 'right') {
-        this.rightTrackDamaged = true;
-      } else {
-        this.leftTrackDamaged = true;
-        this.rightTrackDamaged = true;
-      }
+      if (trackSide !== 'right') this.breakTrack('left');
+      if (trackSide !== 'left') this.breakTrack('right');
     }
     this.hp = Math.max(0, this.hp - amount);
     if (this.hp <= 0) {
@@ -779,12 +895,7 @@ export class TankActor {
       this.root.visible = false;
       return true;
     }
-    if (!this.isPlayer && this.occupiedBy === 'ai') {
-      // A damaging hit interrupts the current attempt. AI retries from zero progress.
-      this.aiAutoRepairTimer = (this.engineDamaged ? 8.0 : 0) +
-        (this.leftTrackDamaged ? 3.5 : 0) +
-        (this.rightTrackDamaged ? 3.5 : 0);
-    }
+    this.restartAiRepair();
     return false;
   }
 
@@ -793,6 +904,33 @@ export class TankActor {
     const origin = this.barrel.localToWorld(this.muzzle.clone());
     const direction = new THREE.Vector3(-1, 0, 0).transformDirection(this.barrel.matrixWorld).normalize();
     return { origin, direction };
+  }
+
+  getMachineGunMuzzleWorld(aimPoint: THREE.Vector3) {
+    return this.getMachineGunAim(aimPoint);
+  }
+
+  getMachineGunAim(aimPoint: THREE.Vector3) {
+    const origin = this.hullMachineGunMuzzle.getWorldPosition(new THREE.Vector3());
+    const direction = aimPoint.clone().sub(origin);
+    const inverseHull = this.root.getWorldQuaternion(this.tmpQuatA).invert();
+    const local = this.tmpVecA.copy(direction).applyQuaternion(inverseHull);
+    const horizontal = Math.hypot(local.x, local.z);
+    const yaw = horizontal > 1e-6 ? THREE.MathUtils.radToDeg(Math.atan2(local.z, -local.x)) : 0;
+    const pitch = THREE.MathUtils.radToDeg(Math.atan2(local.y, horizontal));
+    const arc = this.spec.machineGunArc;
+    const halfTraverse = arc.traverseDeg / 2;
+    const tolerance = 0.0001; // Account for rounding in the server's hull transform.
+    const withinArc = direction.lengthSq() >= 1e-10 && Math.abs(yaw) <= halfTraverse + tolerance
+      && pitch >= arc.minPitchDeg - tolerance && pitch <= arc.maxPitchDeg + tolerance;
+    if (withinArc) return { origin, direction: direction.normalize(), withinArc };
+
+    const limitedYaw = THREE.MathUtils.degToRad(THREE.MathUtils.clamp(yaw, -halfTraverse, halfTraverse));
+    const limitedPitch = THREE.MathUtils.degToRad(THREE.MathUtils.clamp(pitch, arc.minPitchDeg, arc.maxPitchDeg));
+    const flat = Math.cos(limitedPitch);
+    direction.set(-Math.cos(limitedYaw) * flat, Math.sin(limitedPitch), Math.sin(limitedYaw) * flat)
+      .applyQuaternion(inverseHull.invert());
+    return { origin, direction, withinArc };
   }
 
   step(
@@ -820,8 +958,7 @@ export class TankActor {
       this.aiAutoRepairTimer = Math.max(0, this.aiAutoRepairTimer - dt);
       if (this.aiAutoRepairTimer === 0) {
         this.engineDamaged = false;
-        this.leftTrackDamaged = false;
-        this.rightTrackDamaged = false;
+        this.repairTracks();
       }
     }
     this.turret.rotation.y += yawChange;

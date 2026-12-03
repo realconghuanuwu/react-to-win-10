@@ -1,5 +1,22 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 44 44">
-  <rect width="44" height="44" rx="4" fill="#202420"/>
-  <path d="M22 3 40 13.5v17L22 41 4 30.5v-17L22 3Z" fill="none" stroke="#d8ec94" stroke-width="2"/>
-  <path d="M10 27h24v4H10zm4-7h16l3 5H11zm5-5h7v4h-7zm7 1h8v2h-8z" fill="#d8ec94"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="frame" x2="0" y2="1">
+      <stop stop-color="#344553"/>
+      <stop offset="1" stop-color="#151b23"/>
+    </linearGradient>
+    <linearGradient id="field" x2="0" y2="1">
+      <stop stop-color="#202d38"/>
+      <stop offset="1" stop-color="#0e151e"/>
+    </linearGradient>
+    <linearGradient id="armor" x2="0" y2="1">
+      <stop stop-color="#ffd58d"/>
+      <stop offset="1" stop-color="#ff9b48"/>
+    </linearGradient>
+  </defs>
+  <rect x="1" y="1" width="62" height="62" rx="14" fill="url(#frame)"/>
+  <rect x="3" y="3" width="58" height="58" rx="12" fill="url(#field)"/>
+  <path d="M21 28l4-8h11l5 4 13-2v5l-13 2H20Z" fill="url(#armor)"/>
+  <path d="M11 33l7-3h26l5 4-5 5H13l-3-3Z" fill="#ffad60"/>
+  <path d="M13.5 40h30l-3.8 5.4a5.8 5.8 0 0 1-4.7 2.6H20a6 6 0 0 1-4.8-2.4l-2.6-3.4a1.4 1.4 0 0 1 .9-2.2Z" fill="#f19143"/>
+  <path d="M20 43h17l-1.7 2.2H21.7Z" fill="#362c2c"/>
 </svg>

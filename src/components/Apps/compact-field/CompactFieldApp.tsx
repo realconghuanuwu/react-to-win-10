@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { useAuthStore } from '../../../store/useAuthStore';
 import { useDesktopStore } from '../../../store/useDesktopStore';
 import {
@@ -21,6 +21,7 @@ import { HangarScene } from './HangarScene';
 import { MultiplayerPanel } from './MultiplayerPanel';
 import { TacticalMinimap } from './TacticalMinimap';
 import { TANK_SPECS, type TankClass, type TankId } from './tankActor';
+import { FABRIC_PAINTS, isTankPaint, TANK_PAINTS, type TankPaint } from './tankPaint';
 import { hasCoarsePointer, TOUCH_FRAME_LIMIT } from './renderBudget';
 import { defaultGraphicsQuality, GRAPHICS_QUALITIES, type GraphicsQuality } from './graphicsQuality';
 import { keyLabel, loadKeybinds, normalizeKeyCode, saveKeybinds, type CombatMode, type Keybinds } from './keybinds';
@@ -35,6 +36,22 @@ const MOVEMENT_ACTIONS = {
 } as const;
 type MovementAction = (typeof MOVEMENT_ACTIONS)[keyof typeof MOVEMENT_ACTIONS];
 const PlayCanvasPreview = import.meta.env.DEV ? lazy(() => import('./PlayCanvasFieldPreview')) : null;
+const TANK_PAINT_GROUPS = [
+  { label: 'Solid', paints: ['factory', 'gray', 'olive', 'sand'] },
+  { label: 'Fabric', paints: FABRIC_PAINTS },
+] as const;
+
+function tankPaintStorageKey(id: TankId) {
+  return `compact-field:paint:${id}`;
+}
+
+function loadTankPaint(id: TankId): TankPaint {
+  try {
+    const saved = window.localStorage.getItem(tankPaintStorageKey(id));
+    if (isTankPaint(saved)) return saved;
+  } catch { /* Storage can be unavailable. */ }
+  return 'factory';
+}
 
 function canUseDebugConsole(state: ReturnType<typeof useAuthStore.getState>) {
   return import.meta.env.DEV && state.user?.userType === 'sadmin';
@@ -56,10 +73,8 @@ const TANK_CLASS_LABELS: Record<TankClass, string> = {
 const FACTION_CARDS: ReadonlyArray<{
   id: Faction;
   title: string;
-  tier: string;
   tankId: TankId;
   gun: string;
-  specs: string;
   stats: {
     firepower: number;
     hp: number;
@@ -74,10 +89,8 @@ const FACTION_CARDS: ReadonlyArray<{
   {
     id: 'soviet',
     title: 'SOVIET',
-    tier: 'V',
     tankId: 't34',
-    gun: '57 mm · West Base',
-    specs: '51.1 km/h · Reload 7.0s · HP 820 · DMG 195',
+    gun: '57 mm',
     stats: {
       firepower: 72,
       hp: 68,
@@ -92,10 +105,8 @@ const FACTION_CARDS: ReadonlyArray<{
   {
     id: 'germany',
     title: 'GERMANY',
-    tier: 'VII',
     tankId: 'tiger1',
-    gun: '88mm KwK36 · East Base',
-    specs: '38.0 km/h · Reload 7.84s · HP 1150 · DMG 250',
+    gun: '88mm KwK36',
     stats: {
       firepower: 92,
       hp: 95,
@@ -190,6 +201,7 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
   const [keybinds, setKeybinds] = useState(loadKeybinds);
   const keybindsRef = useRef(keybinds);
   const [faction, setFaction] = useState<Faction>('soviet');
+  const [tankPaints, setTankPaints] = useState(() => ({ t34: loadTankPaint('t34'), tiger1: loadTankPaint('tiger1') }));
   const [started, setStarted] = useState(false);
   const [paused, setPaused] = useState(false);
   const [showScoreboard, setShowScoreboard] = useState(false);
@@ -502,6 +514,8 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
     game.current = createCompactField({
       viewport: viewport.current,
       faction,
+      tankPaints,
+      roomPaintSeed: rtcRef.current.roomCode ?? undefined,
       fpsLimit: fpsLimitRef.current,
       graphicsQuality: graphicsQualityRef.current,
       mapMode,
@@ -645,10 +659,9 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
       game.current?.dispose();
       game.current = undefined;
     };
-  }, [attempt, faction, mapMode, started, windowId]);
+  }, [attempt, faction, mapMode, started, tankPaints, windowId]);
 
   const isInfantryMode = hud?.player.mode === 'infantry';
-  const combatKeybinds = keybinds[isInfantryMode ? 'infantry' : 'tank'];
   const touchReload = hud ? (isInfantryMode ? hud.player.infantryReloadLeft : hud.player.reloadLeft) : 0;
   const touchFireStatus = hud?.aim.activeWeapon === 'coax' && !isInfantryMode
     ? (hud.aim.coaxOverheated ? 'Hot' : `${Math.round(hud.aim.coaxHeat * 100)}% heat`)
@@ -661,7 +674,15 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
   const winner = hud?.domination.winner ?? null;
   const activeFactionCard = FACTION_CARDS.find((card) => card.id === faction) ?? FACTION_CARDS[0];
   const activeTank = TANK_SPECS[activeFactionCard.tankId];
+  const activePaint = tankPaints[activeTank.id];
   const smokeStatus = hud?.player.smokeUsed ? 'Used' : 'Ready';
+
+  function selectTankPaint(paint: TankPaint) {
+    setTankPaints((current) => ({ ...current, [activeTank.id]: paint }));
+    try {
+      window.localStorage.setItem(tankPaintStorageKey(activeTank.id), paint);
+    } catch { /* The current session still retains the selection. */ }
+  }
 
   function handleHangarBattleClick() {
     if (hangarMode === 'multiplayer') {
@@ -816,9 +837,9 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
                   className={`damage-popup zone-${p.zone}${p.killed ? ' is-kill' : ''}`}
                   style={{ left: `${p.x}%`, top: `${p.y}%` }}
                 >
-                  -{p.amount}
+                  {p.amount > 0 && `-${p.amount}`}
                   {p.zone === 'engine' && <small> ENGINE!</small>}
-                  {p.zone === 'tracks' && <small> TRACK!</small>}
+                  {p.zone === 'tracks' && <small>{p.amount > 0 ? ' TRACK!' : 'TRACK BROKEN'}</small>}
                   {p.zone === 'front' && <small> FRONT</small>}
                 </span>
               ))}
@@ -851,12 +872,10 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
                   </div>
                 ))}
               </div>
-              <span className="topbar-score-target">
-                {!winner && hud.domination.sovietScore === DOMINATION_SCORE_LIMIT
-                  && hud.domination.germanyScore === DOMINATION_SCORE_LIMIT
-                  ? 'Overtime'
-                  : `First to ${SCORE_TARGET}`}
-              </span>
+              {!winner && hud.domination.sovietScore === DOMINATION_SCORE_LIMIT
+                && hud.domination.germanyScore === DOMINATION_SCORE_LIMIT && (
+                  <span className="topbar-score-target">Overtime</span>
+                )}
             </div>
 
             <div className="topbar-team germany" title="Germany score">
@@ -996,17 +1015,12 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
 
         {!started && (
           <div className="hangar-shell">
-            <HangarScene faction={faction} />
+            <HangarScene faction={faction} paint={activePaint} />
 
             {/* Top Action & Mode Bar */}
             <header className="hangar-topbar">
               <div className="hangar-brand">
-                <div className="hangar-brand-mark" aria-hidden="true">
-                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                    <path d="M3 14h14l4-3h-5l-2-4H7L5 11H3z" />
-                    <rect x="4" y="14" width="16" height="4" rx="2" />
-                  </svg>
-                </div>
+                <img className="hangar-brand-mark" src={`${import.meta.env.BASE_URL}assets/icons/compact-field.svg`} alt="" />
                 <div className="hangar-brand-text">
                   <strong>COMPACT FIELD</strong>
                   <span>DOMINATION · 4 CAPTURE POINTS</span>
@@ -1025,6 +1039,7 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
                   <button
                     type="button"
                     className={`hangar-mode-btn${hangarMode === 'single' ? ' active' : ''}`}
+                    aria-pressed={hangarMode === 'single'}
                     onClick={() => {
                       setHangarMode('single');
                       setMenuScreen('main');
@@ -1035,6 +1050,7 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
                   <button
                     type="button"
                     className={`hangar-mode-btn${hangarMode === 'multiplayer' ? ' active' : ''}`}
+                    aria-pressed={hangarMode === 'multiplayer'}
                     onClick={() => {
                       setHangarMode('multiplayer');
                       setMenuScreen('multiplayer');
@@ -1046,6 +1062,7 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
                     <button
                       type="button"
                       className={`hangar-mode-btn is-debug${hangarMode === 'debug' ? ' active' : ''}`}
+                      aria-pressed={hangarMode === 'debug'}
                       onClick={() => {
                         setHangarMode('debug');
                         setMenuScreen('main');
@@ -1074,7 +1091,7 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
                   type="button"
                   className={`hangar-icon-btn${isFullscreen ? ' active' : ''}`}
                   title={isFullscreen ? 'Exit fullscreen' : 'Fullscreen'}
-                  aria-label="Fullscreen"
+                  aria-label={isFullscreen ? 'Exit fullscreen' : 'Fullscreen'}
                   onClick={() => {
                     if (document.fullscreenElement) {
                       void document.exitFullscreen?.();
@@ -1090,90 +1107,15 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
               </div>
             </header>
 
-            {/* Left Vertical Icon Rail */}
-            <nav className="hangar-rail" aria-label="Hangar navigation">
-              <button
-                type="button"
-                className={`hangar-rail-btn${menuScreen === 'main' && hangarMode !== 'debug' ? ' active' : ''}`}
-                title="Hangar · Singleplayer 4v4"
-                aria-label="Hangar · Singleplayer 4v4"
-                onClick={() => {
-                  setHangarMode('single');
-                  setMenuScreen('main');
-                }}
-              >
-                <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z" />
-                </svg>
-              </button>
-              <button
-                type="button"
-                className={`hangar-rail-btn${menuScreen === 'multiplayer' || (menuScreen === 'main' && hangarMode === 'multiplayer') ? ' active' : ''}`}
-                title="Multiplayer · 6v6 lobby"
-                aria-label="Multiplayer · 6v6 lobby"
-                onClick={() => {
-                  setHangarMode('multiplayer');
-                  setMenuScreen('multiplayer');
-                }}
-              >
-                <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
-                  <circle cx="9" cy="7" r="4" />
-                  <path d="M22 21v-2a4 4 0 0 0-3-3.87" />
-                  <path d="M16 3.13a4 4 0 0 1 0 7.75" />
-                </svg>
-              </button>
-              <button
-                type="button"
-                className={`hangar-rail-btn${menuScreen === 'settings' ? ' active' : ''}`}
-                title="Settings & Controls"
-                aria-label="Settings & Controls"
-                onClick={() => setMenuScreen((prev) => (prev === 'settings' ? 'main' : 'settings'))}
-              >
-                <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                  <line x1="4" y1="21" x2="4" y2="14" />
-                  <line x1="4" y1="10" x2="4" y2="3" />
-                  <line x1="12" y1="21" x2="12" y2="12" />
-                  <line x1="12" y1="8" x2="12" y2="3" />
-                  <line x1="20" y1="21" x2="20" y2="16" />
-                  <line x1="20" y1="12" x2="20" y2="3" />
-                  <line x1="1" y1="14" x2="7" y2="14" />
-                  <line x1="9" y1="8" x2="15" y2="8" />
-                  <line x1="17" y1="16" x2="23" y2="16" />
-                </svg>
-              </button>
-              {canUseDebugMap && (
-                <button
-                  type="button"
-                  className={`hangar-rail-btn${hangarMode === 'debug' && menuScreen === 'main' ? ' active' : ''}`}
-                  title="Debug Map · Test Range"
-                  aria-label="Debug Map · Test Range"
-                  onClick={() => {
-                    setHangarMode('debug');
-                    setMenuScreen('main');
-                  }}
-                >
-                  <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                    <circle cx="12" cy="12" r="9" />
-                    <circle cx="12" cy="12" r="3" />
-                    <line x1="12" y1="1" x2="12" y2="5" />
-                    <line x1="12" y1="19" x2="12" y2="23" />
-                    <line x1="1" y1="12" x2="5" y2="12" />
-                    <line x1="19" y1="12" x2="23" y2="12" />
-                  </svg>
-                </button>
-              )}
-            </nav>
-
             {/* Right Compact Tank Spec Strip */}
             <aside className="hangar-spec-panel" aria-label="Tank stats">
               <div className="hangar-spec-head">
-                <strong>{activeTank.label}</strong>
+                <strong>{TANK_CLASS_LABELS[activeTank.tankClass]}</strong>
                 <span className={`hangar-spec-nation ${activeFactionCard.id}`}>
                   {activeFactionCard.title}
                 </span>
               </div>
-              <div className="hangar-spec-gun">{TANK_CLASS_LABELS[activeTank.tankClass]} · {activeFactionCard.gun}</div>
+              <div className="hangar-spec-gun">{activeFactionCard.gun}</div>
               <div className="hangar-stat-list">
                 <div className="hangar-stat-row">
                   <div className="hangar-stat-label"><span>Firepower</span><b>{activeFactionCard.stats.dmgLabel} DMG</b></div>
@@ -1192,8 +1134,31 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
                   <div className="hangar-stat-track"><i style={{ width: `${activeFactionCard.stats.reload}%` }} /></div>
                 </div>
               </div>
-              <div className="hangar-orbit-hint">Drag to rotate · Scroll to zoom</div>
             </aside>
+
+            <details className="hangar-paint">
+              <summary>Tank paint <span>{TANK_PAINTS[activePaint].label}</span></summary>
+              <div className="hangar-paint-panel">
+                {TANK_PAINT_GROUPS.map(({ label, paints }) => (
+                  <fieldset key={label}>
+                    <legend>{label}</legend>
+                    <div className="hangar-paint-options">
+                      {paints.map((paint) => {
+                        const { label: name, colors } = TANK_PAINTS[paint];
+                        const [base, patch, dark] = colors;
+                        return (
+                          <button key={paint} type="button" aria-pressed={activePaint === paint} onClick={() => selectTankPaint(paint)}>
+                            <span className="hangar-paint-chip" aria-hidden="true" data-fabric={Boolean(patch)} data-paint={paint}
+                              style={{ '--paint-base': base, '--paint-patch': patch, '--paint-dark': dark } as CSSProperties} />
+                            {name}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </fieldset>
+                ))}
+              </div>
+            </details>
 
             {/* Bottom Horizontal Tank Carousel */}
             <div className="hangar-carousel" role="group" aria-label="Select a tank">
@@ -1202,9 +1167,9 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
                   key={card.id}
                   type="button"
                   className={`hangar-tank-card${faction === card.id ? ' selected' : ''}`}
+                  aria-pressed={faction === card.id}
                   onClick={() => setFaction(card.id)}
                 >
-                  <span className="hangar-tank-tier">TIER {card.tier}</span>
                   <div className="hangar-tank-flag" aria-hidden="true">
                     {card.id === 'soviet' ? (
                       <svg viewBox="0 0 38 26" width="38" height="26">
@@ -1223,7 +1188,7 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
                   </div>
                   <div className="hangar-tank-meta">
                     <strong>{TANK_SPECS[card.tankId].label}</strong>
-                    <span>{TANK_CLASS_LABELS[TANK_SPECS[card.tankId].tankClass]} · {card.stats.hpLabel} HP</span>
+                    <span>{card.stats.hpLabel} HP</span>
                   </div>
                 </button>
               ))}
@@ -1318,25 +1283,6 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
                     </label>
                     {graphicsQualitySetting}
                     {fpsLimitSetting}
-                    <div className="setting-row setting-inline">
-                      <div className="setting-label">
-                        <span>Fullscreen mode</span>
-                        <b>{isFullscreen ? 'On' : 'Off'}</b>
-                      </div>
-                      <button
-                        type="button"
-                        className="menu-back-btn"
-                        onClick={() => {
-                          if (document.fullscreenElement) {
-                            void document.exitFullscreen?.();
-                          } else {
-                            void appRoot.current?.requestFullscreen?.();
-                          }
-                        }}
-                      >
-                        {isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}
-                      </button>
-                    </div>
                   </div>
                   <KeybindSettings bindings={keybinds} onChange={changeKeybinds} />
                   {touchMode && (
@@ -1820,19 +1766,13 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
           </>
         )}
 
-        {started && hud && hud.player.alive && !hud.player.repairing && !winner && (
+        {started && hud && isInfantryMode && hud.player.alive && !hud.player.repairing && !winner && (
           <div className="interaction-prompt-dock" aria-live="polite">
-            {isInfantryMode ? (
-              <>
-                {hud.player.nearbyEnterTankLabel && (
-                  <span className="interaction-pill is-enter">{!touchMode && `[${keyLabel(combatKeybinds.vehicle)}] `}Enter tank · {hud.player.nearbyEnterTankLabel}</span>
-                )}
-                {hud.player.nearbyRepairTankLabel && (
-                  <span className="interaction-pill is-repair">{!touchMode && `[${keyLabel(combatKeybinds.repair)}] `}Repair tank · {hud.player.nearbyRepairTankLabel} (1×)</span>
-                )}
-              </>
-            ) : (
-              <span className="interaction-pill is-exit">{!touchMode && `[${keyLabel(combatKeybinds.vehicle)}] `}Exit tank</span>
+            {hud.player.nearbyEnterTankLabel && (
+              <span className="interaction-pill is-enter">{!touchMode && `[${keyLabel(keybinds.infantry.vehicle)}] `}Enter tank · {hud.player.nearbyEnterTankLabel}</span>
+            )}
+            {hud.player.nearbyRepairTankLabel && (
+              <span className="interaction-pill is-repair">{!touchMode && `[${keyLabel(keybinds.infantry.repair)}] `}Repair tank · {hud.player.nearbyRepairTankLabel} (1×)</span>
             )}
           </div>
         )}

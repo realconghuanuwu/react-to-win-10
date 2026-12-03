@@ -90,6 +90,7 @@ export interface ShotHitEvent {
   zone: ArmorZone;
   impactPoint: THREE.Vector3;
   isTracer: boolean;
+  trackBroken?: boolean;
 }
 
 export interface InfantryShotHitEvent {
@@ -363,6 +364,8 @@ export function createRangeShots(scene: THREE.Scene) {
           if (hitTank && tankT <= obsT && tankT <= softT) {
             const impactPoint = hitWorldPt ?? shot.trail.position.clone();
             const inSafe = isInFactionSafezone(hitTank.pose.x, hitTank.pose.z, hitTank.faction);
+            const trackBroken = !shot.visualOnly && !inSafe && shot.isTracer && hitTrackSide !== undefined
+              && tanks.some((tank) => tank.id === shot.ownerId) && hitTank.applyCoaxTrackHit(hitTrackSide);
             const dealtDamage = shot.isTracer || inSafe ? 0 : Math.max(1, Math.round(shot.damage * hitMult));
             const killed = !shot.visualOnly && dealtDamage > 0
               ? hitTank.applyDamage(dealtDamage, hitZone, hitTrackSide)
@@ -382,6 +385,7 @@ export function createRangeShots(scene: THREE.Scene) {
                 zone: hitZone,
                 impactPoint,
                 isTracer: shot.isTracer,
+                trackBroken: trackBroken || undefined,
               });
               applyCannonSplash(impactPoint);
             }

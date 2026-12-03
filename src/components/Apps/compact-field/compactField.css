@@ -132,12 +132,7 @@
   .hangar-brand-mark {
     width: 30px;
     height: 30px;
-    display: grid;
-    place-items: center;
-    background: rgba(245, 130, 31, 0.14);
-    border: 1px solid rgba(245, 130, 31, 0.5);
-    border-radius: var(--radius);
-    color: var(--cta);
+    flex: none;
   }
   .hangar-brand-text {
     display: grid;
@@ -238,53 +233,6 @@
     border-color: rgba(245, 130, 31, 0.55);
   }
 
-  /* Left Vertical Icon Rail */
-  .hangar-rail {
-    position: absolute;
-    left: 14px;
-    top: 50%;
-    transform: translateY(-50%);
-    z-index: 8;
-    display: grid;
-    gap: 6px;
-    padding: 6px;
-    background: var(--surface);
-    border: 1px solid var(--line);
-    border-radius: 6px;
-    backdrop-filter: blur(12px);
-    pointer-events: auto;
-  }
-  .hangar-rail-btn {
-    position: relative;
-    width: 42px;
-    height: 42px;
-    display: grid;
-    place-items: center;
-    background: transparent;
-    border: 1px solid transparent;
-    color: var(--quiet);
-    transition: color 0.15s ease, background 0.15s ease, border-color 0.15s ease;
-  }
-  .hangar-rail-btn:hover {
-    color: var(--ink);
-    background: rgba(255, 255, 255, 0.06);
-  }
-  .hangar-rail-btn.active {
-    color: var(--cta);
-    background: rgba(245, 130, 31, 0.14);
-    border-color: rgba(245, 130, 31, 0.4);
-  }
-  .hangar-rail-btn.active::before {
-    content: '';
-    position: absolute;
-    left: -6px;
-    top: 8px;
-    bottom: 8px;
-    width: 3px;
-    background: var(--cta);
-    border-radius: 0 2px 2px 0;
-  }
-
   /* Right Compact Spec Panel */
   .hangar-spec-panel {
     position: absolute;
@@ -349,11 +297,83 @@
     border-radius: 2px;
     transition: width 0.25s ease;
   }
-  .hangar-orbit-hint {
-    font: 500 10px/1.2 var(--mono);
-    color: var(--quiet);
-    opacity: 0.72;
-    text-align: right;
+  .hangar-paint {
+    position: absolute;
+    left: 50%;
+    bottom: 82px;
+    z-index: 9;
+    transform: translateX(-50%);
+    color: var(--ink);
+    pointer-events: auto;
+  }
+  .hangar-paint summary {
+    width: max-content;
+    min-height: 38px;
+    margin-inline: auto;
+    padding: 8px 12px;
+    background: var(--surface-solid);
+    border: 1px solid var(--line-strong);
+    border-radius: 4px;
+    cursor: pointer;
+    font-size: 13px;
+  }
+  .hangar-paint summary span { margin-inline-start: 8px; color: var(--quiet); }
+  .hangar-paint-panel {
+    position: absolute;
+    bottom: calc(100% + 8px);
+    left: 50%;
+    transform: translateX(-50%);
+    width: min(290px, 90cqw);
+    max-height: min(260px, calc(100cqh - 130px));
+    overflow: auto;
+    display: grid;
+    gap: 10px;
+    padding: 12px;
+    background: var(--surface-solid);
+    border: 1px solid var(--line-strong);
+    border-radius: 6px;
+    box-shadow: 0 8px 24px #0007;
+  }
+  .hangar-paint fieldset { padding: 0; margin: 0; min-width: 0; border: 0; }
+  .hangar-paint legend { margin-bottom: 5px; color: var(--quiet); font-size: 12px; }
+  .hangar-paint-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px; }
+  .hangar-paint-options button {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-height: 38px;
+    padding: 4px 7px;
+    border: 1px solid var(--line-strong);
+    border-radius: 4px;
+    color: var(--ink);
+    text-align: left;
+    font-size: 12px;
+  }
+  .hangar-paint-options button:hover { background: #262e36; }
+  .hangar-paint-options button[aria-pressed='true'] { border-color: var(--cta); background: #2d2720; }
+  .hangar-paint :is(button, summary):focus-visible { outline: 2px solid var(--cta); outline-offset: 2px; }
+  .hangar-paint-chip {
+    flex: 0 0 24px;
+    height: 20px;
+    border-radius: 3px;
+    background-color: var(--paint-base);
+  }
+  .hangar-paint-chip[data-fabric='true'] {
+    background-image:
+      radial-gradient(ellipse at 22% 38%, var(--paint-dark) 0 21%, transparent 24%),
+      radial-gradient(ellipse at 84% 78%, var(--paint-dark) 0 16%, transparent 19%),
+      radial-gradient(ellipse at 63% 20%, var(--paint-patch) 0 25%, transparent 28%),
+      radial-gradient(ellipse at 36% 89%, var(--paint-patch) 0 27%, transparent 30%);
+  }
+  .hangar-paint-chip[data-paint='digitalWoodland'] {
+    background-image: conic-gradient(var(--paint-dark) 25%, transparent 0 50%, var(--paint-patch) 0 75%, transparent 0),
+      conic-gradient(transparent 50%, var(--paint-patch) 0 75%, transparent 0);
+    background-size: 10px 8px, 6px 10px;
+    background-position: 2px -1px, -1px 2px;
+  }
+  @container (min-width: 920px) {
+    .hangar-paint { left: auto; right: 16px; bottom: 20px; transform: none; }
+    .hangar-paint-panel { left: auto; right: 0; transform: none; }
   }
 
   /* Bottom Horizontal Tank Carousel */
@@ -374,8 +394,7 @@
     pointer-events: auto;
   }
   .hangar-tank-card {
-    position: relative;
-    width: 210px;
+    width: 152px;
     padding: 9px 12px;
     display: flex;
     align-items: center;
@@ -415,20 +434,10 @@
     color: var(--ink);
   }
   .hangar-tank-meta span {
+    display: none;
     font: 500 11px/1.1 var(--mono);
     color: var(--quiet);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
   }
-  .hangar-tank-tier {
-    position: absolute;
-    top: 6px;
-    right: 8px;
-    font: 700 10px/1 var(--mono);
-    color: var(--quiet);
-  }
-  .hangar-tank-card.selected .hangar-tank-tier { color: #ffb066; }
 
   /* Hangar Modal / Drawer for Multiplayer & Settings */
   .hangar-modal-backdrop {
@@ -541,6 +550,16 @@
   }
   .keybind-settings summary { padding: 12px 14px; font-size: 14px; cursor: pointer; }
   .keybind-body { display: grid; gap: 10px; padding: 4px 14px 14px; }
+  .keybind-toolbar {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    display: grid;
+    gap: 8px;
+    margin-inline: -14px;
+    padding: 8px 14px;
+    background: var(--surface-solid);
+  }
   .keybind-groups { display: flex; flex-wrap: wrap; gap: 6px; }
   .keybind-groups button,
   .keybind-list button,
@@ -568,6 +587,7 @@
     padding-block: 5px;
     font-size: 13px;
   }
+  .keybind-list button { scroll-margin-block-start: 106px; }
   .keybind-list :is(button, kbd) { font-family: var(--mono); }
   .keybind-list kbd { display: grid; align-items: center; }
   .keybind-body > .menu-back-btn { justify-self: start; }
@@ -906,7 +926,7 @@
   .df-brackets .tick.left { left: -6px; top: 50%; width: 7px; height: 1.5px; translate: 0 -50%; }
   .df-brackets .tick.right { right: -6px; top: 50%; width: 7px; height: 1.5px; translate: 0 -50%; }
 
-  .df-cannon-aim, .df-coax-aim {
+  .df-tank-aim {
     position: absolute; left: 50%; top: 50%; translate: -50% -50%;
     display: grid; place-items: center;
   }
@@ -1493,7 +1513,6 @@
   }
   .interaction-pill.is-enter { border-color: rgba(82, 201, 122, 0.65); color: #9cf0b6; }
   .interaction-pill.is-repair { border-color: rgba(245, 185, 66, 0.65); color: #ffd98a; }
-  .interaction-pill.is-exit { opacity: 0.78; font-size: 11px; }
 
   .safezone-pill {
     padding: 3px 9px;
@@ -1608,10 +1627,14 @@
   @container (max-width: 760px) {
     .hangar-spec-panel { display: none; }
     .hangar-brand-text { display: none; }
+    .hangar-tank-meta span { display: block; }
     .mp-browser-grid, .mp-teams-grid, .scoreboard-teams { grid-template-columns: 1fr; }
   }
   @container (max-width: 560px) {
-    .hangar-tank-card { width: 164px; padding: 7px 9px; }
+    .hangar-topbar { grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
+    .hangar-brand { display: none; }
+    .hangar-battle-group { display: grid; justify-items: start; }
+    .hangar-tank-card { width: min(152px, calc((100cqw - 32px) / 2)); padding: 7px 9px; }
     .hangar-battle-btn { min-width: 120px; padding: 0 18px; font-size: 18px; }
     :scope[data-touch="true"] .battle-topbar { top: 7px; gap: 5px; padding-inline: 5px; }
     :scope[data-touch="true"] .topbar-team { gap: 3px; }

@@ -111,6 +111,7 @@ export function DeltaForceReticle({ hud }: Props) {
     ? 1 - Math.max(0, Math.min(1, player.reloadLeft / player.reloadSeconds))
     : 1;
   const reloading = player.reloadLeft > 0;
+  const showReload = aim.activeWeapon === 'cannon' && reloading;
   const speedInt = Math.round(Math.abs(player.speedKmh));
   const speedRatio = Math.max(0, Math.min(1, speedInt / 60));
   const angleClamped = Math.max(-12, Math.min(34, aim.barrelElevationDeg));
@@ -175,50 +176,28 @@ export function DeltaForceReticle({ hud }: Props) {
           <span className="tick right" />
         </div>
 
-        {aim.activeWeapon === 'cannon' ? (
-          <div className="df-cannon-aim">
-            {/* Clockwise yellow reload ring */}
-            <svg className="df-reload-ring" width="32" height="32" viewBox="0 0 32 32">
-              <circle
-                cx="16"
-                cy="16"
-                r="13"
-                fill="none"
-                stroke="rgba(255, 214, 70, 0.2)"
-                strokeWidth="2"
-              />
-              <circle
-                cx="16"
-                cy="16"
-                r="13"
-                fill="none"
-                stroke={reloading ? '#ffd43b' : 'rgba(255, 255, 255, 0.45)'}
-                strokeWidth={reloading ? '2.2' : '1.2'}
-                strokeDasharray={RING_CIRCUMFERENCE}
-                strokeDashoffset={RING_CIRCUMFERENCE * (1 - reloadRatio)}
-                strokeLinecap="round"
-                transform="rotate(-90 16 16)"
-              />
-              <circle cx="16" cy="16" r="1.8" fill={penColor} />
-            </svg>
-
-            {/* Bullet drop chevrons */}
-            <svg className="df-drop-chevrons" width="16" height="18" viewBox="0 0 16 18">
-              <path d="M4 7 L8 3 L12 7" fill="none" stroke="rgba(255,255,255,0.88)" strokeWidth="1.4" />
-              <path d="M4 13 L8 9 L12 13" fill="none" stroke="rgba(255,255,255,0.62)" strokeWidth="1.3" />
-            </svg>
-          </div>
-        ) : (
-          <div className="df-coax-aim">
-            <svg width="26" height="26" viewBox="0 0 26 26">
-              <line x1="13" y1="3" x2="13" y2="9" stroke="#ffffff" strokeWidth="1.4" />
-              <line x1="13" y1="17" x2="13" y2="23" stroke="#ffffff" strokeWidth="1.4" />
-              <line x1="3" y1="13" x2="9" y2="13" stroke="#ffffff" strokeWidth="1.4" />
-              <line x1="17" y1="13" x2="23" y2="13" stroke="#ffffff" strokeWidth="1.4" />
-              <circle cx="13" cy="13" r="1.5" fill={penColor} />
-            </svg>
-          </div>
-        )}
+        <div className="df-tank-aim">
+          <svg className="df-reload-ring" width="32" height="32" viewBox="0 0 32 32">
+            <circle cx="16" cy="16" r="13" fill="none" stroke="rgba(255, 214, 70, 0.2)" strokeWidth="2" />
+            <circle
+              cx="16"
+              cy="16"
+              r="13"
+              fill="none"
+              stroke={showReload ? '#ffd43b' : 'rgba(255, 255, 255, 0.45)'}
+              strokeWidth={showReload ? '2.2' : '1.2'}
+              strokeDasharray={RING_CIRCUMFERENCE}
+              strokeDashoffset={showReload ? RING_CIRCUMFERENCE * (1 - reloadRatio) : 0}
+              strokeLinecap="round"
+              transform="rotate(-90 16 16)"
+            />
+            <circle cx="16" cy="16" r="1.8" fill={penColor} />
+          </svg>
+          <svg className="df-drop-chevrons" width="16" height="18" viewBox="0 0 16 18">
+            <path d="M4 7 L8 3 L12 7" fill="none" stroke="rgba(255,255,255,0.88)" strokeWidth="1.4" />
+            <path d="M4 13 L8 9 L12 13" fill="none" stroke="rgba(255,255,255,0.62)" strokeWidth="1.3" />
+          </svg>
+        </div>
 
         {aim.targetDriver && (
           <div className="df-target-tag" style={{ color: aim.targetDriver.hostile ? PEN_COLORS.red : PEN_COLORS.green }}>
@@ -243,7 +222,7 @@ export function DeltaForceReticle({ hud }: Props) {
         )}
       </div>
 
-      {/* Physical Turret Barrel Convergence Indicator (only shows offset while turret traverses) */}
+      {/* The weapon indicator follows the barrel or the end of its firing arc. */}
       {aim.barrelBlock === 'offscreen' && <span className="df-barrel-block-label">BARREL BLOCKED</span>}
       {aim.barrelBlock && aim.barrelBlock !== 'offscreen' && (
         <div
@@ -286,7 +265,7 @@ export function DeltaForceReticle({ hud }: Props) {
         <div className={`df-weapon-card${aim.activeWeapon === 'coax' ? ' active' : ''}`}>
           <div className="df-wc-head">
             <span className="df-wc-key">2</span>
-            <strong>COAX LMG</strong>
+            <strong>HULL MG</strong>
             <span className={`df-wc-status${aim.coaxOverheated ? ' wait' : ' ready'}`}>
               {aim.coaxOverheated ? 'OVERHEAT' : '∞'}
             </span>

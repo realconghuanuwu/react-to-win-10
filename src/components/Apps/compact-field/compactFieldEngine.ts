@@ -34,6 +34,8 @@ import { createTankWrecks } from './tankWrecks';
 import { buildBattlefield } from './terrain';
 import { getTerrainHeight, isInFactionSafezone, MAP_HALF, type Faction, type ObstacleCollider } from './worldMap';
 
+import { pickAiTankPaint, type TankPaint } from './tankPaint';
+
 export type { TankId } from './tankActor';
 export type { Faction } from './worldMap';
 export type { BattleSlot, FullSyncPacket, HitEventPacket, NetworkRole, RemoteClientInput, ShotFiredPacket, TreeKnockPacket, WorldStatePacket } from './multiplayerTypes';
@@ -164,6 +166,8 @@ export interface MatchHudSnapshot {
 interface FieldOptions {
   viewport: HTMLDivElement;
   faction: Faction;
+  tankPaints?: Readonly<Record<TankId, TankPaint>>;
+  roomPaintSeed?: string;
   fpsLimit?: FpsLimit;
   graphicsQuality?: GraphicsQuality;
   mapMode?: MapMode;
@@ -211,6 +215,8 @@ function disposeSceneResources(root: THREE.Object3D) {
 export function createCompactField({
   viewport,
   faction,
+  tankPaints,
+  roomPaintSeed,
   fpsLimit = DEFAULT_FPS_LIMIT,
   graphicsQuality,
   mapMode = 'domination',
@@ -246,6 +252,7 @@ export function createCompactField({
   }
 
   let networkRole: NetworkRole = initialNetworkRole;
+  const paintSeed = initialNetworkRole === 'offline' ? Math.random().toString(36) : roomPaintSeed ?? 'online';
   let localPeerId: string | null = initialPeerId;
   let worldSeq = 0;
   let lastAppliedWorldSeq = 0;
@@ -654,6 +661,14 @@ export function createCompactField({
     syncMarkerVisibility();
   }
 
+  function syncTankPaint(tank: TankActor) {
+    // The room and round give every client the same paint for each AI slot.
+    const paint = tank.isHuman
+      ? (tank.isPlayer ? tankPaints?.[tank.spec.id] : undefined) ?? 'factory'
+      : pickAiTankPaint(paintSeed, networkRound, tank.id);
+    tank.setPaint(paint);
+  }
+
   function syncTankControllersFromSlots() {
     for (const slot of slots) {
       const tank = tanks.find((t) => t.id === slot.tankId);
@@ -665,6 +680,7 @@ export function createCompactField({
         isHuman: slot.controller === 'human',
         peerId: slot.peerId,
       });
+      syncTankPaint(tank);
       if (isMe) {
         player = tank;
       }
@@ -781,7 +797,7 @@ export function createCompactField({
     }
 
     if (inTank && viewMode === '1p') {
-      // Hides main cannon barrel in 1P when Coaxial LMG [2] is active, matching Delta Force
+      // Keep the main cannon out of the first-person view while using the hull machine gun.
       player.barrel.visible = activeWeapon === 'cannon';
       player.turret.getWorldPosition(turretPosition);
 
@@ -1000,6 +1016,7 @@ export function createCompactField({
     killfeed.length = 0;
     activePopups.length = 0;
     for (const t of tanks) {
+      syncTankPaint(t);
       t.kills = 0;
       t.deaths = 0;
       t.assists = 0;
@@ -1130,12 +1147,33 @@ export function createCompactField({
 
   function updateBarrelReadout() {
     if (!player) return;
-    const muzzle = player.getMuzzleWorld();
-    barrelElevationDeg = Math.round(player.getBarrelElevationDeg());
+    const machineGun = activeWeapon === 'coax';
+    const machineGunAim = machineGun ? player.getMachineGunAim(aimPoint) : null;
+    const muzzle = machineGunAim ?? player.getMuzzleWorld();
+    barrelElevationDeg = Math.round(machineGun
+      ? THREE.MathUtils.radToDeg(Math.asin(muzzle.direction.y)) : player.getBarrelElevationDeg());
     barrelBlock = null;
+    if (machineGunAim && !machineGunAim.withinArc) {
+      aimPenState = 'none';
+      aimTargetDriver = null;
+      aimDistanceMeters = Math.max(1, Math.round(muzzle.origin.distanceTo(aimPoint) * 3));
+      barrelAligned = false;
+
+      const w = viewport.clientWidth;
+      const h = viewport.clientHeight;
+      const marginX = Math.min(12, w / 2);
+      const marginY = Math.min(12, h / 2);
+      gunProj.copy(muzzle.origin).addScaledVector(muzzle.direction, 300).applyMatrix4(camera.matrixWorldInverse);
+      // Keep the ring on the correct edge even when the end of the arc is behind the camera.
+      gunProj.z = Math.min(gunProj.z, -camera.near);
+      gunProj.applyMatrix4(camera.projectionMatrix);
+      gunScreenX = THREE.MathUtils.clamp((gunProj.x * 0.5 + 0.5) * w, marginX, w - marginX);
+      gunScreenY = THREE.MathUtils.clamp((0.5 - gunProj.y * 0.5) * h, marginY, h - marginY);
+      return;
+    }
     const plantImpact = battlefield && isPlayerInTank()
       ? predictNearbyPlantImpact(
-        muzzle.origin, muzzle.direction, player, activeWeapon === 'coax',
+        muzzle.origin, muzzle.direction, player, machineGun,
         battlefield.testSoftObstacleSegment, queryCollidersWithWrecks, tanks, infantryList,
       )
       : null;
@@ -1336,12 +1374,18 @@ export function createCompactField({
   }
 
   function fireCoax(): boolean {
-    if (!isPlayerInTank() || !player || !player.alive || coaxOverheated || coaxCooldown > 0 || !isActive() || document.hidden) {
+    if (!isPlayerInTank() || !player || !player.alive || coaxOverheated || !isActive() || document.hidden) {
       return false;
     }
     if (domination.winner) return false;
 
-    const { origin, direction } = player.getMuzzleWorld();
+    const muzzle = player.getMachineGunMuzzleWorld(aimPoint);
+    if (!muzzle) {
+      sound.setCoaxFiring(false);
+      return false;
+    }
+    if (coaxCooldown > 0) return false;
+    const { origin, direction } = muzzle;
     const spread = 0.0055;
     const shotDir = direction
       .clone()
@@ -1621,8 +1665,7 @@ export function createCompactField({
         runtime.repairRemaining = Math.max(0, runtime.repairRemaining - dt);
         if (runtime.repairRemaining === 0) {
           rTarget.engineDamaged = false;
-          rTarget.leftTrackDamaged = false;
-          rTarget.rightTrackDamaged = false;
+          rTarget.repairTracks();
           if (rTarget.hp < rTarget.spec.maxHp) {
             rTarget.hp = Math.min(rTarget.spec.maxHp, rTarget.hp + Math.round(rTarget.spec.maxHp * 0.25));
           }
@@ -1744,7 +1787,10 @@ export function createCompactField({
 
     if (input) {
       const targetPt = new THREE.Vector3(input.aimX, input.aimY, input.aimZ);
-      tank.aimTurretAtWorldPoint(dt, targetPt);
+      if (input.activeWeapon === 'cannon' || input.fireSeq > runtime.lastFireSeq) {
+        tank.aimTurretAtWorldPoint(dt, targetPt);
+      }
+      tank.aimMachineGunAtWorldPoint(dt, input.activeWeapon === 'coax' ? targetPt : null);
 
       if (input.fireSeq > runtime.lastFireSeq) {
         runtime.lastFireSeq = input.fireSeq;
@@ -1757,7 +1803,9 @@ export function createCompactField({
           sound.playFire(tank.spec.id, sp.distance, sp.pan);
         }
       } else if (input.activeWeapon === 'coax' && input.fireCoaxHeld && !runtime.coaxOverheated && runtime.coaxCooldown <= 0 && !domination.winner) {
-        const { origin, direction } = tank.getMuzzleWorld();
+        const muzzle = tank.getMachineGunMuzzleWorld(targetPt);
+        if (!muzzle) return;
+        const { origin, direction } = muzzle;
         const spread = 0.0055;
         const shotDir = direction
           .clone()
@@ -1943,7 +1991,8 @@ export function createCompactField({
             camera.updateMatrixWorld();
             evaluateAimPoint(enemyRoots);
             const prevTurretYaw = player.turret.rotation.y;
-            player.aimTurretAtWorldPoint(dt, aimPoint);
+            if (activeWeapon === 'cannon') player.aimTurretAtWorldPoint(dt, aimPoint);
+            player.aimMachineGunAtWorldPoint(dt, activeWeapon === 'coax' ? aimPoint : null);
             const turretTurnRatio = dt > 0
               ? Math.min(1, Math.abs(player.turret.rotation.y - prevTurretYaw) / (player.spec.turretTurnSpeed * dt + 1e-5))
               : 0;
@@ -2072,8 +2121,7 @@ export function createCompactField({
             sound.playRepairTick();
             if (repairRemaining === 0) {
               rTarget.engineDamaged = false;
-              rTarget.leftTrackDamaged = false;
-              rTarget.rightTrackDamaged = false;
+              rTarget.repairTracks();
               if (rTarget.hp < rTarget.spec.maxHp) {
                 rTarget.hp = Math.min(rTarget.spec.maxHp, rTarget.hp + Math.round(rTarget.spec.maxHp * 0.25));
               }
@@ -2133,7 +2181,8 @@ export function createCompactField({
           camera.updateMatrixWorld();
           evaluateAimPoint(enemyRoots);
           const prevTurretYaw = player.turret.rotation.y;
-          player.aimTurretAtWorldPoint(dt, aimPoint);
+          if (activeWeapon === 'cannon') player.aimTurretAtWorldPoint(dt, aimPoint);
+          player.aimMachineGunAtWorldPoint(dt, activeWeapon === 'coax' ? aimPoint : null);
           const turretTurnRatio = dt > 0
             ? Math.min(1, Math.abs(player.turret.rotation.y - prevTurretYaw) / (player.spec.turretTurnSpeed * dt + 1e-5))
             : 0;
@@ -2288,10 +2337,12 @@ export function createCompactField({
               iy: hit.impactPoint.y,
               iz: hit.impactPoint.z,
               isTracer: hit.isTracer,
+              trackBroken: hit.trackBroken,
             });
           }
           const involvedPlayer = hit.attackerId === player?.id || hit.victim.id === player?.id;
-          if (!hit.isTracer && hit.damage > 0) {
+          const interruptsRepair = hit.damage > 0 || hit.trackBroken;
+          if (interruptsRepair) {
             if (repairTotal > 0 && (hit.victim.id === player?.id || hit.victim.id === repairTargetTankId)) {
               cancelRepair();
             }
@@ -2310,7 +2361,7 @@ export function createCompactField({
             hitSeq++;
             hitKilled = hit.killed;
             hitTargetName = hit.victim.name;
-            if (!hit.isTracer && hit.damage > 0) {
+            if (interruptsRepair) {
               activePopups.push({
                 id: popupSeq++,
                 worldPos: hit.impactPoint.clone().add(new THREE.Vector3(0, 0.9, 0)),
@@ -3043,8 +3094,7 @@ export function createCompactField({
         }
         player.hp = player.spec.maxHp;
         player.engineDamaged = false;
-        player.leftTrackDamaged = false;
-        player.rightTrackDamaged = false;
+        player.repairTracks();
       }
       if (localInfantry) {
         if (!localInfantry.alive) {
@@ -3148,6 +3198,7 @@ export function createCompactField({
           isHuman: true,
           peerId,
         });
+        syncTankPaint(tank);
         tank.kills = 0;
         tank.deaths = 0;
         tank.assists = 0;
@@ -3195,6 +3246,7 @@ export function createCompactField({
       if (tank) {
         clearAiBrain(tank.id);
         tank.setController({ name: label, isPlayer: false, isHuman: false, peerId: null });
+        syncTankPaint(tank);
         if (tank.occupiedBy === null) tank.occupiedBy = 'ai';
       }
       pushKillfeedNotice(`${oldName} left the match (AI took over)`, slot.faction);
@@ -3350,7 +3402,8 @@ export function createCompactField({
       }
       const myActorId = localInfantry?.id ?? player?.id;
       const involvedPlayer = packet.attackerId === player?.id || packet.victimId === player?.id || packet.victimId === myActorId;
-      if (!packet.isTracer && packet.damage > 0 && (packet.victimId === player?.id || packet.victimId === repairTargetTankId) && repairTotal > 0) {
+      const interruptsRepair = (!packet.isTracer && packet.damage > 0) || packet.trackBroken;
+      if (interruptsRepair && (packet.victimId === player?.id || packet.victimId === repairTargetTankId) && repairTotal > 0) {
         cancelRepair();
       }
       const sp = getSpatialAudio(impactPoint);
@@ -3360,7 +3413,7 @@ export function createCompactField({
         hitSeq++;
         hitKilled = packet.killed;
         hitTargetName = packet.victimName;
-        if (!packet.isTracer && packet.damage > 0) {
+        if (interruptsRepair) {
           activePopups.push({
             id: popupSeq++,
             worldPos: impactPoint.clone().add(new THREE.Vector3(0, 0.9, 0)),

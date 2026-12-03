@@ -3,13 +3,14 @@ import { Application, Entity, Gltf } from '@playcanvas/react';
 import { Camera, Light, Render } from '@playcanvas/react/components';
 import { useApp, useAppEvent, useModel } from '@playcanvas/react/hooks';
 import {
-  BLEND_NORMAL, BoundingBox, FOG_EXP2, StandardMaterial, TONEMAP_ACES, math,
+  BLEND_NORMAL, BoundingBox, Color, FOG_EXP2, SHADERLANGUAGE_GLSL, StandardMaterial, TONEMAP_ACES, math, version,
   type Entity as PlayCanvasEntity,
 } from 'playcanvas';
 import { prefetchGltfModels } from './gltfCache';
 import { hasCoarsePointer } from './renderBudget';
 import { INFANTRY_SPECS, INFANTRY_WEAPON_URLS } from './infantryActor';
 import { TANK_SPECS } from './tankActor';
+import { fabricAlbedo, isFabricPaint, isPaintedArmor, TANK_PAINTS, TANK_PAINT_VARYING, type TankPaint } from './tankPaint';
 import { usePlayCanvasRenderBudget } from './usePlayCanvasRenderBudget';
 import type { Faction } from './worldMap';
 
@@ -90,14 +91,53 @@ function HangarOrbit() {
   );
 }
 
-function HangarTank({ url, onStatus }: { url: string; onStatus: (status: ModelStatus) => void }) {
+function HangarTank({ url, paint, onStatus }: { url: string; paint: TankPaint; onStatus: (status: ModelStatus) => void }) {
+  const app = useApp();
   const { asset, error } = useModel(url);
   const model = useRef<PlayCanvasEntity>(null);
   const calibrated = useRef(false);
+  const [ready, setReady] = useState(false);
 
   useEffect(() => {
     if (error) onStatus('error');
   }, [error, onStatus]);
+
+  useEffect(() => {
+    if (!ready || paint === 'factory' || !model.current) return;
+    const armor = model.current.findComponents('render').flatMap((render) => render.meshInstances)
+      .filter((mesh) => mesh.material && isPaintedArmor(mesh.material.name));
+    const original = armor[0]?.material;
+    if (!(original instanceof StandardMaterial)) return;
+
+    const material = original.clone();
+    material.diffuse.fromString(TANK_PAINTS[paint].colors[0]);
+    if (isFabricPaint(paint)) {
+      material.shaderChunksVersion = version.split('.').slice(0, 2).join('.');
+      const chunks = material.getShaderChunks(SHADERLANGUAGE_GLSL);
+      const albedo = fabricAlbedo(paint, (hex) => {
+        const color = new Color().fromString(hex).linear();
+        return [color.r, color.g, color.b];
+      });
+      chunks.set('litUserDeclarationVS', TANK_PAINT_VARYING);
+      chunks.set('litUserMainEndVS', 'vTankPaintPosition = vertex_position.xyz;');
+      chunks.set('diffusePS', `${TANK_PAINT_VARYING}\n${albedo}\nvoid getAlbedo() { dAlbedo = tankFabricAlbedo(); }`);
+    }
+    material.update();
+    const originals = armor.map((mesh) => mesh.material);
+    armor.forEach((mesh) => { mesh.material = material; });
+    let disposed = false;
+    const disposePaint = () => {
+      if (disposed) return;
+      disposed = true;
+      armor.forEach((mesh, i) => { mesh.material = originals[i]; });
+      material.destroy();
+    };
+    const beforeDeviceTeardown = app.once('destroy', disposePaint);
+    return () => {
+      beforeDeviceTeardown.off();
+      disposePaint();
+    };
+  }, [app, paint, ready]);
 
   useAppEvent('update', () => {
     const root = model.current;
@@ -127,14 +167,15 @@ function HangarTank({ url, onStatus }: { url: string; onStatus: (status: ModelSt
       -bounds.center.z * scale,
     );
     calibrated.current = true;
+    setReady(true);
     onStatus('ready');
   });
 
   return <Entity name="Hangar tank display" ref={model}>{asset && <Gltf asset={asset} />}</Entity>;
 }
 
-function HangarStage({ url, onStatus, touchGraphics }: {
-  url: string; onStatus: (status: ModelStatus) => void; touchGraphics: boolean;
+function HangarStage({ url, paint, onStatus, touchGraphics }: {
+  url: string; paint: TankPaint; onStatus: (status: ModelStatus) => void; touchGraphics: boolean;
 }) {
   const app = useApp();
   usePlayCanvasRenderBudget(2);
@@ -216,12 +257,12 @@ function HangarStage({ url, onStatus, touchGraphics }: {
           ))}
         </>
       )}
-      <HangarTank key={url} url={url} onStatus={onStatus} />
+      <HangarTank key={url} url={url} paint={paint} onStatus={onStatus} />
     </>
   );
 }
 
-export function HangarScene({ faction }: { faction: Faction }) {
+export function HangarScene({ faction, paint }: { faction: Faction; paint: TankPaint }) {
   const [touchGraphics] = useState(hasCoarsePointer);
   const url = BASE + (faction === 'soviet' ? TANK_SPECS.t34.url : TANK_SPECS.tiger1.url);
   const [result, setResult] = useState<{ url: string; status: ModelStatus }>();
@@ -248,7 +289,7 @@ export function HangarScene({ faction }: { faction: Faction }) {
         graphicsDeviceOptions={touchGraphics ? TOUCH_GRAPHICS_OPTIONS : GRAPHICS_OPTIONS}
         autoRender={!touchGraphics} maxDeltaTime={0.05} style={CANVAS_STYLE}
       >
-        <HangarStage url={url} onStatus={onStatus} touchGraphics={touchGraphics} />
+        <HangarStage url={url} paint={paint} onStatus={onStatus} touchGraphics={touchGraphics} />
       </Application>
       {status !== 'ready' && (
         <div className="hangar-loading-pill">

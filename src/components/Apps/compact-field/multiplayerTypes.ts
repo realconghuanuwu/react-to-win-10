@@ -78,6 +78,7 @@ export interface HitEventPacket {
   iz: number;
   isTracer: boolean;
   victimKind?: 'tank' | 'infantry';
+  trackBroken?: boolean;
 }
 
 export interface TreeKnockPacket {
