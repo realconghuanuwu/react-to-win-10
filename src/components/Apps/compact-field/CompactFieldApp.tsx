@@ -2218,7 +2218,7 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
                     <span className="artillery-side-label">AIRSTRIKE SPEC</span>
                     <ul className="artillery-spec-list">
                       <li>Tupolev Tu-2 Twin-Engine Bomber</li>
-                      <li>20 × Heavy Bombs (520 DMG = 2× Arty)</li>
+                      <li>20 × Heavy Bombs (1560 DMG)</li>
                       <li>Linear carpet bombing run</li>
                       <li>Friendly fire: OFF</li>
                     </ul>
