@@ -1,4 +1,4 @@
-import type { MatchHudSnapshot } from './compactFieldEngine';
+import { INFANTRY_ENABLED, type MatchHudSnapshot } from './compactFieldEngine';
 import { keyLabel, type Keybinds } from './keybinds';
 import { TANK_SPECS } from './tankActor';
 
@@ -9,12 +9,28 @@ interface Props {
 }
 
 const SHELL_NAMES = {
-  t34: '57mm ZIS-4 Armor-Piercing Shell',
-  tiger1: '88mm KwK36 Armor-Piercing Shell',
+  t34: {
+    ap: '57mm ZIS-4 AP Shell',
+    he: '57mm O-271U HE Shell',
+  },
+  is2: {
+    ap: '122mm BR-471 AP Shell',
+    he: '122mm OF-471 HE Shell',
+  },
+  pz4h: {
+    ap: '75mm PzGr 39 AP Shell',
+    he: '75mm Sprgr. L/4.5 HE Shell',
+  },
+  tiger1: {
+    ap: '88mm KwK36 AP Shell',
+    he: '88mm Sprgr. L/4.5 HE Shell',
+  },
 } as const;
 
 const TANK_ROLE_NAMES = {
   t34: 'T-34-57 Medium Tank',
+  is2: 'IS-2 (1944) Heavy Tank',
+  pz4h: 'Panzer IV H Medium Tank',
   tiger1: 'Tiger I Heavy Tank',
 } as const;
 
@@ -100,7 +116,14 @@ export function VehicleCombatHud({ hud, keybinds, touchMode }: Props) {
   }
 
   const tankSpec = TANK_SPECS[player.tankId];
+  const hasTurretMg = Boolean(tankSpec.turretMachineGunLabel);
+  const hasRearMg = Boolean(tankSpec.rearMachineGunArc);
+  const hasHullMg = Boolean(tankSpec.hullMachineGunArc);
+  const weaponCount = 2 + Number(hasTurretMg || hasRearMg) + Number(hasHullMg);
   const isCannon = aim.activeWeapon === 'cannon';
+  const isTurretMg = aim.activeWeapon === 'turret_mg';
+  const isRearMg = aim.activeWeapon === 'rear_mg';
+  const isHullMg = aim.activeWeapon === 'hull_mg';
   const reloading = player.reloadLeft > 0;
   const reloadRatio = player.reloadSeconds > 0
     ? 1 - Math.max(0, Math.min(1, player.reloadLeft / player.reloadSeconds))
@@ -116,7 +139,10 @@ export function VehicleCombatHud({ hud, keybinds, touchMode }: Props) {
     <div className="vehicle-combat-hud is-tank" aria-label="Tank combat HUD">
       {!touchMode && (
         <div className="vc-hints">
-          <div className="vc-hint-row"><span>Leave</span><kbd>{keyLabel(keybinds.tank.vehicle)}</kbd></div>
+          {INFANTRY_ENABLED && (
+            <div className="vc-hint-row"><span>Leave</span><kbd>{keyLabel(keybinds.tank.vehicle)}</kbd></div>
+          )}
+          <div className="vc-hint-row"><span>Switch AP/HE (Crate)</span><kbd>{keyLabel(keybinds.tank.switchAmmo)}</kbd></div>
           <div className="vc-hint-row"><span>Zoom</span><kbd>RMB</kbd></div>
           <div className="vc-hint-row"><span>Perspective</span><kbd>{keyLabel(keybinds.tank.view)}</kbd></div>
           <div className="vc-hint-row"><span>Chat / Radio</span><kbd>{keyLabel(keybinds.shared.chat)}</kbd><kbd>{keyLabel(keybinds.shared.radio)}</kbd></div>
@@ -161,42 +187,84 @@ export function VehicleCombatHud({ hud, keybinds, touchMode }: Props) {
           </div>
         )}
 
-        <div className={`vc-weapon-card${isCannon && player.barrelDamaged ? ' is-jammed' : ''}`}>
+        <div className={`vc-weapon-card${weaponCount >= 4 ? ' has-four-weapons' : weaponCount === 3 ? ' has-three-weapons' : ''}${isCannon && (player.barrelDamaged || player.ammoCount <= 0) ? ' is-jammed' : ''}`}>
           <div className="vc-weapon-tabs">
             <span className={isCannon ? 'active' : ''}>
               <kbd>{keyLabel(keybinds.tank.primary)}</kbd> CANNON
             </span>
-            <span className={!isCannon ? 'active' : ''}>
-              <kbd>{keyLabel(keybinds.tank.secondary)}</kbd> MG
+            <span className={aim.activeWeapon === 'coax' ? 'active' : ''}>
+              <kbd>{keyLabel(keybinds.tank.secondary)}</kbd> {tankSpec.machineGunShortLabel}
             </span>
+            {hasTurretMg && (
+              <span className={isTurretMg ? 'active' : ''}>
+                <kbd>{keyLabel(keybinds.tank.tertiary)}</kbd> COAX
+              </span>
+            )}
+            {hasRearMg && (
+              <span className={isRearMg ? 'active' : ''}>
+                <kbd>{keyLabel(keybinds.tank.tertiary)}</kbd> REAR MG
+              </span>
+            )}
+            {hasHullMg && (
+              <span className={isHullMg ? 'active' : ''}>
+                <kbd>{keyLabel(keybinds.tank.quaternary)}</kbd> BOW
+              </span>
+            )}
           </div>
 
           {isCannon ? (
             <>
               <div className="vc-weapon-main">
-                <svg className="vc-shell-svg" viewBox="0 0 68 20" width="58" height="18" aria-hidden="true">
-                  <path d="M6 6 H38 L56 10 L38 14 H6 Z" fill="currentColor" opacity="0.92" />
-                  <rect x="2" y="5.5" width="3" height="9" fill="currentColor" opacity="0.65" />
-                  <line x1="20" y1="6" x2="20" y2="14" stroke="#101419" strokeWidth="1.4" />
-                </svg>
+                <div className="vc-shell-visual">
+                  <span className={`vc-shell-badge is-${player.shellType}`}>
+                    {player.shellType.toUpperCase()}
+                  </span>
+                  <svg className="vc-shell-svg" viewBox="0 0 68 20" width="50" height="16" aria-hidden="true">
+                    {player.shellType === 'he' ? (
+                      <>
+                        <path d="M6 5 H36 Q52 5 60 10 Q52 15 36 15 H6 Z" fill="#ffb84d" opacity="0.95" />
+                        <rect x="2" y="5.5" width="3" height="9" fill="#ffd98a" opacity="0.7" />
+                        <rect x="24" y="5" width="5" height="10" fill="#d94e28" opacity="0.9" />
+                      </>
+                    ) : (
+                      <>
+                        <path d="M6 6 H38 L56 10 L38 14 H6 Z" fill="currentColor" opacity="0.92" />
+                        <rect x="2" y="5.5" width="3" height="9" fill="currentColor" opacity="0.65" />
+                        <line x1="20" y1="6" x2="20" y2="14" stroke="#101419" strokeWidth="1.4" />
+                      </>
+                    )}
+                  </svg>
+                </div>
                 <div className="vc-ammo-readout">
                   {player.barrelDamaged ? (
                     <strong className="is-bad">JAM</strong>
+                  ) : player.ammoCount <= 0 ? (
+                    <>
+                      <strong className="is-bad">0</strong>
+                      <small>/{player.maxAmmo}</small>
+                    </>
                   ) : reloading ? (
-                    <strong className="is-wait">{player.reloadLeft.toFixed(1)}s</strong>
+                    <>
+                      <strong className="is-wait">{player.reloadLeft.toFixed(1)}s</strong>
+                      <small>{player.ammoCount}/{player.maxAmmo}</small>
+                    </>
                   ) : (
                     <>
-                      <strong>1</strong>
-                      <small>/∞</small>
+                      <strong className={player.ammoCount <= 5 ? 'is-wait' : ''}>{player.ammoCount}</strong>
+                      <small>/{player.maxAmmo}</small>
                     </>
                   )}
                 </div>
               </div>
               <div className="vc-weapon-sub">
-                {player.barrelDamaged ? 'GUN BARREL DAMAGED' : SHELL_NAMES[player.tankId]}
+                {player.barrelDamaged
+                  ? 'GUN BARREL DAMAGED'
+                  : player.ammoCount <= 0
+                    ? 'OUT OF AMMO · RESUPPLY AT CRATE'
+                    : SHELL_NAMES[player.tankId][player.shellType]}
               </div>
               <div className="vc-progress-track">
-                <i style={{ width: `${player.barrelDamaged ? 0 : reloadRatio * 100}%` }} />
+                <i style={{ width: `${player.barrelDamaged || player.ammoCount <= 0 ? 0 : reloadRatio * 100}%` }} />
               </div>
             </>
           ) : (
@@ -215,7 +283,15 @@ export function VehicleCombatHud({ hud, keybinds, touchMode }: Props) {
                   </strong>
                 </div>
               </div>
-              <div className="vc-weapon-sub">7.62mm Coaxial Machine Gun</div>
+              <div className="vc-weapon-sub">
+                {isTurretMg
+                  ? (tankSpec.turretMachineGunLabel ?? '7.92mm Coaxial MG')
+                  : isRearMg
+                    ? (tankSpec.rearMachineGunLabel ?? '7.62mm Rear Turret MG')
+                    : isHullMg
+                      ? (tankSpec.hullMachineGunLabel ?? '7.92mm Bow Hull MG')
+                      : tankSpec.machineGunLabel}
+              </div>
               <div className="vc-progress-track is-heat">
                 <i style={{ width: `${Math.round(aim.coaxHeat * 100)}%` }} />
               </div>

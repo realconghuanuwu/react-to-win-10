@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import type { MatchHudSnapshot } from './compactFieldEngine';
-import { BASE_SAFEZONES, CAPTURE_ZONES, COMPOUND_BUILDINGS, DIRT_HALF_WIDTH, DIRT_SEGMENTS, FARMLAND_RECTS, getRoadCenterX, MAP_HALF, type Faction } from './worldMap';
+import { AMMO_CRATES, BASE_SAFEZONES, CAPTURE_ZONES, COMPOUND_BUILDINGS, DIRT_HALF_WIDTH, DIRT_SEGMENTS, FARMLAND_RECTS, getRoadCenterX, MAP_HALF, type Faction } from './worldMap';
 
 interface Props {
   hud: MatchHudSnapshot | null;
@@ -168,6 +168,21 @@ export function TacticalMinimap({
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText(zDef.id, x, y + 0.5 * scale);
+    }
+
+    // Ammo supply crates (A, B, C, D + own base)
+    for (const crate of AMMO_CRATES) {
+      if (crate.faction !== null && crate.faction !== playerFaction) continue;
+      const cx = worldToMap(crate.x, size);
+      const cy = worldToMap(crate.z, size);
+      const r = Math.max(2.6, 3.2 * scale);
+      ctx.fillStyle = '#1b2116';
+      ctx.fillRect(cx - r, cy - r, r * 2, r * 2);
+      ctx.strokeStyle = '#e5c85c';
+      ctx.lineWidth = Math.max(1, 1.1 * scale);
+      ctx.strokeRect(cx - r, cy - r, r * 2, r * 2);
+      ctx.fillStyle = '#e5c85c';
+      ctx.fillRect(cx - r * 0.45, cy - r * 0.45, r * 0.9, r * 0.9);
     }
 
     // Units (only allies and local player — enemies hidden)

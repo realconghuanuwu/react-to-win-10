@@ -11,12 +11,15 @@ import {
   GROUND_COVER_TINTS, grassShape, wheatShape, type FoliageShape, type GroundCoverItem,
 } from './natureLayout';
 import {
+  AMMO_CRATES,
+  AMMO_CRATE_RADIUS,
   BASE_BACK_X,
   BASE_CENTER_X,
   BASE_GATE_X,
   BASE_HALF_Z,
   BASE_PARK_X,
   COMPOUND_BUILDINGS,
+  getAmmoCrateColliders,
   getMilitaryBaseColliders,
   getCompoundBuildingColliders,
   getTerrainHeight,
@@ -25,6 +28,7 @@ import {
   ROAD_CURVE,
   SPAWN_POINTS,
   TERRAIN_SEGMENTS,
+  type AmmoCrateDef,
   type ObstacleCollider,
 } from './worldMap';
 
@@ -600,6 +604,7 @@ export interface SoftObstacleHit {
 
 export interface BattlefieldTerrain {
   setRuralBuildings: (pack: THREE.Object3D) => void;
+  setAmmoCrates: (template: THREE.Object3D, extraCrates?: ReadonlyArray<AmmoCrateDef>) => void;
   setRoadAnisotropy: (anisotropy: number) => void;
   colliders: ObstacleCollider[];
   queryColliders: (x: number, z: number, radius: number, out?: ObstacleCollider[]) => ObstacleCollider[];
@@ -647,17 +652,118 @@ const BUSH_VARIANTS = [
   ['Hazel', 'Bush1.glb'], ['Bush', 'Bush2.glb'], ['Scrub', 'Bush3.glb'],
 ] as const;
 
+function makeAmmoBadgeTexture(): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 128;
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = 'rgba(22, 27, 18, 0.86)';
+  ctx.beginPath();
+  ctx.roundRect(14, 24, 100, 80, 14);
+  ctx.fill();
+  ctx.lineWidth = 5;
+  ctx.strokeStyle = '#e5c85c';
+  ctx.stroke();
+
+  // Three stylized artillery shell silhouettes
+  ctx.fillStyle = '#e5c85c';
+  for (const cx of [40, 64, 88]) {
+    ctx.beginPath();
+    ctx.moveTo(cx, 38);
+    ctx.quadraticCurveTo(cx + 8, 48, cx + 8, 60);
+    ctx.lineTo(cx + 8, 76);
+    ctx.lineTo(cx - 8, 76);
+    ctx.lineTo(cx - 8, 60);
+    ctx.quadraticCurveTo(cx - 8, 48, cx, 38);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillRect(cx - 9, 79, 18, 5);
+  }
+  ctx.fillStyle = '#f2eed7';
+  ctx.font = 'bold 16px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('AMMO', 64, 95);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function placeAmmoCrates(
+  group: THREE.Group,
+  template: THREE.Object3D,
+  crates: ReadonlyArray<AmmoCrateDef>,
+) {
+  const ringGeo = new THREE.RingGeometry(AMMO_CRATE_RADIUS - 0.16, AMMO_CRATE_RADIUS, 44);
+  ringGeo.rotateX(-Math.PI / 2);
+  const ringMat = new THREE.MeshBasicMaterial({
+    color: '#e5c85c',
+    side: THREE.DoubleSide,
+    transparent: true,
+    opacity: 0.34,
+    depthWrite: false,
+  });
+  const badgeMat = new THREE.SpriteMaterial({
+    map: makeAmmoBadgeTexture(),
+    depthTest: true,
+    transparent: true,
+  });
+
+  for (const crate of crates) {
+    const depot = new THREE.Group();
+    const y = getTerrainHeight(crate.x, crate.z);
+    depot.position.set(crate.x, y, crate.z);
+
+    // Primary ammo crate + angled companion crate for a clear field supply depot silhouette
+    const mainCrate = template.clone(true);
+    mainCrate.scale.setScalar(1.18);
+    mainCrate.rotation.y = crate.rotY;
+    mainCrate.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) {
+        obj.castShadow = true;
+        obj.receiveShadow = true;
+      }
+    });
+    depot.add(mainCrate);
+
+    const topCrate = template.clone(true);
+    topCrate.scale.setScalar(0.92);
+    topCrate.position.set(0.06, 0.565, -0.02);
+    topCrate.rotation.y = crate.rotY + 0.14;
+    topCrate.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) {
+        obj.castShadow = true;
+        obj.receiveShadow = true;
+      }
+    });
+    depot.add(topCrate);
+
+    const ring = new THREE.Mesh(ringGeo, ringMat);
+    ring.position.set(0, 0.07, 0);
+    depot.add(ring);
+
+    const badge = new THREE.Sprite(badgeMat);
+    badge.position.set(0, 2.05, 0);
+    badge.scale.set(1.15, 1.15, 1.15);
+    depot.add(badge);
+
+    group.add(depot);
+  }
+}
+
 export function buildBattlefield(
   scene: THREE.Scene,
   signal: AbortSignal,
   occlusion: Pick<ReturnType<typeof createViewportOcclusion>, 'add' | 'markOccluders'>,
   onPlantKnocked?: (key: number, dirX: number, dirZ: number) => void,
 ): BattlefieldTerrain {
-  const colliders = getCompoundBuildingColliders();
+  const colliders = [...getCompoundBuildingColliders(), ...getAmmoCrateColliders()];
   const ruralBuildings = new THREE.Group();
   ruralBuildings.name = 'Rural buildings';
   const baseHangars = new THREE.Group();
   baseHangars.name = 'Base hangars';
+  const ammoCratesGroup = new THREE.Group();
+  ammoCratesGroup.name = 'Ammo crates';
   const root = new THREE.Group();
   const { mesh: terrainMesh, roadTexture } = buildTerrainMesh();
   let wasZoomed = false;
@@ -667,6 +773,7 @@ export function buildBattlefield(
     ruralBuildings,
     buildMilitaryBases(colliders),
     baseHangars,
+    ammoCratesGroup,
   );
   occlusion.markOccluders(root);
   root.add(utilityPoles.group);
@@ -1163,6 +1270,17 @@ export function buildBattlefield(
       placeRuralBuildings(ruralBuildings, baseHangars, pack);
       occlusion.markOccluders(ruralBuildings);
       occlusion.markOccluders(baseHangars);
+    },
+    setAmmoCrates(template, extraCrates) {
+      const all = extraCrates ? [...AMMO_CRATES, ...extraCrates] : AMMO_CRATES;
+      placeAmmoCrates(ammoCratesGroup, template, all);
+      if (extraCrates?.length) {
+        for (const extra of extraCrates) {
+          const c: ObstacleCollider = { x: extra.x, z: extra.z, radius: 0.85, height: 0.72 };
+          colliders.push(c);
+          colliderGrid.insert(c);
+        }
+      }
     },
     colliders,
     queryColliders: (x, z, radius, out) => colliderGrid.queryRadius(x, z, radius, out),

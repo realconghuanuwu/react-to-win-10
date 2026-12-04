@@ -30,10 +30,22 @@ import { createRenderBudget, hasCoarsePointer, renderPixelRatio, TOUCH_PIXEL_RAT
 import { createShellCraters } from './shellCraters';
 import { defaultGraphicsQuality, GRAPHICS_PRESETS, type GraphicsQuality } from './graphicsQuality';
 import { createTankSound } from './sound';
-import { RESPAWN_SECONDS, TANK_SPECS, TankActor, type ArmorZone, type TankClass, type TankId } from './tankActor';
+import {
+  getShellBallistics,
+  MAX_TANK_AMMO,
+  RESPAWN_SECONDS,
+  TANK_SPECS,
+  TankActor,
+  type ArmorZone,
+  type ShellType,
+  type TankClass,
+  type TankId,
+} from './tankActor';
 import { createTankWrecks } from './tankWrecks';
 import { buildBattlefield } from './terrain';
 import {
+  DEBUG_AMMO_CRATES,
+  findNearbyAmmoCrate,
   getCraterDepthAt,
   getTerrainHeight,
   getTerrainNormal,
@@ -47,12 +59,19 @@ import {
 
 import { pickAiTankPaint, type TankPaint } from './tankPaint';
 
-export type { TankId } from './tankActor';
+export type { ShellType, TankId } from './tankActor';
 export type { Faction } from './worldMap';
 export type { BattleSlot, FullSyncPacket, HitEventPacket, NetworkRole, RemoteClientInput, ShotFiredPacket, TreeKnockPacket, WorldStatePacket } from './multiplayerTypes';
 
 export type ViewMode = '3p' | '1p';
-export type WeaponSlot = 'cannon' | 'coax';
+export type WeaponSlot = 'cannon' | 'coax' | 'turret_mg' | 'rear_mg' | 'hull_mg';
+
+function isMachineGunSlot(slot: WeaponSlot): slot is 'coax' | 'turret_mg' | 'rear_mg' | 'hull_mg' {
+  return slot === 'coax' || slot === 'turret_mg' || slot === 'rear_mg' || slot === 'hull_mg';
+}
+
+/** Feature flag: temporarily disable infantry gameplay while focusing on tanks & vehicles. */
+export const INFANTRY_ENABLED = false;
 export type InfantryAimMode = 'noscope' | 'soft' | 'ads';
 export type MapMode = 'domination' | 'debug';
 export type DebugEnemyMode = 'idle' | 'patrol' | 'ai';
@@ -198,6 +217,13 @@ export interface MatchHudSnapshot {
     nearbyRepairTankLabel: string | null;
     repairSpeedMode: 'inside' | 'outside' | null;
     tankId: TankId;
+    shellType: ShellType;
+    ammoCount: number;
+    maxAmmo: number;
+    nearbyAmmoCrateLabel: string | null;
+    isResupplying: boolean;
+    ammoEmptySeq: number;
+    ammoNeedCrateSeq: number;
     smokeUsed: boolean;
     hp: number;
     maxHp: number;
@@ -206,6 +232,9 @@ export interface MatchHudSnapshot {
     alive: boolean;
     respawnTimer: number;
     kills: number;
+    deaths: number;
+    assists: number;
+    damageDealt: number;
     yaw: number;
     turretYaw: number;
     camYaw: number;
@@ -242,6 +271,7 @@ export interface MatchHudSnapshot {
 interface FieldOptions {
   viewport: HTMLDivElement;
   faction: Faction;
+  playerTankId?: TankId;
   tankPaints?: Readonly<Record<TankId, TankPaint>>;
   roomPaintSeed?: string;
   fpsLimit?: FpsLimit;
@@ -291,6 +321,7 @@ function disposeSceneResources(root: THREE.Object3D) {
 export function createCompactField({
   viewport,
   faction,
+  playerTankId: requestedTankId,
   tankPaints,
   roomPaintSeed,
   fpsLimit = DEFAULT_FPS_LIMIT,
@@ -336,6 +367,7 @@ export function createCompactField({
   let clientFireSeq = 0;
   let clientRepairSeq = 0;
   let clientSmokeSeq = 0;
+  let clientSwitchAmmoSeq = 0;
   let clientEnterExitSeq = 0;
   let clientJumpSeq = 0;
   let clientInputSeq = 0;
@@ -349,6 +381,8 @@ export function createCompactField({
   let lastSentSteer = 0;
   let lastSentFireSeq = 0;
   let lastSentRepairSeq = 0;
+  let lastSentSmokeSeq = 0;
+  let lastSentSwitchAmmoSeq = 0;
   let lastSentEnterExitSeq = 0;
   let lastSentJumpSeq = 0;
   let lastSentStance: InfantryStance = 'stand';
@@ -393,7 +427,10 @@ export function createCompactField({
   const wrecks = createTankWrecks(scene);
   wrecks.setSparkCount(graphics.wreckSparks);
   const smoke = createTankSmoke(scene);
-  const playerTankId: TankId = faction === 'soviet' ? 't34' : 'tiger1';
+  const playerTankId: TankId =
+    requestedTankId && TANK_SPECS[requestedTankId].faction === faction
+      ? requestedTankId
+      : (faction === 'soviet' ? 't34' : 'tiger1');
   const sound = createTankSound(playerTankId);
 
   const camera = new THREE.PerspectiveCamera(42, 1, 0.08, 460);
@@ -490,6 +527,11 @@ export function createCompactField({
   let lastHitSeq = 0;
   let barrelJamSeq = 0;
   let lastBarrelJamNotifyAt = 0;
+  let ammoEmptySeq = 0;
+  let lastAmmoEmptyNotifyAt = 0;
+  let ammoNeedCrateSeq = 0;
+  let lastAmmoNeedCrateNotifyAt = 0;
+  const extraAmmoCrates = mapMode === 'debug' ? DEBUG_AMMO_CRATES : undefined;
   let hudTimer = 0;
   let currentFps = 60;
   let fpsFrames = 0;
@@ -543,6 +585,8 @@ export function createCompactField({
   const hostLossTrackers = new Map<string, ReturnType<typeof createLossTracker>>();
   let killSeq = 1;
   const killfeed: KillfeedEntry[] = [];
+  const damageContributors = new Map<string, Set<TankActor>>();
+  let playerDamageDealt = 0;
   const activePopups: Array<{ id: number; worldPos: THREE.Vector3; amount: number; zone: ArmorZone; killed: boolean; age: number }> = [];
   let popupSeq = 1;
   const tmpPopupProj = new THREE.Vector3();
@@ -559,6 +603,7 @@ export function createCompactField({
     lastFireSeq: number;
     lastRepairSeq: number;
     lastSmokeSeq: number;
+    lastSwitchAmmoSeq: number;
     lastEnterExitSeq: number;
     lastJumpSeq: number;
     coaxCooldown: number;
@@ -582,6 +627,7 @@ export function createCompactField({
         lastFireSeq: 0,
         lastRepairSeq: 0,
         lastSmokeSeq: 0,
+        lastSwitchAmmoSeq: 0,
         lastEnterExitSeq: 0,
         lastJumpSeq: 0,
         coaxCooldown: 0,
@@ -600,6 +646,7 @@ export function createCompactField({
   }
 
   function ensureHumanInfantryForSlot(slot: BattleSlot): InfantryActor | undefined {
+    if (!INFANTRY_ENABLED) return undefined;
     if (slot.controller !== 'human' || !slot.peerId || !infantryTemplates) return undefined;
     const infId = `inf-${slot.peerId}`;
     const existing = infantryList.find((inf) => inf.id === infId || inf.peerId === slot.peerId);
@@ -645,6 +692,9 @@ export function createCompactField({
   }
 
   function isPlayerInTank(): boolean {
+    if (!INFANTRY_ENABLED) {
+      return Boolean(player && player.alive);
+    }
     return Boolean(localInfantry && localInfantry.inVehicleId !== null && player && player.alive);
   }
 
@@ -782,7 +832,7 @@ export function createCompactField({
   }
 
   function syncInfantryFromSnapshots(snaps: InfantryNetSnapshot[]) {
-    if (!infantryTemplates) return;
+    if (!INFANTRY_ENABLED || !infantryTemplates) return;
     const seen = new Set<string>();
     for (const snap of snaps) {
       seen.add(snap.id);
@@ -904,8 +954,16 @@ export function createCompactField({
     camera.updateProjectionMatrix();
   }
 
+  function getMaxAimPitch(): number {
+    if (isPlayerInTank() && player?.hasRoofMachineGun && activeWeapon === 'coax') {
+      return 1.24; // ~71 deg upward elevation for IS-2 roof AA DShK
+    }
+    return 0.58;
+  }
+
   function getLookDir(out: THREE.Vector3): THREE.Vector3 {
-    const effectivePitch = THREE.MathUtils.clamp(aimPitch + recoilPitchKick, -0.45, 0.65);
+    const maxPitch = getMaxAimPitch() + 0.07;
+    const effectivePitch = THREE.MathUtils.clamp(aimPitch + recoilPitchKick, -0.45, maxPitch);
     const cosP = Math.cos(effectivePitch);
     return out
       .set(-Math.cos(aimYaw) * cosP, Math.sin(effectivePitch), Math.sin(aimYaw) * cosP)
@@ -966,9 +1024,14 @@ export function createCompactField({
     }
 
     if (inTank && viewMode === '1p') {
-      // Keep the main cannon out of the first-person view while using the hull machine gun.
-      player.barrel.visible = activeWeapon === 'cannon';
-      player.turret.getWorldPosition(turretPosition);
+      // Keep the main cannon out of the first-person view while using roof/rear/hull machine guns.
+      player.barrel.visible = activeWeapon === 'cannon' || activeWeapon === 'turret_mg';
+      const roofPos = activeWeapon === 'coax' ? player.getRoofMgWorldPosition(turretPosition) : null;
+      const rearPos = activeWeapon === 'rear_mg' ? player.getRearMgWorldPosition(turretPosition) : null;
+      const hullPos = activeWeapon === 'hull_mg' ? player.getHullMgWorldPosition(turretPosition) : null;
+      if (!roofPos && !rearPos && !hullPos) {
+        player.turret.getWorldPosition(turretPosition);
+      }
 
       // Smoothly tilt FPV camera up-vector with hull slope like Delta Force (5:22), keeping foreground barrel steady
       hullUpVec.copy(worldUpVec).applyQuaternion(player.root.quaternion).normalize();
@@ -978,12 +1041,32 @@ export function createCompactField({
       rightVec.crossVectors(lookDirVec, fpvUp).normalize();
       upOffsetVec.crossVectors(rightVec, lookDirVec).normalize();
 
-      // Offset up and slightly left (-right) and back from turret pivot so 3D barrel sits in lower-right foreground
-      targetCamPos
-        .copy(turretPosition)
-        .addScaledVector(upOffsetVec, 0.36 + shakeY)
-        .addScaledVector(rightVec, -0.24 + shakeX)
-        .addScaledVector(lookDirVec, -0.18);
+      if (roofPos) {
+        // Rooftop AA gunner view slightly above and behind the pintle mount
+        targetCamPos
+          .copy(roofPos)
+          .addScaledVector(upOffsetVec, 0.16 + shakeY)
+          .addScaledVector(lookDirVec, -0.34);
+      } else if (rearPos) {
+        // Rear turret gunner port view looking outward from the rear ball mount
+        targetCamPos
+          .copy(rearPos)
+          .addScaledVector(upOffsetVec, 0.10 + shakeY)
+          .addScaledVector(lookDirVec, 0.22);
+      } else if (hullPos) {
+        // Bow gunner (driver-side) ball-mount MG view looking forward
+        targetCamPos
+          .copy(hullPos)
+          .addScaledVector(upOffsetVec, 0.14 + shakeY)
+          .addScaledVector(lookDirVec, 0.14);
+      } else {
+        // Offset up and slightly left (-right) and back from turret pivot so 3D barrel sits in lower-right foreground
+        targetCamPos
+          .copy(turretPosition)
+          .addScaledVector(upOffsetVec, 0.36 + shakeY)
+          .addScaledVector(rightVec, -0.24 + shakeX)
+          .addScaledVector(lookDirVec, -0.18);
+      }
 
       const posBlend = dt > 0 ? 1 - Math.exp(-26 * dt) : 1;
       camera.position.lerp(targetCamPos, posBlend);
@@ -1050,8 +1133,16 @@ export function createCompactField({
     const myAlive = myInf ? myInf.alive : player.alive;
     const myRespawn = myInf ? myInf.respawnTimer : player.respawnTimer;
     const myKills = myInf ? myInf.kills : player.kills;
+    const myDeaths = myInf ? myInf.deaths : player.deaths;
+    const myAssists = myInf ? myInf.assists : player.assists;
     const nearbyEnterTank = myInf && myInf.alive && !inTank ? findNearbyEnterableTank(myInf) : null;
     const nearbyRepairTank = myInf && myInf.alive && !inTank ? findNearbyRepairableTank(myInf) : null;
+    const nearbyAmmoCrate = inTank && player.alive
+      ? findNearbyAmmoCrate(player.pose.x, player.pose.z, player.faction, extraAmmoCrates)
+      : null;
+    const isResupplying = Boolean(
+      nearbyAmmoCrate && (player.ammoCount < MAX_TANK_AMMO || (player.smoke.used && player.smoke.exhaustAge === undefined)),
+    );
     const hudUnits: MinimapUnit[] = tanks.map((t) => ({
       id: t.id,
       faction: t.faction,
@@ -1192,6 +1283,13 @@ export function createCompactField({
         nearbyRepairTankLabel: nearbyRepairTank ? nearbyRepairTank.spec.label : null,
         repairSpeedMode,
         tankId: player.spec.id,
+        shellType: player.shellType,
+        ammoCount: player.ammoCount,
+        maxAmmo: MAX_TANK_AMMO,
+        nearbyAmmoCrateLabel: nearbyAmmoCrate ? nearbyAmmoCrate.label : null,
+        isResupplying,
+        ammoEmptySeq,
+        ammoNeedCrateSeq,
         smokeUsed: player.smoke.used,
         hp: player.hp,
         maxHp: player.spec.maxHp,
@@ -1200,6 +1298,9 @@ export function createCompactField({
         alive: myAlive,
         respawnTimer: myRespawn,
         kills: myKills,
+        deaths: myDeaths,
+        assists: myAssists,
+        damageDealt: playerDamageDealt,
         yaw: inTank ? player.pose.yaw : (myInf?.pose.yaw ?? player.pose.yaw),
         turretYaw: player.getTurretWorldYaw(),
         camYaw: aimYaw,
@@ -1273,6 +1374,8 @@ export function createCompactField({
     battlefield?.resetTrees();
     resetAiState();
     killfeed.length = 0;
+    damageContributors.clear();
+    playerDamageDealt = 0;
     activePopups.length = 0;
     for (const t of tanks) {
       syncTankPaint(t);
@@ -1282,7 +1385,7 @@ export function createCompactField({
       t.smoke.reset();
       t.spawn();
       const infOwner = infantryList.find((inf) => inf.assignedTankId === t.id);
-      t.occupiedBy = infOwner ? null : 'ai';
+      t.occupiedBy = INFANTRY_ENABLED ? (infOwner ? null : 'ai') : (t.isPlayer ? 'player' : 'ai');
     }
     for (const inf of infantryList) {
       inf.kills = 0;
@@ -1406,8 +1509,8 @@ export function createCompactField({
 
   function updateBarrelReadout() {
     if (!player) return;
-    const machineGun = activeWeapon === 'coax';
-    const machineGunAim = machineGun ? player.getMachineGunAim(aimPoint) : null;
+    const machineGun = isMachineGunSlot(activeWeapon);
+    const machineGunAim = machineGun ? player.getMachineGunAim(aimPoint, activeWeapon) : null;
     const muzzle = machineGunAim ?? player.getMuzzleWorld();
     barrelElevationDeg = Math.round(machineGun
       ? THREE.MathUtils.radToDeg(Math.asin(muzzle.direction.y)) : player.getBarrelElevationDeg());
@@ -1506,9 +1609,10 @@ export function createCompactField({
     muzzleSpeed: number,
     damage: number,
     isTracer: boolean,
+    shellType: ShellType = 'ap',
   ) {
     const visualOnly = networkRole === 'client';
-    shots.fire(origin, direction, muzzleSpeed, shooter.id, shooter.faction, damage, isTracer, visualOnly);
+    shots.fire(origin, direction, muzzleSpeed, shooter.id, shooter.faction, damage, isTracer, visualOnly, shellType);
     if (networkRole === 'host') {
       onHostShotFired?.({
         type: 'shot_fired',
@@ -1524,6 +1628,7 @@ export function createCompactField({
         muzzleSpeed,
         damage,
         isTracer,
+        shellType,
       });
     }
   }
@@ -1540,7 +1645,7 @@ export function createCompactField({
       ? (inTank ? Number(isPressed('KeyA')) - Number(isPressed('KeyD')) : Number(isPressed('KeyD')) - Number(isPressed('KeyA')))
       : 0;
     const fireCoaxHeld = inputActive && fireHeld && !winner && myAlive && (
-      inTank ? activeWeapon === 'coax' : localInfantry?.activeWeapon === 'rifle'
+      inTank ? isMachineGunSlot(activeWeapon) : localInfantry?.activeWeapon === 'rifle'
     );
     const myStance: InfantryStance = localInfantry?.stance ?? 'stand';
     const mySprint = Boolean(!inTank && canMove && (isPressed('ShiftLeft') || isPressed('ShiftRight')));
@@ -1551,6 +1656,8 @@ export function createCompactField({
       steer !== lastSentSteer ||
       clientFireSeq !== lastSentFireSeq ||
       clientRepairSeq !== lastSentRepairSeq ||
+      clientSmokeSeq !== lastSentSmokeSeq ||
+      clientSwitchAmmoSeq !== lastSentSwitchAmmoSeq ||
       clientEnterExitSeq !== lastSentEnterExitSeq ||
       clientJumpSeq !== lastSentJumpSeq ||
       myStance !== lastSentStance ||
@@ -1579,6 +1686,8 @@ export function createCompactField({
     lastSentSteer = steer;
     lastSentFireSeq = clientFireSeq;
     lastSentRepairSeq = clientRepairSeq;
+    lastSentSmokeSeq = clientSmokeSeq;
+    lastSentSwitchAmmoSeq = clientSwitchAmmoSeq;
     lastSentEnterExitSeq = clientEnterExitSeq;
     lastSentJumpSeq = clientJumpSeq;
     lastSentStance = myStance;
@@ -1602,6 +1711,7 @@ export function createCompactField({
       infantryWeapon: myInfWeapon,
       repairSeq: clientRepairSeq,
       smokeSeq: clientSmokeSeq,
+      switchAmmoSeq: clientSwitchAmmoSeq,
       enterExitSeq: clientEnterExitSeq,
       jumpSeq: clientJumpSeq,
       stance: myStance,
@@ -1623,8 +1733,20 @@ export function createCompactField({
       }
       return false;
     }
+    if (player.ammoCount <= 0) {
+      const now = performance.now();
+      if (now - lastAmmoEmptyNotifyAt > 450) {
+        lastAmmoEmptyNotifyAt = now;
+        ammoEmptySeq++;
+        emitHud();
+      }
+      return false;
+    }
 
     const { origin, direction } = player.getMuzzleWorld();
+    if (!player.consumeShell()) return false;
+    const shellType = player.shellType;
+    const ballistics = getShellBallistics(player.spec, shellType);
     player.reloadLeft = player.spec.reloadSeconds;
     player.triggerRecoil(1);
     recoilShake = 1.0;
@@ -1635,7 +1757,7 @@ export function createCompactField({
       flushClientInput(true);
     }
 
-    emitTankShot(player, origin, direction, player.spec.muzzleSpeed, player.spec.damage, false);
+    emitTankShot(player, origin, direction, ballistics.muzzleSpeed, ballistics.damage, false, shellType);
     sound.playFire();
     emitHud();
     return true;
@@ -1646,8 +1768,9 @@ export function createCompactField({
       return false;
     }
     if (domination.winner) return false;
+    if (!isMachineGunSlot(activeWeapon)) return false;
 
-    const muzzle = player.getMachineGunMuzzleWorld(aimPoint);
+    const muzzle = player.getMachineGunMuzzleWorld(aimPoint, activeWeapon);
     if (!muzzle) {
       sound.setCoaxFiring(false);
       return false;
@@ -1758,7 +1881,7 @@ export function createCompactField({
 
   function firePlayer() {
     if (!isPlayerInTank()) return fireInfantry();
-    if (activeWeapon === 'coax') return fireCoax();
+    if (isMachineGunSlot(activeWeapon)) return fireCoax();
     return fireCannon();
   }
 
@@ -1838,6 +1961,16 @@ export function createCompactField({
         tank?.deploySmoke();
       }
     }
+    const switchAmmoSeq = input?.switchAmmoSeq ?? 0;
+    if (switchAmmoSeq > runtime.lastSwitchAmmoSeq) {
+      runtime.lastSwitchAmmoSeq = switchAmmoSeq;
+      if (inf.alive && inf.inVehicleId !== null) {
+        const tank = tanks.find((t) => t.id === inf.inVehicleId && t.occupiedBy === inf.id);
+        if (tank && tank.alive && findNearbyAmmoCrate(tank.pose.x, tank.pose.z, tank.faction, extraAmmoCrates)) {
+          tank.switchShellType(tank.shellType === 'ap' ? 'he' : 'ap');
+        }
+      }
+    }
 
     if (!inf.alive) {
       if (input) {
@@ -1903,7 +2036,7 @@ export function createCompactField({
       } else if (inf.inVehicleId !== null) {
         const tank = tanks.find((t) => t.id === inf.inVehicleId);
         if (tank && tank.alive) {
-          const { duration } = getRepairDuration(tank, 4);
+          const { duration } = getRepairDuration(tank, 1);
           if (duration > 0) {
             runtime.repairTotal = duration;
             runtime.repairRemaining = duration;
@@ -2064,24 +2197,44 @@ export function createCompactField({
     tank.step(dt, throttle, steer, 0, -tank.barrel.rotation.z, queryCollidersWithWrecks, tanks);
 
     if (input) {
+      const switchAmmoSeq = input.switchAmmoSeq ?? 0;
+      if (switchAmmoSeq > runtime.lastSwitchAmmoSeq) {
+        runtime.lastSwitchAmmoSeq = switchAmmoSeq;
+        if (findNearbyAmmoCrate(tank.pose.x, tank.pose.z, tank.faction, extraAmmoCrates)) {
+          tank.switchShellType(tank.shellType === 'ap' ? 'he' : 'ap');
+        }
+      }
       const targetPt = new THREE.Vector3(input.aimX, input.aimY, input.aimZ);
-      if (input.activeWeapon === 'cannon' || input.fireSeq > runtime.lastFireSeq) {
+      const activeMgSlot = input.activeWeapon === 'rear_mg' && tank.hasRearMachineGun
+        ? 'rear_mg' as const
+        : input.activeWeapon === 'turret_mg' && tank.hasTurretCoaxMachineGun
+          ? 'turret_mg' as const
+          : input.activeWeapon === 'hull_mg' && tank.hasDedicatedHullMachineGun
+            ? 'hull_mg' as const
+            : input.activeWeapon === 'coax'
+              ? 'coax' as const
+              : null;
+      if (input.activeWeapon === 'cannon' || input.activeWeapon === 'turret_mg' || input.fireSeq > runtime.lastFireSeq) {
         tank.aimTurretAtWorldPoint(dt, targetPt);
       }
-      tank.aimMachineGunAtWorldPoint(dt, input.activeWeapon === 'coax' ? targetPt : null);
+      tank.aimMachineGunAtWorldPoint(dt, activeMgSlot ? targetPt : null, activeMgSlot ?? 'coax');
 
       if (input.fireSeq > runtime.lastFireSeq) {
         runtime.lastFireSeq = input.fireSeq;
-        if (tank.reloadLeft <= 0 && !tank.barrelDamaged && !domination.winner) {
+        if (tank.reloadLeft <= 0 && !tank.barrelDamaged && tank.ammoCount > 0 && !domination.winner) {
           const { origin, direction } = tank.getMuzzleWorld();
-          tank.reloadLeft = tank.spec.reloadSeconds;
-          tank.triggerRecoil(1);
-          emitTankShot(tank, origin, direction, tank.spec.muzzleSpeed, tank.spec.damage, false);
-          const sp = getSpatialAudio(origin);
-          sound.playFire(tank.spec.id, sp.distance, sp.pan);
+          if (tank.consumeShell()) {
+            const shellType = tank.shellType;
+            const ballistics = getShellBallistics(tank.spec, shellType);
+            tank.reloadLeft = tank.spec.reloadSeconds;
+            tank.triggerRecoil(1);
+            emitTankShot(tank, origin, direction, ballistics.muzzleSpeed, ballistics.damage, false, shellType);
+            const sp = getSpatialAudio(origin);
+            sound.playFire(tank.spec.id, sp.distance, sp.pan);
+          }
         }
-      } else if (input.activeWeapon === 'coax' && input.fireCoaxHeld && !runtime.coaxOverheated && runtime.coaxCooldown <= 0 && !domination.winner) {
-        const muzzle = tank.getMachineGunMuzzleWorld(targetPt);
+      } else if (activeMgSlot && input.fireCoaxHeld && !runtime.coaxOverheated && runtime.coaxCooldown <= 0 && !domination.winner) {
+        const muzzle = tank.getMachineGunMuzzleWorld(targetPt, activeMgSlot);
         if (!muzzle) return;
         const { origin, direction } = muzzle;
         const spread = 0.0055;
@@ -2180,7 +2333,10 @@ export function createCompactField({
         aimYaw = Math.atan2(Math.sin(aimYaw + yawDelta * aimFactor), Math.cos(aimYaw + yawDelta * aimFactor));
         aimPitch = THREE.MathUtils.lerp(aimPitch, targetAimPitch, aimFactor);
 
-        if (localInfantry && localInfantry.alive && !winner) {
+        const clientAlive = INFANTRY_ENABLED
+          ? Boolean(localInfantry && localInfantry.alive)
+          : Boolean(player && player.alive);
+        if (clientAlive && !winner) {
           const moveFwd = inputActive ? Number(isPressed('KeyW')) - Number(isPressed('KeyS')) : 0;
           const moveStrafe = inputActive ? Number(isPressed('KeyD')) - Number(isPressed('KeyA')) : 0;
           if ((moveFwd !== 0 || moveStrafe !== 0) && repairTotal > 0) {
@@ -2188,7 +2344,7 @@ export function createCompactField({
           }
 
           if (repairTotal > 0) {
-            if (repairSpeedMode === 'outside' && repairTargetTankId) {
+            if (repairSpeedMode === 'outside' && repairTargetTankId && localInfantry) {
               const rTarget = tanks.find((t) => t.id === repairTargetTankId);
               if (!rTarget || !rTarget.alive || Math.hypot(rTarget.pose.x - localInfantry.pose.x, rTarget.pose.z - localInfantry.pose.z) > 2.9) {
                 cancelRepair();
@@ -2201,7 +2357,7 @@ export function createCompactField({
             }
           }
 
-          if (localInfantry.inVehicleId === null) {
+          if (INFANTRY_ENABLED && localInfantry && localInfantry.inVehicleId === null) {
             localInfantry.isRepairingVisual = repairTotal > 0 && repairSpeedMode === 'outside';
             const sprintHeld = inputActive && (isPressed('ShiftLeft') || isPressed('ShiftRight'));
             const speed = localInfantry.step(dt, moveFwd, moveStrafe, aimYaw, sprintHeld, queryCollidersWithWrecks, tanks, infantryList);
@@ -2229,7 +2385,7 @@ export function createCompactField({
               fireInfantry();
             }
           } else if (player.alive) {
-            localInfantry.isRepairingVisual = false;
+            if (localInfantry) localInfantry.isRepairingVisual = false;
             const canDrive = inputActive && engineOn && fuelLevel > 0;
             const throttle = canDrive ? moveFwd : 0;
             const steer = canDrive ? Number(isPressed('KeyA')) - Number(isPressed('KeyD')) : 0;
@@ -2273,14 +2429,18 @@ export function createCompactField({
             camera.updateMatrixWorld();
             evaluateAimPoint(enemyRoots);
             const prevTurretYaw = player.turret.rotation.y;
-            if (activeWeapon === 'cannon') player.aimTurretAtWorldPoint(dt, aimPoint);
-            player.aimMachineGunAtWorldPoint(dt, activeWeapon === 'coax' ? aimPoint : null);
+            if (activeWeapon === 'cannon' || activeWeapon === 'turret_mg') player.aimTurretAtWorldPoint(dt, aimPoint);
+            player.aimMachineGunAtWorldPoint(
+              dt,
+              isMachineGunSlot(activeWeapon) ? aimPoint : null,
+              isMachineGunSlot(activeWeapon) ? activeWeapon : 'coax',
+            );
             const turretTurnRatio = dt > 0
               ? Math.min(1, Math.abs(player.turret.rotation.y - prevTurretYaw) / (player.spec.turretTurnSpeed * dt + 1e-5))
               : 0;
             sound.updateTurret(turretTurnRatio);
 
-            if (inputActive && fireHeld && activeWeapon === 'coax') {
+            if (inputActive && fireHeld && isMachineGunSlot(activeWeapon)) {
               if (!fireCoax() && coaxOverheated) {
                 sound.setCoaxFiring(false);
               }
@@ -2331,9 +2491,9 @@ export function createCompactField({
           tanks,
           queryCollidersWithWrecks,
           undefined,
-          (pos, isTracer) => {
+          (pos, isTracer, shellType) => {
             if (!isTracer) {
-              craters?.spawn(pos);
+              craters?.spawn(pos, shellType === 'he' ? 1.45 : 1);
               const sp = getSpatialAudio(pos);
               sound.playGroundExplosion(sp.distance, sp.pan);
             }
@@ -2395,7 +2555,10 @@ export function createCompactField({
       aimPitch = THREE.MathUtils.lerp(aimPitch, targetAimPitch, aimFactor);
 
       // 1. Player infantry / tank step + repair + 2-axis stabilized turret aim
-      if (localInfantry && localInfantry.alive) {
+      const localAlive = INFANTRY_ENABLED
+        ? Boolean(localInfantry && localInfantry.alive)
+        : Boolean(player && player.alive);
+      if (localAlive) {
         const moveFwd = inputActive ? Number(isPressed('KeyW')) - Number(isPressed('KeyS')) : 0;
         const moveStrafe = inputActive ? Number(isPressed('KeyD')) - Number(isPressed('KeyA')) : 0;
         if ((moveFwd !== 0 || moveStrafe !== 0) && repairTotal > 0) {
@@ -2404,7 +2567,7 @@ export function createCompactField({
 
         if (repairTotal > 0) {
           const rTarget = repairTargetTankId ? tanks.find((t) => t.id === repairTargetTankId) : player;
-          if (!rTarget || !rTarget.alive || (repairSpeedMode === 'outside' && Math.hypot(rTarget.pose.x - localInfantry.pose.x, rTarget.pose.z - localInfantry.pose.z) > 2.9)) {
+          if (!rTarget || !rTarget.alive || (repairSpeedMode === 'outside' && localInfantry && Math.hypot(rTarget.pose.x - localInfantry.pose.x, rTarget.pose.z - localInfantry.pose.z) > 2.9)) {
             cancelRepair();
           } else {
             repairRemaining = Math.max(0, repairRemaining - dt);
@@ -2422,7 +2585,7 @@ export function createCompactField({
           }
         }
 
-        if (localInfantry.inVehicleId === null) {
+        if (INFANTRY_ENABLED && localInfantry && localInfantry.inVehicleId === null) {
           localInfantry.isRepairingVisual = repairTotal > 0 && repairSpeedMode === 'outside';
           const sprintHeld = inputActive && (isPressed('ShiftLeft') || isPressed('ShiftRight'));
           const speed = localInfantry.step(dt, moveFwd, moveStrafe, aimYaw, sprintHeld, battlefield.queryColliders, tanks, infantryList);
@@ -2448,7 +2611,7 @@ export function createCompactField({
             fireInfantry();
           }
         } else if (player.alive) {
-          localInfantry.isRepairingVisual = false;
+          if (localInfantry) localInfantry.isRepairingVisual = false;
           const canDrive = inputActive && engineOn && fuelLevel > 0;
           const throttle = canDrive ? moveFwd : 0;
           const steer = canDrive ? Number(isPressed('KeyA')) - Number(isPressed('KeyD')) : 0;
@@ -2460,8 +2623,10 @@ export function createCompactField({
           const prevHullYaw = player.pose.yaw;
           const speed = player.step(dt, throttle, steer, 0, -player.barrel.rotation.z, battlefield.queryColliders, tanks);
           const hullDeltaYaw = player.pose.yaw - prevHullYaw;
-          localInfantry.pose.x = player.pose.x;
-          localInfantry.pose.z = player.pose.z;
+          if (localInfantry) {
+            localInfantry.pose.x = player.pose.x;
+            localInfantry.pose.z = player.pose.z;
+          }
 
           if (locksOn) {
             targetAimYaw += hullDeltaYaw;
@@ -2473,14 +2638,18 @@ export function createCompactField({
           camera.updateMatrixWorld();
           evaluateAimPoint(enemyRoots);
           const prevTurretYaw = player.turret.rotation.y;
-          if (activeWeapon === 'cannon') player.aimTurretAtWorldPoint(dt, aimPoint);
-          player.aimMachineGunAtWorldPoint(dt, activeWeapon === 'coax' ? aimPoint : null);
+          if (activeWeapon === 'cannon' || activeWeapon === 'turret_mg') player.aimTurretAtWorldPoint(dt, aimPoint);
+          player.aimMachineGunAtWorldPoint(
+            dt,
+            isMachineGunSlot(activeWeapon) ? aimPoint : null,
+            isMachineGunSlot(activeWeapon) ? activeWeapon : 'coax',
+          );
           const turretTurnRatio = dt > 0
             ? Math.min(1, Math.abs(player.turret.rotation.y - prevTurretYaw) / (player.spec.turretTurnSpeed * dt + 1e-5))
             : 0;
           sound.updateTurret(turretTurnRatio);
 
-          if (inputActive && fireHeld && activeWeapon === 'coax') {
+          if (inputActive && fireHeld && isMachineGunSlot(activeWeapon)) {
             if (!fireCoax() && coaxOverheated) {
               sound.setCoaxFiring(false);
             }
@@ -2544,7 +2713,7 @@ export function createCompactField({
       if (mapMode === 'debug') debugElapsed += dt;
       for (let botIdx = 0; botIdx < tanks.length; botIdx++) {
         const bot = tanks[botIdx];
-        if (bot === player && (localInfantry?.inVehicleId === bot.id || bot.occupiedBy === null)) {
+        if (bot === player && (!INFANTRY_ENABLED || localInfantry?.inVehicleId === bot.id || bot.occupiedBy === null)) {
           continue;
         }
         if (bot.occupiedBy === null) {
@@ -2570,13 +2739,28 @@ export function createCompactField({
         const cmd = computeAiCommand(bot, dt, domination.zones, tanks, queryCollidersWithWrecks, infantryList, smoke.blocksSight);
         bot.step(dt, cmd.throttle, cmd.steer, cmd.yawChange, cmd.nextPitch, battlefield.queryColliders, tanks);
         if (cmd.smoke) bot.deploySmoke();
-        if (cmd.fire && bot.alive && bot.reloadLeft <= 0 && !bot.barrelDamaged) {
+        if (cmd.fire && bot.alive && bot.reloadLeft <= 0 && !bot.barrelDamaged && bot.ammoCount > 0) {
           const { origin, direction } = bot.getMuzzleWorld();
-          bot.reloadLeft = bot.spec.reloadSeconds;
-          bot.triggerRecoil(0.9);
-          emitTankShot(bot, origin, direction, bot.spec.muzzleSpeed, bot.spec.damage, false);
-          const sp = getSpatialAudio(origin);
-          sound.playFire(bot.spec.id, sp.distance, sp.pan);
+          if (bot.consumeShell()) {
+            const shellType = bot.shellType;
+            const ballistics = getShellBallistics(bot.spec, shellType);
+            bot.reloadLeft = bot.spec.reloadSeconds;
+            bot.triggerRecoil(0.9);
+            emitTankShot(bot, origin, direction, ballistics.muzzleSpeed, ballistics.damage, false, shellType);
+            const sp = getSpatialAudio(origin);
+            sound.playFire(bot.spec.id, sp.distance, sp.pan);
+          }
+        }
+      }
+
+      // 2a. Ammo crate auto-resupply (refill shells up to 30 + replenish smoke)
+      for (const tank of tanks) {
+        if (!tank.alive) continue;
+        if (findNearbyAmmoCrate(tank.pose.x, tank.pose.z, tank.faction, extraAmmoCrates)) {
+          const { ammoAdded, smokeRestored } = tank.resupplyFromCrate(dt);
+          if (tank === player && (ammoAdded > 0 || smokeRestored)) {
+            sound.playReload();
+          }
         }
       }
 
@@ -2590,9 +2774,29 @@ export function createCompactField({
         queryCollidersWithWrecks,
         (hit) => {
           const attacker = tanks.find((t) => t.id === hit.attackerId);
+          if (hit.damage > 0) {
+            if (attacker) {
+              let contributors = damageContributors.get(hit.victim.id);
+              if (!contributors) {
+                contributors = new Set();
+                damageContributors.set(hit.victim.id, contributors);
+              }
+              contributors.add(attacker);
+            }
+            if (hit.attackerId === player?.id || (localInfantry !== undefined && hit.attackerId === localInfantry.id)) {
+              playerDamageDealt += hit.damage;
+            }
+          }
           if (hit.killed) {
             if (attacker) attacker.kills++;
             hit.victim.deaths++;
+            const contributors = damageContributors.get(hit.victim.id);
+            if (contributors) {
+              for (const helper of contributors) {
+                if (helper !== attacker) helper.assists++;
+              }
+              damageContributors.delete(hit.victim.id);
+            }
             wrecks.spawn(hit.victim);
             if (hit.victim.occupiedBy) {
               const driver = infantryList.find((inf) => inf.id === hit.victim.occupiedBy || inf.inVehicleId === hit.victim.id);
@@ -2691,9 +2895,9 @@ export function createCompactField({
             sound.playHit(hitVol, hit.isTracer, soundDist, soundPan);
           }
         },
-        (pos, isTracer) => {
+        (pos, isTracer, shellType) => {
           if (!isTracer) {
-            craters?.spawn(pos);
+            craters?.spawn(pos, shellType === 'he' ? 1.45 : 1);
             const sp = getSpatialAudio(pos);
             sound.playGroundExplosion(sp.distance, sp.pan);
           }
@@ -2806,7 +3010,8 @@ export function createCompactField({
     });
     updateRoadAnisotropy();
 
-    onLoadProgress?.(28, 'Loading vehicles, infantry & buildings (0/8)...');
+    const totalModels = INFANTRY_ENABLED ? 11 : 6;
+    onLoadProgress?.(28, `Loading vehicles & buildings (0/${totalModels})...`);
     await nextFrame();
     if (controller.signal.aborted) return;
 
@@ -2816,37 +3021,45 @@ export function createCompactField({
       const gltf = await loadModel(url);
       loadedModels++;
       if (!controller.signal.aborted) {
-        onLoadProgress?.(28 + Math.round((loadedModels / 8) * 50), `Loading 3D assets (${loadedModels}/8)...`);
+        onLoadProgress?.(28 + Math.round((loadedModels / totalModels) * 50), `Loading 3D assets (${loadedModels}/${totalModels})...`);
       }
       return gltf;
     };
 
-    const [t34Gltf, tigerGltf, azusaGltf, koharuGltf, ak47Gltf, m4a1Gltf, at4Gltf, ruralGltf] = await Promise.all([
+    const [t34Gltf, is2Gltf, pz4hGltf, tigerGltf, ruralGltf, ammoCrateGltf] = await Promise.all([
       trackLoad(`${base}${TANK_SPECS.t34.url}`),
+      trackLoad(`${base}${TANK_SPECS.is2.url}`),
+      trackLoad(`${base}${TANK_SPECS.pz4h.url}`),
       trackLoad(`${base}${TANK_SPECS.tiger1.url}`),
-      trackLoad(`${base}${INFANTRY_SPECS.azusa.url}`),
-      trackLoad(`${base}${INFANTRY_SPECS.koharu.url}`),
-      trackLoad(`${base}${INFANTRY_WEAPON_URLS.ak47}`),
-      trackLoad(`${base}${INFANTRY_WEAPON_URLS.m4a1}`),
-      trackLoad(`${base}${INFANTRY_WEAPON_URLS.at4}`),
       trackLoad(`${base}assets/compact-field/rural-buildings.glb`),
+      trackLoad(`${base}assets/compact-field/ammo-crate.glb`),
     ]);
+    if (INFANTRY_ENABLED) {
+      const [azusaGltf, koharuGltf, ak47Gltf, m4a1Gltf, at4Gltf] = await Promise.all([
+        trackLoad(`${base}${INFANTRY_SPECS.azusa.url}`),
+        trackLoad(`${base}${INFANTRY_SPECS.koharu.url}`),
+        trackLoad(`${base}${INFANTRY_WEAPON_URLS.ak47}`),
+        trackLoad(`${base}${INFANTRY_WEAPON_URLS.m4a1}`),
+        trackLoad(`${base}${INFANTRY_WEAPON_URLS.at4}`),
+      ]);
+      infantryTemplates = { azusa: azusaGltf, koharu: koharuGltf };
+      weaponTemplates = { ak47: ak47Gltf, m4a1: m4a1Gltf, at4: at4Gltf };
+    }
     if (controller.signal.aborted) return;
 
     battlefield.setRuralBuildings(ruralGltf.scene.clone(true));
-    onLoadProgress?.(82, 'Deploying tanks & infantry...');
+    battlefield.setAmmoCrates(ammoCrateGltf.scene, extraAmmoCrates);
+    onLoadProgress?.(82, INFANTRY_ENABLED ? 'Deploying tanks & infantry...' : 'Deploying armored units...');
     await nextFrame();
     if (controller.signal.aborted) return;
 
-    const templates: Record<TankId, GLTF> = { t34: t34Gltf, tiger1: tigerGltf };
-    infantryTemplates = { azusa: azusaGltf, koharu: koharuGltf };
-    weaponTemplates = { ak47: ak47Gltf, m4a1: m4a1Gltf, at4: at4Gltf };
-    wrecks.setTemplates(t34Gltf, tigerGltf);
+    const templates: Record<TankId, GLTF> = { t34: t34Gltf, is2: is2Gltf, pz4h: pz4hGltf, tiger1: tigerGltf };
+    wrecks.setTemplates(t34Gltf, is2Gltf, pz4hGltf, tigerGltf);
 
     if (mapMode === 'debug') {
-      const playerSpec = faction === 'soviet' ? TANK_SPECS.t34 : TANK_SPECS.tiger1;
+      const playerSpec = TANK_SPECS[playerTankId];
       const enemyFaction: Faction = faction === 'soviet' ? 'germany' : 'soviet';
-      const enemySpec = enemyFaction === 'soviet' ? TANK_SPECS.t34 : TANK_SPECS.tiger1;
+      const enemySpec = enemyFaction === 'soviet' ? TANK_SPECS.is2 : TANK_SPECS.tiger1;
 
       const playerActor = new TankActor(
         `${faction}-debug-player`,
@@ -2856,28 +3069,30 @@ export function createCompactField({
         true,
         0,
       );
-      playerActor.occupiedBy = null;
+      playerActor.occupiedBy = INFANTRY_ENABLED ? null : 'player';
       playerActor.setCustomSpawn(-14, -10, Math.PI);
       tanks.push(playerActor);
       scene.add(playerActor.root);
       player = playerActor;
 
-      const infSpecId: InfantryId = faction === 'soviet' ? 'azusa' : 'koharu';
-      const playerInf = new InfantryActor(
-        `${faction}-debug-infantry`,
-        `You (${INFANTRY_SPECS[infSpecId].label})`,
-        INFANTRY_SPECS[infSpecId],
-        infantryTemplates[infSpecId],
-        true,
-        0,
-        playerActor.id,
-        null,
-        weaponTemplates ?? undefined,
-      );
-      playerInf.setCustomSpawn(-14, -10, Math.PI);
-      infantryList.push(playerInf);
-      scene.add(playerInf.root);
-      localInfantry = playerInf;
+      if (INFANTRY_ENABLED && infantryTemplates) {
+        const infSpecId: InfantryId = faction === 'soviet' ? 'azusa' : 'koharu';
+        const playerInf = new InfantryActor(
+          `${faction}-debug-infantry`,
+          `You (${INFANTRY_SPECS[infSpecId].label})`,
+          INFANTRY_SPECS[infSpecId],
+          infantryTemplates[infSpecId],
+          true,
+          0,
+          playerActor.id,
+          null,
+          weaponTemplates ?? undefined,
+        );
+        playerInf.setCustomSpawn(-14, -10, Math.PI);
+        infantryList.push(playerInf);
+        scene.add(playerInf.root);
+        localInfantry = playerInf;
+      }
 
       const targets: ReadonlyArray<{ id: string; label: string; x: number; z: number; yaw: number; spec: typeof enemySpec }> = [
         { id: 'debug-target-front', label: `${enemySpec.label} (Front)`, x: 12, z: -10, yaw: 0, spec: enemySpec },
@@ -2899,87 +3114,103 @@ export function createCompactField({
         scene.add(actor.root);
       });
     } else if (networkRole === 'offline') {
-      // Single Player: Spawn 4 Soviet (T-34-57) + 4 Germany (Tiger I)
+      // Single Player: Spawn 4 Soviet (T-34-57 & IS-2) + 4 Germany (Tiger I)
       for (let i = 0; i < 4; i++) {
         const isSovietPlayer = faction === 'soviet' && i === 0;
+        const sovietSpecId: TankId = isSovietPlayer
+          ? playerTankId
+          : (i === 1 ? 'is2' : 't34');
+        const sovietSpec = TANK_SPECS[sovietSpecId];
         const sovietActor = new TankActor(
           `soviet-${i}`,
-          isSovietPlayer ? 'You (T-34-57)' : `T-34-57 #${i + 1}`,
-          TANK_SPECS.t34,
-          templates.t34,
+          isSovietPlayer ? `You (${sovietSpec.label})` : `${sovietSpec.label} #${i + 1}`,
+          sovietSpec,
+          templates[sovietSpecId],
           isSovietPlayer,
           i,
         );
         tanks.push(sovietActor);
         scene.add(sovietActor.root);
         if (isSovietPlayer) {
-          sovietActor.occupiedBy = null;
+          sovietActor.occupiedBy = INFANTRY_ENABLED ? null : 'player';
           player = sovietActor;
-          const playerInf = new InfantryActor(
-            'soviet-inf-0',
-            'You (Azusa)',
-            INFANTRY_SPECS.azusa,
-            infantryTemplates.azusa,
-            true,
-            i,
-            sovietActor.id,
-            null,
-            weaponTemplates ?? undefined,
-          );
-          infantryList.push(playerInf);
-          scene.add(playerInf.root);
-          localInfantry = playerInf;
+          if (INFANTRY_ENABLED && infantryTemplates) {
+            const playerInf = new InfantryActor(
+              'soviet-inf-0',
+              'You (Azusa)',
+              INFANTRY_SPECS.azusa,
+              infantryTemplates.azusa,
+              true,
+              i,
+              sovietActor.id,
+              null,
+              weaponTemplates ?? undefined,
+            );
+            infantryList.push(playerInf);
+            scene.add(playerInf.root);
+            localInfantry = playerInf;
+          }
         }
 
         const isGermanyPlayer = faction === 'germany' && i === 0;
+        const germanySpecId: TankId = isGermanyPlayer
+          ? playerTankId
+          : (i < 2 ? 'tiger1' : 'pz4h');
+        const germanySpec = TANK_SPECS[germanySpecId];
         const germanyActor = new TankActor(
           `germany-${i}`,
-          isGermanyPlayer ? 'You (Tiger I)' : `Tiger I #${i + 1}`,
-          TANK_SPECS.tiger1,
-          templates.tiger1,
+          isGermanyPlayer ? `You (${germanySpec.label})` : `${germanySpec.label} #${i + 1}`,
+          germanySpec,
+          templates[germanySpecId],
           isGermanyPlayer,
           i,
         );
         tanks.push(germanyActor);
         scene.add(germanyActor.root);
         if (isGermanyPlayer) {
-          germanyActor.occupiedBy = null;
+          germanyActor.occupiedBy = INFANTRY_ENABLED ? null : 'player';
           player = germanyActor;
-          const playerInf = new InfantryActor(
-            'germany-inf-0',
-            'You (Koharu)',
-            INFANTRY_SPECS.koharu,
-            infantryTemplates.koharu,
-            true,
-            i,
-            germanyActor.id,
-            null,
-            weaponTemplates ?? undefined,
-          );
-          infantryList.push(playerInf);
-          scene.add(playerInf.root);
-          localInfantry = playerInf;
+          if (INFANTRY_ENABLED && infantryTemplates) {
+            const playerInf = new InfantryActor(
+              'germany-inf-0',
+              'You (Koharu)',
+              INFANTRY_SPECS.koharu,
+              infantryTemplates.koharu,
+              true,
+              i,
+              germanyActor.id,
+              null,
+              weaponTemplates ?? undefined,
+            );
+            infantryList.push(playerInf);
+            scene.add(playerInf.root);
+            localInfantry = playerInf;
+          }
         }
       }
     } else {
-      // Multiplayer 6v6: Spawn 6 Soviet (T-34-57) + 6 Germany (Tiger I) = 12 slots
+      // Multiplayer 6v6: Spawn 6 Soviet (2 IS-2 Heavy + 4 T-34-57) + 6 Germany (Tiger I) = 12 slots
       for (let i = 0; i < 6; i++) {
+        const sovietSpecId: TankId = i < 2 ? 'is2' : 't34';
+        const sovietSpec = TANK_SPECS[sovietSpecId];
         const sovietActor = new TankActor(
           `soviet-${i}`,
-          `T-34-57 Bot #${i + 1}`,
-          TANK_SPECS.t34,
-          templates.t34,
+          `${sovietSpec.label} Bot #${i + 1}`,
+          sovietSpec,
+          templates[sovietSpecId],
           false,
           i,
         );
         tanks.push(sovietActor);
         scene.add(sovietActor.root);
 
+        const germanySpecId: TankId = i < 2 ? 'tiger1' : 'pz4h';
+        const germanySpec = TANK_SPECS[germanySpecId];
         const germanyActor = new TankActor(
           `germany-${i}`,
-          `Tiger I Bot #${i + 1}`,
-          TANK_SPECS.tiger1,
-          templates.tiger1,
+          `${germanySpec.label} Bot #${i + 1}`,
+          germanySpec,
+          templates[germanySpecId],
           false,
           i,
         );
@@ -3062,6 +3293,7 @@ export function createCompactField({
       clientFireSeq = Math.max(clientFireSeq, packet.self.fireSeq);
       clientRepairSeq = Math.max(clientRepairSeq, packet.self.repairSeq);
       clientSmokeSeq = Math.max(clientSmokeSeq, packet.self.smokeSeq ?? 0);
+      clientSwitchAmmoSeq = Math.max(clientSwitchAmmoSeq, packet.self.switchAmmoSeq ?? 0);
       clientEnterExitSeq = Math.max(clientEnterExitSeq, packet.self.enterExitSeq ?? 0);
       fuelLevel = packet.self.fuel;
     }
@@ -3148,7 +3380,7 @@ export function createCompactField({
           : (viewMode === '1p' ? 0.0036 : 0.0044);
       }
       targetAimYaw = Math.atan2(Math.sin(targetAimYaw - cdx * sens), Math.cos(targetAimYaw - cdx * sens));
-      targetAimPitch = THREE.MathUtils.clamp(targetAimPitch - cdy * sens, -0.36, 0.58);
+      targetAimPitch = THREE.MathUtils.clamp(targetAimPitch - cdy * sens, -0.36, getMaxAimPitch());
     },
     togglePerspective() {
       if (!isActive()) return viewMode;
@@ -3262,12 +3494,25 @@ export function createCompactField({
         }
         return;
       }
-      if (activeWeapon === slot) return;
-      activeWeapon = slot;
-      if (slot !== 'coax') sound.setCoaxFiring(false);
+      let resolvedSlot = slot;
+      if (resolvedSlot === 'turret_mg' && !player?.hasTurretCoaxMachineGun) {
+        if (player?.hasRearMachineGun) resolvedSlot = 'rear_mg';
+        else return;
+      }
+      if (resolvedSlot === 'rear_mg' && !player?.hasRearMachineGun) {
+        if (player?.hasTurretCoaxMachineGun) resolvedSlot = 'turret_mg';
+        else return;
+      }
+      if (resolvedSlot === 'hull_mg' && !player?.hasDedicatedHullMachineGun) return;
+      if (activeWeapon === resolvedSlot) return;
+      activeWeapon = resolvedSlot;
+      targetAimPitch = THREE.MathUtils.clamp(targetAimPitch, -0.36, getMaxAimPitch());
+      aimPitch = THREE.MathUtils.clamp(aimPitch, -0.36, getMaxAimPitch());
+      if (!isMachineGunSlot(resolvedSlot)) sound.setCoaxFiring(false);
       emitHud();
     },
     jumpInfantry() {
+      if (!INFANTRY_ENABLED) return;
       if (!localInfantry || !localInfantry.alive || localInfantry.inVehicleId !== null || !isActive()) return;
       cancelRepair();
       localInfantry.triggerJump();
@@ -3278,6 +3523,7 @@ export function createCompactField({
       emitHud();
     },
     toggleProne() {
+      if (!INFANTRY_ENABLED) return;
       if (!localInfantry || !localInfantry.alive || localInfantry.inVehicleId !== null || !isActive()) return;
       cancelRepair();
       localInfantry.toggleProne();
@@ -3285,6 +3531,7 @@ export function createCompactField({
       emitHud();
     },
     toggleEnterExitVehicle() {
+      if (!INFANTRY_ENABLED) return;
       if (!localInfantry || !localInfantry.alive || !isActive()) return;
       if (domination.winner) return;
 
@@ -3342,8 +3589,33 @@ export function createCompactField({
         player.deploySmoke();
       }
     },
+    switchAmmo(): boolean {
+      if (!player || !isPlayerInTank() || !isActive() || document.hidden || domination.winner) return false;
+      const crate = findNearbyAmmoCrate(player.pose.x, player.pose.z, player.faction, extraAmmoCrates);
+      if (!crate) {
+        const now = performance.now();
+        if (now - lastAmmoNeedCrateNotifyAt > 450) {
+          lastAmmoNeedCrateNotifyAt = now;
+          ammoNeedCrateSeq++;
+          emitHud();
+        }
+        return false;
+      }
+      const nextShell: ShellType = player.shellType === 'ap' ? 'he' : 'ap';
+      player.switchShellType(nextShell);
+      sound.playReload();
+      if (networkRole === 'client') {
+        clientSwitchAmmoSeq++;
+        optimisticFireUntil = performance.now() + 600;
+        flushClientInput(true);
+      }
+      emitHud();
+      return true;
+    },
     toggleRepair() {
-      if (!localInfantry || !localInfantry.alive || !isActive()) return;
+      if (!isActive()) return;
+      if (INFANTRY_ENABLED && (!localInfantry || !localInfantry.alive)) return;
+      if (!INFANTRY_ENABLED && (!player || !player.alive)) return;
       if (networkRole === 'client') {
         clientRepairSeq++;
         flushClientInput(true);
@@ -3353,19 +3625,19 @@ export function createCompactField({
         emitHud();
         return;
       }
-      if (localInfantry.inVehicleId !== null) {
+      if (!INFANTRY_ENABLED || localInfantry!.inVehicleId !== null) {
         if (!player || !player.alive) return;
-        const { duration, label } = getRepairDuration(player, 4);
+        const { duration, label } = getRepairDuration(player, 1);
         if (duration <= 0) return;
         repairTotal = duration;
         repairRemaining = duration;
-        repairLabel = `${label} (¼ speed)`;
+        repairLabel = label;
         repairTargetTankId = player.id;
         repairSpeedMode = 'inside';
         emitHud();
         return;
       }
-      const targetTank = findNearbyRepairableTank(localInfantry);
+      const targetTank = findNearbyRepairableTank(localInfantry!);
       if (!targetTank) return;
       const { duration, label } = getRepairDuration(targetTank, 1);
       if (duration <= 0) return;
@@ -3374,7 +3646,7 @@ export function createCompactField({
       repairLabel = `${label} (1×)`;
       repairTargetTankId = targetTank.id;
       repairSpeedMode = 'outside';
-      localInfantry.isRepairingVisual = true;
+      if (localInfantry) localInfantry.isRepairingVisual = true;
       emitHud();
     },
     unstuck(): boolean {
@@ -3467,6 +3739,8 @@ export function createCompactField({
           player.occupiedBy = localInfantry?.inVehicleId === player.id ? localInfantry.id : null;
         }
         player.hp = player.spec.maxHp;
+        player.ammoCount = MAX_TANK_AMMO;
+        player.smoke.respawn();
         player.engineDamaged = false;
         player.turretDamaged = false;
         player.barrelDamaged = false;
@@ -3513,7 +3787,7 @@ export function createCompactField({
       }
       if (activeWeapon === 'cannon') {
         fireCannon();
-      } else if (activeWeapon === 'coax') {
+      } else if (isMachineGunSlot(activeWeapon)) {
         fireCoax();
       }
     },
@@ -3747,7 +4021,7 @@ export function createCompactField({
       }
       const origin = new THREE.Vector3(packet.ox, packet.oy, packet.oz);
       const direction = new THREE.Vector3(packet.dx, packet.dy, packet.dz).normalize();
-      shots.fire(origin, direction, packet.muzzleSpeed, packet.tankId, packet.faction, packet.damage, packet.isTracer, true);
+      shots.fire(origin, direction, packet.muzzleSpeed, packet.tankId, packet.faction, packet.damage, packet.isTracer, true, packet.shellType ?? 'ap');
       if (!packet.isTracer) {
         const sp = getSpatialAudio(origin);
         sound.playFire(packet.specId, sp.distance, sp.pan);
@@ -3795,6 +4069,7 @@ export function createCompactField({
       const soundPan = packet.victimId === player?.id ? 0 : sp.pan;
       const isLocalAttacker = packet.attackerId === player?.id || (localInfantry !== undefined && packet.attackerId === localInfantry.id);
       if (isLocalAttacker) {
+        if (packet.damage > 0) playerDamageDealt += packet.damage;
         hitSeq++;
         hitKilled = packet.killed;
         hitTargetName = packet.victimName;

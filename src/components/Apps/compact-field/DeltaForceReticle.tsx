@@ -19,6 +19,7 @@ export function DeltaForceReticle({ hud }: Props) {
   const [hitFlash, setHitFlash] = useState(false);
   const [hitLabelVisible, setHitLabelVisible] = useState(false);
   const [barrelJamFlash, setBarrelJamFlash] = useState(false);
+  const [ammoAlertText, setAmmoAlertText] = useState<string | null>(null);
 
   useEffect(() => {
     if (aim.hitSeq <= 0) return;
@@ -38,6 +39,20 @@ export function DeltaForceReticle({ hud }: Props) {
     const id = window.setTimeout(() => setBarrelJamFlash(false), 900);
     return () => window.clearTimeout(id);
   }, [player.barrelJamSeq]);
+
+  useEffect(() => {
+    if (player.ammoEmptySeq <= 0) return;
+    setAmmoAlertText('OUT OF AMMO — RESUPPLY AT NEAREST AMMO CRATE');
+    const id = window.setTimeout(() => setAmmoAlertText(null), 1400);
+    return () => window.clearTimeout(id);
+  }, [player.ammoEmptySeq]);
+
+  useEffect(() => {
+    if (player.ammoNeedCrateSeq <= 0) return;
+    setAmmoAlertText('MOVE TO NEAREST AMMO CRATE TO SWITCH AP / HE');
+    const id = window.setTimeout(() => setAmmoAlertText(null), 1500);
+    return () => window.clearTimeout(id);
+  }, [player.ammoNeedCrateSeq]);
 
   if (player.mode === 'infantry') {
     const aimMode = player.infantryAimMode;
@@ -235,6 +250,7 @@ export function DeltaForceReticle({ hud }: Props) {
       )}
 
       {barrelJamFlash && <span className="df-barrel-jam-alert">GUN BARREL DAMAGED — REPAIR</span>}
+      {!barrelJamFlash && ammoAlertText && <span className="df-barrel-jam-alert">{ammoAlertText}</span>}
     </div>
   );
 }

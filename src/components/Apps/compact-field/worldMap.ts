@@ -109,6 +109,63 @@ export const CAPTURE_ZONES: readonly CaptureZoneDef[] = [
   { id: 'D', x: 24, z: 184, radius: 13.0 },
 ];
 
+export interface AmmoCrateDef {
+  id: string;
+  label: string;
+  x: number;
+  z: number;
+  rotY: number;
+  faction: Faction | null;
+}
+
+export const AMMO_CRATE_RADIUS = 5.5;
+
+export const AMMO_CRATES: readonly AmmoCrateDef[] = [
+  { id: 'crate-A', label: 'Point A Ammo Crate', x: -18.5, z: -188.5, rotY: 0.45, faction: null },
+  { id: 'crate-B', label: 'Point B Ammo Crate', x: -90.5, z: 62.5, rotY: -0.6, faction: null },
+  { id: 'crate-C', label: 'Point C Ammo Crate', x: 90.5, z: -62.5, rotY: Math.PI - 0.6, faction: null },
+  { id: 'crate-D', label: 'Point D Ammo Crate', x: 18.5, z: 188.5, rotY: Math.PI + 0.45, faction: null },
+  { id: 'crate-soviet-base', label: 'Soviet Base Ammo Crate', x: -255, z: -7.5, rotY: Math.PI * 0.5, faction: 'soviet' },
+  { id: 'crate-germany-base', label: 'Germany Base Ammo Crate', x: 255, z: 7.5, rotY: -Math.PI * 0.5, faction: 'germany' },
+];
+
+export const DEBUG_AMMO_CRATES: readonly AmmoCrateDef[] = [
+  { id: 'crate-debug', label: 'Range Ammo Crate', x: -11.5, z: -15.5, rotY: 0.25, faction: null },
+];
+
+export function getAmmoCrateColliders(extraCrates?: ReadonlyArray<AmmoCrateDef>): ObstacleCollider[] {
+  const all = extraCrates ? [...AMMO_CRATES, ...extraCrates] : AMMO_CRATES;
+  return all.map((crate) => ({
+    x: crate.x,
+    z: crate.z,
+    radius: 0.85,
+    height: 0.72,
+  }));
+}
+
+export function findNearbyAmmoCrate(
+  x: number,
+  z: number,
+  faction: Faction,
+  extraCrates?: ReadonlyArray<AmmoCrateDef>,
+): AmmoCrateDef | null {
+  let best: AmmoCrateDef | null = null;
+  let bestDist = AMMO_CRATE_RADIUS;
+  const check = (list: ReadonlyArray<AmmoCrateDef>) => {
+    for (const crate of list) {
+      if (crate.faction !== null && crate.faction !== faction) continue;
+      const d = Math.hypot(x - crate.x, z - crate.z);
+      if (d <= bestDist) {
+        bestDist = d;
+        best = crate;
+      }
+    }
+  };
+  check(AMMO_CRATES);
+  if (extraCrates) check(extraCrates);
+  return best;
+}
+
 export interface BaseSafezone {
   minX: number;
   maxX: number;
@@ -544,6 +601,9 @@ export function evalCraterRadiusScale(theta: number, s: CraterShapeParams): numb
 export function carveTerrainCrater(cx: number, cz: number, shape: CraterShapeParams): CraterPatchBounds | null {
   if (isInsideBuilding(cx, cz, 2.5) || isInFactionSafezone(cx, cz, 'soviet') || isInFactionSafezone(cx, cz, 'germany')) {
     return null;
+  }
+  for (const crate of AMMO_CRATES) {
+    if (Math.hypot(cx - crate.x, cz - crate.z) < 3.0) return null;
   }
   const outerPad = shape.radius * Math.max(shape.stretchX, shape.stretchZ) * 1.45 + TERRAIN_STEP;
   const minIx = Math.max(1, Math.floor((cx - outerPad + MAP_HALF) / TERRAIN_STEP));

@@ -48,6 +48,34 @@ const DRIVELINE_SPECS: Record<
     ],
     reverseGears: [{ id: 'R1', maxKmh: 7.9 }],
   },
+  is2: {
+    idleRpm: 0.5,
+    maxRpm: 2.0,
+    forwardGears: [
+      { id: 'F1', maxKmh: 3.7 },
+      { id: 'F2', maxKmh: 12.9 },
+      { id: 'F3', maxKmh: 18.7 },
+      { id: 'F4', maxKmh: 27.9 },
+      { id: 'F5', maxKmh: 37.0 },
+    ],
+    reverseGears: [
+      { id: 'R1', maxKmh: 4.2 },
+      { id: 'R2', maxKmh: 14.7 },
+    ],
+  },
+  pz4h: {
+    idleRpm: 0.6,
+    maxRpm: 2.6,
+    forwardGears: [
+      { id: 'F1', maxKmh: 4.3 },
+      { id: 'F2', maxKmh: 8.3 },
+      { id: 'F3', maxKmh: 14.1 },
+      { id: 'F4', maxKmh: 21.4 },
+      { id: 'F5', maxKmh: 30.2 },
+      { id: 'F6', maxKmh: 39.0 },
+    ],
+    reverseGears: [{ id: 'R1', maxKmh: 5.4 }],
+  },
   tiger1: {
     idleRpm: 0.8,
     maxRpm: 2.5,

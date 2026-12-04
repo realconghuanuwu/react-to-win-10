@@ -1862,6 +1862,12 @@
     display: grid;
     gap: 4px;
   }
+  .vc-weapon-card.has-three-weapons {
+    width: 256px;
+  }
+  .vc-weapon-card.has-four-weapons {
+    width: 320px;
+  }
   .vc-weapon-card.is-jammed {
     border-color: rgba(255, 77, 66, 0.82);
     background: linear-gradient(180deg, rgba(46, 16, 16, 0.72) 0%, rgba(28, 12, 12, 0.86) 100%);
@@ -1873,6 +1879,12 @@
     gap: 8px;
     font: 600 9.5px/1 var(--mono);
     color: rgba(200, 212, 222, 0.56);
+    white-space: nowrap;
+  }
+  .vc-weapon-card.has-three-weapons .vc-weapon-tabs,
+  .vc-weapon-card.has-four-weapons .vc-weapon-tabs {
+    gap: 6px;
+    font-size: 9px;
   }
   .vc-weapon-tabs span {
     display: inline-flex;
@@ -1899,9 +1911,37 @@
     gap: 8px;
     color: #f4f7fa;
   }
+  .vc-shell-visual {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .vc-shell-badge {
+    padding: 2px 5px;
+    border-radius: 2px;
+    font: 700 10px/1 var(--mono);
+    letter-spacing: 0.08em;
+    border: 1px solid rgba(255, 255, 255, 0.28);
+    background: rgba(255, 255, 255, 0.12);
+    color: #f4f7fa;
+  }
+  .vc-shell-badge.is-he {
+    border-color: rgba(255, 184, 77, 0.85);
+    background: rgba(255, 152, 36, 0.24);
+    color: #ffd48a;
+  }
   .vc-shell-svg {
     flex: none;
     filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.85));
+  }
+  .interaction-pill.is-ammo {
+    border-color: rgba(229, 200, 92, 0.62);
+    color: #f4e6a8;
+  }
+  .interaction-pill.is-ammo-switch {
+    border-color: rgba(245, 130, 31, 0.78);
+    background: rgba(34, 24, 12, 0.88);
+    color: #ffd49c;
   }
   .vc-ammo-readout {
     display: flex;
@@ -1995,8 +2035,538 @@
     color: var(--ink);
   }
   .respawn-card.victory h3 { color: var(--cta); }
+  .respawn-card.victory.is-win h3 { color: #6ee89d; }
+  .respawn-card.victory.is-loss h3 { color: #ff6b63; }
   .respawn-card p { margin: 0; color: var(--quiet); font-size: 14px; }
   .respawn-card p b { color: var(--ink); }
+
+  /* Hangar Rank Pill & Career / Match History / Leaderboard */
+  .hangar-rank-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 10px 4px 6px;
+    border-radius: 4px;
+    background: rgba(14, 18, 24, 0.84);
+    border: 1px solid color-mix(in srgb, var(--rank-color, #9aa4ae) 55%, rgba(255, 255, 255, 0.16));
+    box-shadow: 0 0 14px -4px var(--rank-glow, transparent);
+    color: var(--ink);
+    text-align: left;
+    transition: border-color 0.15s ease, background 0.15s ease, transform 0.15s ease;
+  }
+  .hangar-rank-pill:hover,
+  .hangar-rank-pill.active {
+    background: rgba(24, 30, 38, 0.94);
+    border-color: var(--rank-color, #eccf56);
+    transform: translateY(-1px);
+  }
+  .hangar-rank-pill img {
+    display: block;
+    object-fit: contain;
+    filter: drop-shadow(0 2px 5px rgba(0, 0, 0, 0.7));
+  }
+  .hangar-rank-meta {
+    display: grid;
+    gap: 1px;
+    line-height: 1.05;
+  }
+  .hangar-rank-meta strong {
+    font: 700 12px/1.1 var(--display);
+    letter-spacing: 0.06em;
+  }
+  .hangar-rank-meta span {
+    font: 600 9.5px/1.1 var(--mono);
+    color: rgba(214, 224, 232, 0.78);
+  }
+
+  .hangar-modal-card.is-career {
+    width: min(740px, 96%);
+    max-height: min(86vh, 660px);
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .career-head-title {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .career-sync-tag {
+    padding: 2px 7px;
+    border-radius: 3px;
+    font: 700 9.5px/1.2 var(--mono);
+    letter-spacing: 0.08em;
+    background: rgba(106, 226, 175, 0.14);
+    border: 1px solid rgba(106, 226, 175, 0.42);
+    color: #9bf2cc;
+  }
+  .career-tabs {
+    display: flex;
+    gap: 6px;
+    border-bottom: 1px solid var(--line);
+    padding-bottom: 8px;
+  }
+  .career-tab {
+    padding: 7px 14px;
+    border-radius: 4px;
+    border: 1px solid var(--line);
+    background: rgba(255, 255, 255, 0.04);
+    color: var(--quiet);
+    font: 700 12.5px/1 var(--display);
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+  }
+  .career-tab:hover {
+    background: rgba(255, 255, 255, 0.09);
+    color: var(--ink);
+  }
+  .career-tab.active {
+    background: rgba(245, 130, 31, 0.2);
+    border-color: var(--cta);
+    color: #ffd3a4;
+  }
+
+  .career-overview,
+  .career-history,
+  .career-leaderboard {
+    display: grid;
+    gap: 12px;
+    overflow-y: auto;
+    min-height: 0;
+    padding-right: 2px;
+  }
+
+  .career-rank-hero {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 16px;
+    padding: 14px 16px;
+    border-radius: 6px;
+    background:
+      radial-gradient(circle at 12% 50%, var(--rank-glow, rgba(255, 255, 255, 0.14)), transparent 55%),
+      linear-gradient(135deg, rgba(22, 27, 35, 0.96) 0%, rgba(13, 17, 22, 0.96) 100%);
+    border: 1px solid color-mix(in srgb, var(--rank-color, #9aa4ae) 52%, rgba(255, 255, 255, 0.14));
+  }
+  .career-rank-emblem {
+    width: 82px;
+    height: 82px;
+    display: grid;
+    place-items: center;
+    border-radius: 50%;
+    background: radial-gradient(circle, var(--rank-glow, rgba(255, 255, 255, 0.12)) 0%, transparent 72%);
+  }
+  .career-rank-emblem img {
+    display: block;
+    object-fit: contain;
+    filter: drop-shadow(0 4px 10px rgba(0, 0, 0, 0.65));
+  }
+  .career-rank-meta {
+    display: grid;
+    gap: 7px;
+  }
+  .career-rank-heading {
+    display: grid;
+    gap: 2px;
+  }
+  .career-rank-label {
+    font: 700 10px/1 var(--mono);
+    letter-spacing: 0.12em;
+    color: rgba(206, 218, 228, 0.66);
+  }
+  .career-rank-heading strong {
+    font: 700 28px/1 var(--display);
+    letter-spacing: 0.06em;
+  }
+  .career-rr-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 8px;
+    font: 600 11.5px/1.1 var(--mono);
+    color: rgba(214, 224, 232, 0.78);
+  }
+  .career-rr-row b {
+    color: var(--ink);
+  }
+  .career-rr-track {
+    height: 6px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.12);
+    overflow: hidden;
+  }
+  .career-rr-track i {
+    display: block;
+    height: 100%;
+    border-radius: inherit;
+    transition: width 0.25s ease;
+  }
+  .career-peak-box {
+    display: grid;
+    justify-items: center;
+    gap: 3px;
+    padding: 8px 12px;
+    border-radius: 5px;
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid var(--line);
+    min-width: 82px;
+  }
+  .career-peak-label {
+    font: 700 9px/1 var(--mono);
+    letter-spacing: 0.12em;
+    color: var(--quiet);
+  }
+  .career-peak-box strong {
+    font: 700 11px/1.1 var(--display);
+    letter-spacing: 0.04em;
+    text-align: center;
+  }
+
+  .career-kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .career-kpi-card {
+    padding: 10px 12px;
+    border-radius: 5px;
+    background: rgba(255, 255, 255, 0.035);
+    border: 1px solid var(--line);
+    display: grid;
+    gap: 4px;
+  }
+  .career-kpi-label {
+    font: 700 9.5px/1 var(--mono);
+    letter-spacing: 0.09em;
+    color: var(--quiet);
+  }
+  .career-kpi-card strong {
+    font: 700 22px/1 var(--display);
+    color: var(--ink);
+  }
+  .career-kpi-card small {
+    font: 500 10.5px/1.15 var(--mono);
+    color: rgba(206, 218, 228, 0.72);
+  }
+
+  .career-ladder-block {
+    display: grid;
+    gap: 8px;
+  }
+  .career-section-title {
+    font: 700 10px/1 var(--mono);
+    letter-spacing: 0.1em;
+    color: var(--quiet);
+  }
+  .career-ladder-strip {
+    display: grid;
+    grid-template-columns: repeat(9, minmax(0, 1fr));
+    gap: 5px;
+  }
+  .career-ladder-item {
+    display: grid;
+    justify-items: center;
+    gap: 4px;
+    padding: 6px 3px;
+    border-radius: 4px;
+    background: rgba(255, 255, 255, 0.03);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    opacity: 0.68;
+  }
+  .career-ladder-item.is-current {
+    opacity: 1;
+    border-color: var(--rank-color, var(--cta));
+    background: color-mix(in srgb, var(--rank-color, #eccf56) 16%, rgba(16, 20, 26, 0.9));
+  }
+  .career-ladder-item span {
+    font: 600 8.5px/1 var(--mono);
+    color: var(--ink);
+    text-align: center;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 100%;
+  }
+
+  .career-empty {
+    padding: 28px 18px;
+    text-align: center;
+    border-radius: 6px;
+    background: rgba(255, 255, 255, 0.03);
+    border: 1px dashed var(--line);
+    display: grid;
+    gap: 6px;
+  }
+  .career-empty strong {
+    font: 700 16px/1.2 var(--display);
+    letter-spacing: 0.05em;
+    color: var(--ink);
+  }
+  .career-empty p {
+    margin: 0;
+    font-size: 12.5px;
+    color: var(--quiet);
+  }
+
+  .match-history-list {
+    display: grid;
+    gap: 7px;
+  }
+  .mh-row {
+    display: grid;
+    grid-template-columns: 76px minmax(0, 1.15fr) minmax(0, 1fr) 86px;
+    align-items: center;
+    gap: 10px;
+    padding: 9px 12px;
+    border-radius: 5px;
+    background: rgba(255, 255, 255, 0.035);
+    border: 1px solid var(--line);
+    border-left-width: 4px;
+  }
+  .mh-row.is-win {
+    border-left-color: #39d98a;
+    background: linear-gradient(90deg, rgba(57, 217, 138, 0.11) 0%, rgba(255, 255, 255, 0.03) 42%);
+  }
+  .mh-row.is-loss {
+    border-left-color: #f05a52;
+    background: linear-gradient(90deg, rgba(240, 90, 82, 0.11) 0%, rgba(255, 255, 255, 0.03) 42%);
+  }
+  .mh-rank {
+    display: grid;
+    justify-items: center;
+    gap: 2px;
+  }
+  .mh-rr {
+    font: 700 10.5px/1 var(--mono);
+  }
+  .mh-rr.is-pos { color: #6ee89d; }
+  .mh-rr.is-neg { color: #ff7b74; }
+  .mh-result {
+    display: grid;
+    gap: 3px;
+  }
+  .mh-result strong {
+    font: 700 14px/1 var(--display);
+    letter-spacing: 0.07em;
+  }
+  .mh-result strong.is-win { color: #6ee89d; }
+  .mh-result strong.is-loss { color: #ff7b74; }
+  .mh-score {
+    font: 600 11.5px/1 var(--mono);
+    color: var(--ink);
+  }
+  .mh-tags {
+    display: flex;
+    gap: 5px;
+    flex-wrap: wrap;
+  }
+  .mh-tag {
+    padding: 1px 5px;
+    border-radius: 2px;
+    font: 600 9.5px/1.2 var(--mono);
+    background: rgba(255, 255, 255, 0.08);
+    color: rgba(220, 228, 236, 0.85);
+  }
+  .mh-tag.faction-soviet {
+    background: rgba(79, 163, 255, 0.18);
+    color: #9cd0ff;
+  }
+  .mh-tag.faction-germany {
+    background: rgba(255, 93, 82, 0.18);
+    color: #ffada7;
+  }
+  .mh-kda {
+    display: grid;
+    gap: 3px;
+    text-align: center;
+  }
+  .mh-kda-nums {
+    font: 700 15px/1 var(--mono);
+    color: var(--ink);
+  }
+  .mh-kda-nums span {
+    color: #ff8e88;
+  }
+  .mh-kda small {
+    font: 500 10px/1.1 var(--mono);
+    color: var(--quiet);
+  }
+  .mh-time {
+    display: grid;
+    gap: 3px;
+    text-align: right;
+  }
+  .mh-time strong {
+    font: 600 12px/1 var(--mono);
+    color: var(--ink);
+  }
+  .mh-time small {
+    font: 500 10px/1.1 var(--mono);
+    color: var(--quiet);
+  }
+  .career-load-more {
+    justify-self: center;
+  }
+
+  .career-lb-list {
+    display: grid;
+    gap: 6px;
+  }
+  .lb-row {
+    display: grid;
+    grid-template-columns: 38px minmax(0, 1.2fr) minmax(0, 1fr) 98px;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 12px;
+    border-radius: 5px;
+    background: rgba(255, 255, 255, 0.035);
+    border: 1px solid var(--line);
+  }
+  .lb-row.is-me {
+    border-color: rgba(245, 130, 31, 0.72);
+    background: rgba(245, 130, 31, 0.11);
+  }
+  .lb-pos {
+    font: 700 14px/1 var(--mono);
+    color: var(--quiet);
+    text-align: center;
+  }
+  .lb-pos.is-top-1 { color: #ffd95e; }
+  .lb-pos.is-top-2 { color: #d6e0e8; }
+  .lb-pos.is-top-3 { color: #d89b65; }
+  .lb-player {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+  .lb-player > div {
+    display: grid;
+    gap: 2px;
+    min-width: 0;
+  }
+  .lb-player strong {
+    font: 600 13px/1.1 'Segoe UI', system-ui, sans-serif;
+    color: var(--ink);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .lb-player small,
+  .lb-rank small,
+  .lb-kda small {
+    font: 500 10px/1.1 var(--mono);
+    color: var(--quiet);
+  }
+  .lb-avatar {
+    border-radius: 50%;
+    object-fit: cover;
+    flex: none;
+  }
+  .lb-avatar-fallback {
+    width: 26px;
+    height: 26px;
+    border-radius: 50%;
+    display: grid;
+    place-items: center;
+    background: rgba(255, 255, 255, 0.1);
+    color: var(--ink);
+    font: 700 12px/1 var(--display);
+    flex: none;
+  }
+  .lb-rank {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+  }
+  .lb-rank > div {
+    display: grid;
+    gap: 2px;
+  }
+  .lb-rank strong {
+    font: 700 12.5px/1.1 var(--display);
+    letter-spacing: 0.04em;
+  }
+  .lb-kda {
+    display: grid;
+    gap: 2px;
+    text-align: right;
+  }
+  .lb-kda strong {
+    font: 700 12.5px/1.1 var(--mono);
+    color: var(--ink);
+  }
+
+  /* Post-Match Victory / Defeat KDA & Rank Summary */
+  .victory-kda-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .victory-kda-cell {
+    padding: 8px 6px;
+    border-radius: 4px;
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid var(--line);
+    display: grid;
+    gap: 3px;
+  }
+  .victory-kda-cell span {
+    font: 700 9.5px/1 var(--mono);
+    letter-spacing: 0.09em;
+    color: var(--quiet);
+  }
+  .victory-kda-cell strong {
+    font: 700 17px/1.1 var(--mono);
+    color: var(--ink);
+  }
+  .victory-rank-card {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    gap: 12px;
+    padding: 10px 12px;
+    border-radius: 6px;
+    text-align: left;
+    background:
+      radial-gradient(circle at 12% 50%, var(--rank-glow, rgba(255, 255, 255, 0.14)), transparent 60%),
+      rgba(255, 255, 255, 0.04);
+    border: 1px solid color-mix(in srgb, var(--rank-color, #9aa4ae) 52%, rgba(255, 255, 255, 0.14));
+  }
+  .victory-rank-card img {
+    display: block;
+    object-fit: contain;
+    filter: drop-shadow(0 3px 6px rgba(0, 0, 0, 0.65));
+  }
+  .victory-rank-info {
+    display: grid;
+    gap: 5px;
+  }
+  .victory-rank-top {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .victory-rank-top strong {
+    font: 700 18px/1 var(--display);
+    letter-spacing: 0.06em;
+  }
+  .victory-rr-delta {
+    font: 700 13px/1 var(--mono);
+  }
+  .victory-rr-delta.is-pos { color: #6ee89d; }
+  .victory-rr-delta.is-neg { color: #ff7b74; }
+  .victory-rank-banner {
+    font: 700 10px/1.1 var(--mono);
+    letter-spacing: 0.08em;
+  }
+  .victory-rank-banner.is-up { color: #ffe074; }
+  .victory-rank-banner.is-down { color: #ff8e88; }
+  .victory-rank-info small {
+    font: 600 10.5px/1 var(--mono);
+    color: var(--quiet);
+  }
 
   .tank-switcher {
     display: grid;
@@ -2361,6 +2931,8 @@
   :scope[data-touch="true"] .ehc-tank-svg { width: 58px; height: 58px; }
   :scope[data-touch="true"] .ehc-hp-track { width: 56px; }
   :scope[data-touch="true"] .vc-weapon-card { width: 158px; padding: 4px 7px; }
+  :scope[data-touch="true"] .vc-weapon-card.has-three-weapons { width: 218px; }
+  :scope[data-touch="true"] .vc-weapon-card.has-four-weapons { width: 266px; }
   :scope[data-touch="true"] .vc-shell-svg { display: none; }
   :scope[data-touch="true"] .df-zoom-badge { top: max(55px, 13%); }
   :scope[data-touch="true"] .interaction-prompt-dock { top: max(109px, 35%); bottom: auto; }
@@ -2384,11 +2956,20 @@
   @container (max-width: 760px) {
     .hangar-spec-panel { display: none; }
     .hangar-brand-text { display: none; }
+    .hangar-rank-meta span { display: none; }
+    .career-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .career-ladder-strip { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+    .mh-row { grid-template-columns: 62px minmax(0, 1fr) auto; }
+    .mh-time { display: none; }
+    .lb-row { grid-template-columns: 32px minmax(0, 1fr) auto; }
+    .lb-kda { display: none; }
     .hangar-tank-meta span { display: block; }
     .mp-browser-grid, .mp-teams-grid, .scoreboard-teams { grid-template-columns: 1fr; }
     .squad-row { width: 148px; }
     .squad-row.is-me { width: 176px; }
     .vc-weapon-card { width: 178px; }
+    .vc-weapon-card.has-three-weapons { width: 224px; }
+    .vc-weapon-card.has-four-weapons { width: 274px; }
     .tank-damage-svg { width: 88px; height: 88px; }
     .telemetry-strip { gap: 7px; font-size: 9.5px; }
   }

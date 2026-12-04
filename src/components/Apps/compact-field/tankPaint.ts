@@ -31,7 +31,12 @@ export function isTankPaint(value: string | null): value is TankPaint {
 }
 
 export function isPaintedArmor(name: string) {
-  return name === 'T-34 | Green paint' || name === 'Tiger I | Olive paint';
+  return (
+    name === 'T-34 | Green paint' ||
+    name === 'IS-2 | Green paint' ||
+    name === 'Panzer IV | Olive paint' ||
+    name === 'Tiger I | Olive paint'
+  );
 }
 
 export const TANK_PAINT_VARYING = 'varying vec3 vTankPaintPosition;';

@@ -73,6 +73,12 @@ export class TankSmokeState {
     this.exhaustAge = undefined;
   }
 
+  replenish(): boolean {
+    if (!this.used || this.exhaustAge !== undefined) return false;
+    this.used = false;
+    return true;
+  }
+
   reset() {
     this.respawn();
     this.launches.length = 0;

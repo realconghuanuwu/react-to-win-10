@@ -13,13 +13,50 @@ import {
 import { TankSmokeState, type TankSmokeSnapshot } from './smokeScreen';
 import { fabricAlbedo, isFabricPaint, isPaintedArmor, TANK_PAINTS, TANK_PAINT_VARYING, type TankPaint } from './tankPaint';
 
-export type TankId = 't34' | 'tiger1';
+export type TankId = 't34' | 'is2' | 'pz4h' | 'tiger1';
 export type TankClass = 'light' | 'medium' | 'heavy';
 export type TankSmoke = 'exhaust' | 'launcher';
+export type ShellType = 'ap' | 'he';
+export type TankMachineGunSlot = 'coax' | 'turret_mg' | 'rear_mg' | 'hull_mg';
+
+export interface MachineGunArc {
+  traverseDeg: number;
+  minPitchDeg: number;
+  maxPitchDeg: number;
+}
 
 export type ArmorZone = 'front' | 'side' | 'engine' | 'turret' | 'barrel' | 'tracks';
 export const COAX_HITS_TO_BREAK_TRACK = 48;
 export const RESPAWN_SECONDS = 15;
+export const MAX_TANK_AMMO = 30;
+export const HE_MUZZLE_SPEED_FACTOR = 0.78;
+export const HE_BLAST_RADIUS = 4.2;
+
+export function getShellBallistics(spec: TankSpec, shellType: ShellType) {
+  return {
+    shellType,
+    muzzleSpeed: shellType === 'he' ? spec.muzzleSpeed * HE_MUZZLE_SPEED_FACTOR : spec.muzzleSpeed,
+    damage: spec.damage,
+  };
+}
+
+export function getShellZoneMultiplier(zone: ArmorZone, baseMultiplier: number, shellType: ShellType): number {
+  if (shellType === 'ap') return baseMultiplier;
+  switch (zone) {
+    case 'front':
+      return baseMultiplier * 0.58;
+    case 'turret':
+      return baseMultiplier * 0.65;
+    case 'side':
+      return baseMultiplier * 0.85;
+    case 'engine':
+      return baseMultiplier * 1.05;
+    case 'tracks':
+      return Math.max(baseMultiplier, 0.95);
+    case 'barrel':
+      return Math.max(baseMultiplier, 0.72);
+  }
+}
 
 export interface HitboxResult {
   zone: ArmorZone;
@@ -53,15 +90,26 @@ export interface TankSpec {
   maxPitchDeg: number;
   reloadSeconds: number;
   muzzleSpeed: number;
-  machineGunArc: { traverseDeg: number; minPitchDeg: number; maxPitchDeg: number };
+  machineGunArc: MachineGunArc;
+  machineGunLabel: string;
+  machineGunShortLabel: string;
+  turretMachineGunLabel?: string;
+  rearMachineGunArc?: MachineGunArc;
+  rearMachineGunLabel?: string;
+  hullMachineGunArc?: MachineGunArc;
+  hullMachineGunLabel?: string;
 }
 
 export const WORLD_SCALE = 3;
-const HULL_MG_ARC = { traverseDeg: 120, minPitchDeg: -10, maxPitchDeg: 20 };
+const HULL_MG_ARC: MachineGunArc = { traverseDeg: 120, minPitchDeg: -10, maxPitchDeg: 20 };
+const ROOF_MG_ARC: MachineGunArc = { traverseDeg: 360, minPitchDeg: -10, maxPitchDeg: 75 };
+const PZ4_ROOF_MG_ARC: MachineGunArc = { traverseDeg: 360, minPitchDeg: -10, maxPitchDeg: 70 };
 
 // Hull-local points just outside the machine gun tips in the shipped GLBs.
 const HULL_MG_MUZZLES = {
   t34: [-0.85, 0.444, -0.1675],
+  is2: [-0.86, 0.74, -0.09],
+  pz4h: [-0.72, 0.515, -0.175],
   tiger1: [-0.89034, 0.551314, -0.184265],
 } as const;
 
@@ -92,6 +140,71 @@ export const TANK_SPECS: Record<TankId, TankSpec> = {
     reloadSeconds: 7.0,
     muzzleSpeed: 990 / 10,
     machineGunArc: HULL_MG_ARC,
+    machineGunLabel: '7.62mm Coaxial Machine Gun',
+    machineGunShortLabel: 'MG',
+  },
+  is2: {
+    id: 'is2',
+    faction: 'soviet',
+    label: 'IS-2 (1944)',
+    tankClass: 'heavy',
+    smoke: 'exhaust',
+    url: 'assets/compact-field/is2-articulated.glb',
+    scale: 1,
+    maxHp: 1220,
+    damage: 420,
+    hitRadius: 1.00,
+    drive: {
+      topSpeed: 37.0 / 3.6 / WORLD_SCALE,
+      reverseSpeed: 14.7 / 3.6 / WORLD_SCALE,
+      turnSpeed: THREE.MathUtils.degToRad(28),
+      halfTrackWidth: 0.42,
+      accelDamp: 2.4,
+      brakeDamp: 7.8,
+    },
+    turretTurnSpeed: THREE.MathUtils.degToRad(14),
+    barrelElevationSpeed: THREE.MathUtils.degToRad(16),
+    minPitchDeg: -3,
+    maxPitchDeg: 20,
+    reloadSeconds: 20.0,
+    muzzleSpeed: 790 / 10,
+    machineGunArc: ROOF_MG_ARC,
+    machineGunLabel: '12.7mm DShK Roof AA MG (360°)',
+    machineGunShortLabel: 'ROOF MG',
+    rearMachineGunArc: HULL_MG_ARC,
+    rearMachineGunLabel: '7.62mm DT Rear Turret MG',
+  },
+  pz4h: {
+    id: 'pz4h',
+    faction: 'germany',
+    label: 'Panzer IV H',
+    tankClass: 'medium',
+    smoke: 'launcher',
+    url: 'assets/compact-field/pz4h-articulated.glb',
+    scale: 1,
+    maxHp: 860,
+    damage: 225,
+    hitRadius: 0.92,
+    drive: {
+      topSpeed: 39.0 / 3.6 / WORLD_SCALE,
+      reverseSpeed: 5.4 / 3.6 / WORLD_SCALE,
+      turnSpeed: THREE.MathUtils.degToRad(40),
+      halfTrackWidth: 0.38,
+      accelDamp: 3.4,
+      brakeDamp: 8.2,
+    },
+    turretTurnSpeed: THREE.MathUtils.degToRad(14),
+    barrelElevationSpeed: THREE.MathUtils.degToRad(22),
+    minPitchDeg: -8,
+    maxPitchDeg: 16,
+    reloadSeconds: 6.25,
+    muzzleSpeed: 790 / 10,
+    machineGunArc: PZ4_ROOF_MG_ARC,
+    machineGunLabel: '7.92mm MG 34 Roof AA (360°)',
+    machineGunShortLabel: 'ROOF',
+    turretMachineGunLabel: '7.92mm MG 34 Coaxial',
+    hullMachineGunArc: HULL_MG_ARC,
+    hullMachineGunLabel: '7.92mm MG 34 Bow (Driver)',
   },
   tiger1: {
     id: 'tiger1',
@@ -119,6 +232,8 @@ export const TANK_SPECS: Record<TankId, TankSpec> = {
     reloadSeconds: 7.84,
     muzzleSpeed: 1000 / 10,
     machineGunArc: HULL_MG_ARC,
+    machineGunLabel: '7.62mm Coaxial Machine Gun',
+    machineGunShortLabel: 'MG',
   },
 };
 
@@ -150,10 +265,16 @@ export interface TankNetSnapshot {
   yaw: number;
   turretYaw: number;
   barrelPitch: number;
+  roofMgYaw?: number;
+  roofMgPitch?: number;
+  rearMgYaw?: number;
+  rearMgPitch?: number;
   leftSpeed: number;
   rightSpeed: number;
   hp: number;
   reloadLeft: number;
+  shellType?: ShellType;
+  ammoCount?: number;
   smoke?: TankSmokeSnapshot;
   alive: boolean;
   respawnTimer: number;
@@ -200,13 +321,56 @@ export class TankActor {
   readonly muzzle: THREE.Vector3;
   private readonly hullMachineGunMuzzle: THREE.Object3D;
   private readonly hullMachineGun: THREE.Object3D | null;
+  private readonly coaxMgMuzzle: THREE.Object3D | null;
+  private readonly roofMgYaw: THREE.Object3D | null;
+  private readonly roofMgPitch: THREE.Object3D | null;
+  private readonly roofMgMuzzle: THREE.Object3D | null;
+  private readonly rearMgPivot: THREE.Object3D | null;
+  private readonly rearMgMuzzle: THREE.Object3D | null;
   readonly minPitch: number;
   readonly maxPitch: number;
+
+  get hasRoofMachineGun(): boolean {
+    return Boolean(this.roofMgYaw && this.roofMgPitch && this.roofMgMuzzle);
+  }
+
+  get hasTurretCoaxMachineGun(): boolean {
+    return Boolean(this.coaxMgMuzzle && this.spec.turretMachineGunLabel);
+  }
+
+  get hasRearMachineGun(): boolean {
+    return Boolean(this.rearMgPivot && this.rearMgMuzzle && this.spec.rearMachineGunArc);
+  }
+
+  get hasDedicatedHullMachineGun(): boolean {
+    return Boolean(this.hullMachineGun && this.spec.hullMachineGunArc);
+  }
+
+  getRoofMgWorldPosition(out = new THREE.Vector3()): THREE.Vector3 | null {
+    if (!this.roofMgPitch) return null;
+    this.root.updateMatrixWorld(true);
+    return this.roofMgPitch.getWorldPosition(out);
+  }
+
+  getRearMgWorldPosition(out = new THREE.Vector3()): THREE.Vector3 | null {
+    if (!this.rearMgPivot) return null;
+    this.root.updateMatrixWorld(true);
+    return this.rearMgPivot.getWorldPosition(out);
+  }
+
+  getHullMgWorldPosition(out = new THREE.Vector3()): THREE.Vector3 | null {
+    if (!this.hullMachineGun) return null;
+    this.root.updateMatrixWorld(true);
+    return this.hullMachineGun.getWorldPosition(out);
+  }
 
   leftSpeed = 0;
   rightSpeed = 0;
   hp: number;
   reloadLeft = 0;
+  shellType: ShellType = 'ap';
+  ammoCount = MAX_TANK_AMMO;
+  private resupplyTimer = 0;
   readonly smoke = new TankSmokeState();
   recoil = 0;
   alive = true;
@@ -242,6 +406,10 @@ export class TankActor {
     yaw: number;
     turretYaw: number;
     barrelPitch: number;
+    roofMgYaw?: number;
+    roofMgPitch?: number;
+    rearMgYaw?: number;
+    rearMgPitch?: number;
     leftSpeed: number;
     rightSpeed: number;
   } | null = null;
@@ -289,11 +457,22 @@ export class TankActor {
     });
     this.root.add(model);
 
-    const hullMachineGun = model.getObjectByName('T34_HullMG') ?? null;
+    const hullMachineGun = model.getObjectByName('T34_HullMG') ?? model.getObjectByName('Pz4_HullMG') ?? null;
     if (hullMachineGun) {
       hullMachineGun.rotation.order = 'YXZ';
     }
     this.hullMachineGun = hullMachineGun;
+
+    this.coaxMgMuzzle = model.getObjectByName('CoaxMG_Muzzle') ?? null;
+    this.roofMgYaw = model.getObjectByName('DShK_Yaw') ?? model.getObjectByName('AA_MG_Yaw') ?? null;
+    this.roofMgPitch = model.getObjectByName('DShK_Pitch') ?? model.getObjectByName('AA_MG_Pitch') ?? null;
+    this.roofMgMuzzle = model.getObjectByName('DShK_Muzzle') ?? model.getObjectByName('AA_MG_Muzzle') ?? null;
+    const rearMgPivot = model.getObjectByName('RearMG_Pivot') ?? null;
+    if (rearMgPivot) {
+      rearMgPivot.rotation.order = 'YXZ';
+    }
+    this.rearMgPivot = rearMgPivot;
+    this.rearMgMuzzle = model.getObjectByName('RearMG_Muzzle') ?? null;
 
     const hullMachineGunMuzzle = model.getObjectByName('HullMGMuzzle');
     if (hullMachineGunMuzzle) {
@@ -402,12 +581,13 @@ export class TankActor {
     this.hullOffsetZ = chassisCenter.z;
 
     const isT34 = spec.id === 't34';
+    const isIs2 = spec.id === 'is2';
     // Local forward is -X, rear is +X, left/right are ±Z
     this.hitboxes.push(
-      // Thick front glacis (T-34 sloped armor deflects more frontal damage)
+      // Thick front glacis (IS-2 1944 & T-34 sloped armor deflect more frontal damage)
       {
         zone: 'front',
-        multiplier: isT34 ? 0.42 : 0.55,
+        multiplier: isIs2 ? 0.40 : isT34 ? 0.42 : 0.55,
         box: new THREE.Box3(
           new THREE.Vector3(hMin.x - 0.08, hMin.y + hSize.y * 0.12, hMin.z * 0.85),
           new THREE.Vector3(hMin.x + hSize.x * 0.30, hMin.y + hSize.y * 0.72, hMax.z * 0.85),
@@ -416,7 +596,7 @@ export class TankActor {
       // Vulnerable rear engine compartment
       {
         zone: 'engine',
-        multiplier: isT34 ? 1.35 : 1.5,
+        multiplier: isIs2 ? 1.40 : isT34 ? 1.35 : 1.5,
         box: new THREE.Box3(
           new THREE.Vector3(hMax.x - hSize.x * 0.30, hMin.y + hSize.y * 0.12, hMin.z * 0.85),
           new THREE.Vector3(hMax.x + 0.08, hMin.y + hSize.y * 0.74, hMax.z * 0.85),
@@ -425,7 +605,7 @@ export class TankActor {
       // Left & right tracks
       {
         zone: 'tracks',
-        multiplier: isT34 ? 0.75 : 0.85,
+        multiplier: isIs2 ? 0.80 : isT34 ? 0.75 : 0.85,
         box: new THREE.Box3(
           new THREE.Vector3(hMin.x - 0.04, hMin.y - 0.05, hMin.z - 0.06),
           new THREE.Vector3(hMax.x + 0.04, hMin.y + hSize.y * 0.42, hMin.z + hSize.z * 0.24),
@@ -433,7 +613,7 @@ export class TankActor {
       },
       {
         zone: 'tracks',
-        multiplier: isT34 ? 0.75 : 0.85,
+        multiplier: isIs2 ? 0.80 : isT34 ? 0.75 : 0.85,
         box: new THREE.Box3(
           new THREE.Vector3(hMin.x - 0.04, hMin.y - 0.05, hMax.z - hSize.z * 0.24),
           new THREE.Vector3(hMax.x + 0.04, hMin.y + hSize.y * 0.42, hMax.z + 0.06),
@@ -454,7 +634,7 @@ export class TankActor {
       // Turret
       {
         zone: 'turret',
-        multiplier: isT34 ? 0.68 : 0.85,
+        multiplier: isIs2 ? 0.64 : isT34 ? 0.68 : 0.85,
         frame: turretBounds.isEmpty() ? undefined : turret,
         box: turretBounds.isEmpty() ? new THREE.Box3(
           new THREE.Vector3(hCenter.x - hSize.x * 0.28, hMin.y + hSize.y * 0.62, hCenter.z - hSize.z * 0.36),
@@ -464,7 +644,7 @@ export class TankActor {
       // Mid-hull sides
       {
         zone: 'side',
-        multiplier: isT34 ? 0.88 : 1.05,
+        multiplier: isIs2 ? 0.85 : isT34 ? 0.88 : 1.05,
         box: new THREE.Box3(
           new THREE.Vector3(hMin.x + hSize.x * 0.26, hMin.y + hSize.y * 0.36, hMin.z - 0.04),
           new THREE.Vector3(hMax.x - hSize.x * 0.26, hMin.y + hSize.y * 0.74, hMax.z + 0.04),
@@ -532,6 +712,44 @@ export class TankActor {
     this.smoke.deploy(this.pose, this.spec.smoke === 'launcher' ? this.turret.rotation.y : undefined);
   }
 
+  consumeShell(): boolean {
+    if (this.ammoCount <= 0) return false;
+    this.ammoCount = Math.max(0, this.ammoCount - 1);
+    return true;
+  }
+
+  switchShellType(next: ShellType) {
+    this.shellType = next;
+    this.ammoCount = MAX_TANK_AMMO;
+    this.resupplyTimer = 0;
+    this.smoke.replenish();
+    this.reloadLeft = Math.max(this.reloadLeft, this.spec.reloadSeconds * 0.45);
+  }
+
+  resupplyFromCrate(dt: number): { ammoAdded: number; smokeRestored: boolean } {
+    if (!this.alive) {
+      this.resupplyTimer = 0;
+      return { ammoAdded: 0, smokeRestored: false };
+    }
+    const needsAmmo = this.ammoCount < MAX_TANK_AMMO;
+    const needsSmoke = this.smoke.used && this.smoke.exhaustAge === undefined;
+    if (!needsAmmo && !needsSmoke) {
+      this.resupplyTimer = 0;
+      return { ammoAdded: 0, smokeRestored: false };
+    }
+    this.resupplyTimer += dt;
+    if (this.resupplyTimer < 0.5) return { ammoAdded: 0, smokeRestored: false };
+    this.resupplyTimer -= 0.5;
+    let ammoAdded = 0;
+    if (needsAmmo) {
+      const next = Math.min(MAX_TANK_AMMO, this.ammoCount + 3);
+      ammoAdded = next - this.ammoCount;
+      this.ammoCount = next;
+    }
+    const smokeRestored = this.smoke.replenish();
+    return { ammoAdded, smokeRestored };
+  }
+
   exportSnapshot(): TankNetSnapshot {
     return {
       id: this.id,
@@ -540,10 +758,16 @@ export class TankActor {
       yaw: Number(this.pose.yaw.toFixed(4)),
       turretYaw: Number(this.turret.rotation.y.toFixed(4)),
       barrelPitch: Number((-this.barrel.rotation.z).toFixed(4)),
+      roofMgYaw: this.roofMgYaw ? Number(this.roofMgYaw.rotation.y.toFixed(4)) : undefined,
+      roofMgPitch: this.roofMgPitch ? Number((-this.roofMgPitch.rotation.z).toFixed(4)) : undefined,
+      rearMgYaw: this.rearMgPivot ? Number(this.rearMgPivot.rotation.y.toFixed(4)) : undefined,
+      rearMgPitch: this.rearMgPivot ? Number(this.rearMgPivot.rotation.z.toFixed(4)) : undefined,
       leftSpeed: Number(this.leftSpeed.toFixed(3)),
       rightSpeed: Number(this.rightSpeed.toFixed(3)),
       hp: this.hp,
       reloadLeft: Number(this.reloadLeft.toFixed(2)),
+      shellType: this.shellType,
+      ammoCount: this.ammoCount,
       smoke: this.smoke.snapshot(),
       alive: this.alive,
       respawnTimer: Number(this.respawnTimer.toFixed(2)),
@@ -569,6 +793,14 @@ export class TankActor {
     this.hp = snap.hp;
     if (!opts?.preserveReload || snap.reloadLeft > 0) {
       this.reloadLeft = snap.reloadLeft;
+    }
+    if (!opts?.preserveReload) {
+      if (snap.shellType === 'ap' || snap.shellType === 'he') {
+        this.shellType = snap.shellType;
+      }
+      if (typeof snap.ammoCount === 'number') {
+        this.ammoCount = Math.max(0, Math.min(MAX_TANK_AMMO, Math.round(snap.ammoCount)));
+      }
     }
     this.smoke.applySnapshot(snap.smoke);
     this.alive = snap.alive;
@@ -596,6 +828,10 @@ export class TankActor {
       this.pose.yaw = snap.yaw;
       this.turret.rotation.y = snap.turretYaw;
       this.barrel.rotation.z = -THREE.MathUtils.clamp(snap.barrelPitch, this.minPitch, this.maxPitch);
+      if (this.roofMgYaw && typeof snap.roofMgYaw === 'number') this.roofMgYaw.rotation.y = snap.roofMgYaw;
+      if (this.roofMgPitch && typeof snap.roofMgPitch === 'number') this.roofMgPitch.rotation.z = -snap.roofMgPitch;
+      if (this.rearMgPivot && typeof snap.rearMgYaw === 'number') this.rearMgPivot.rotation.y = snap.rearMgYaw;
+      if (this.rearMgPivot && typeof snap.rearMgPitch === 'number') this.rearMgPivot.rotation.z = snap.rearMgPitch;
       this.netTarget = null;
       this.netTargetAge = 0;
       this.syncTransform();
@@ -618,6 +854,10 @@ export class TankActor {
       yaw: snap.yaw,
       turretYaw: snap.turretYaw,
       barrelPitch: snap.barrelPitch,
+      roofMgYaw: snap.roofMgYaw,
+      roofMgPitch: snap.roofMgPitch,
+      rearMgYaw: snap.rearMgYaw,
+      rearMgPitch: snap.rearMgPitch,
       leftSpeed: snap.leftSpeed,
       rightSpeed: snap.rightSpeed,
     };
@@ -666,6 +906,22 @@ export class TankActor {
         this.turret.rotation.y += turretDiff * blend;
         const targetRotZ = -THREE.MathUtils.clamp(this.netTarget.barrelPitch, this.minPitch, this.maxPitch);
         this.barrel.rotation.z = THREE.MathUtils.lerp(this.barrel.rotation.z, targetRotZ, blend);
+        if (this.roofMgYaw && typeof this.netTarget.roofMgYaw === 'number') {
+          const roofDiff = Math.atan2(
+            Math.sin(this.netTarget.roofMgYaw - this.roofMgYaw.rotation.y),
+            Math.cos(this.netTarget.roofMgYaw - this.roofMgYaw.rotation.y),
+          );
+          this.roofMgYaw.rotation.y += roofDiff * blend;
+        }
+        if (this.roofMgPitch && typeof this.netTarget.roofMgPitch === 'number') {
+          this.roofMgPitch.rotation.z = THREE.MathUtils.lerp(this.roofMgPitch.rotation.z, -this.netTarget.roofMgPitch, blend);
+        }
+        if (this.rearMgPivot && typeof this.netTarget.rearMgYaw === 'number') {
+          this.rearMgPivot.rotation.y = THREE.MathUtils.lerp(this.rearMgPivot.rotation.y, this.netTarget.rearMgYaw, blend);
+        }
+        if (this.rearMgPivot && typeof this.netTarget.rearMgPitch === 'number') {
+          this.rearMgPivot.rotation.z = THREE.MathUtils.lerp(this.rearMgPivot.rotation.z, this.netTarget.rearMgPitch, blend);
+        }
       }
     }
 
@@ -737,8 +993,23 @@ export class TankActor {
     if (this.hullMachineGun) {
       this.hullMachineGun.rotation.set(0, 0, 0);
     }
+    if (this.hullMachineGun) {
+      this.hullMachineGun.rotation.set(0, 0, 0);
+    }
+    if (this.roofMgYaw) {
+      this.roofMgYaw.rotation.set(0, 0, 0);
+    }
+    if (this.roofMgPitch) {
+      this.roofMgPitch.rotation.set(0, 0, 0);
+    }
+    if (this.rearMgPivot) {
+      this.rearMgPivot.rotation.set(0, 0, 0);
+    }
     this.hp = this.spec.maxHp;
     this.reloadLeft = 0;
+    this.shellType = 'ap';
+    this.ammoCount = MAX_TANK_AMMO;
+    this.resupplyTimer = 0;
     this.smoke.respawn();
     this.recoil = 0;
     this.alive = true;
@@ -812,11 +1083,70 @@ export class TankActor {
     this.root.updateMatrixWorld(true);
   }
 
-  aimMachineGunAtWorldPoint(dt: number, worldPoint: THREE.Vector3 | null) {
+  aimMachineGunAtWorldPoint(dt: number, worldPoint: THREE.Vector3 | null, slot: TankMachineGunSlot = 'coax') {
+    const blend = dt > 0 ? 1 - Math.exp(-18 * dt) : 1;
+
+    // 1. Roof AA MG (IS-2 DShK): full 360° yaw on DShK_Yaw + pitch on DShK_Pitch inside Turret_Yaw frame
+    if (this.roofMgYaw && this.roofMgPitch) {
+      if (worldPoint && slot === 'coax') {
+        this.root.updateMatrixWorld(true);
+        const origin = this.roofMgPitch.getWorldPosition(this.tmpVecA);
+        const direction = this.tmpVecB.copy(worldPoint).sub(origin);
+        if (direction.lengthSq() >= 1e-10) {
+          const inverseTurret = this.turret.getWorldQuaternion(this.tmpQuatA).invert();
+          const local = direction.applyQuaternion(inverseTurret);
+          const horizontal = Math.hypot(local.x, local.z);
+          const desiredYaw = horizontal > 1e-6 ? Math.atan2(local.z, -local.x) : this.roofMgYaw.rotation.y;
+          const arc = this.spec.machineGunArc;
+          const pitchDeg = THREE.MathUtils.radToDeg(Math.atan2(local.y, horizontal));
+          const targetPitch = THREE.MathUtils.degToRad(THREE.MathUtils.clamp(pitchDeg, arc.minPitchDeg, arc.maxPitchDeg));
+
+          const yawDiff = Math.atan2(
+            Math.sin(desiredYaw - this.roofMgYaw.rotation.y),
+            Math.cos(desiredYaw - this.roofMgYaw.rotation.y),
+          );
+          const maxStep = dt > 0 ? THREE.MathUtils.degToRad(240) * dt : Math.PI;
+          const step = Math.abs(yawDiff) < 1e-4 ? yawDiff : THREE.MathUtils.clamp(yawDiff, -maxStep, maxStep);
+          this.roofMgYaw.rotation.y += step;
+          this.roofMgPitch.rotation.z = THREE.MathUtils.lerp(this.roofMgPitch.rotation.z, -targetPitch, blend);
+          this.root.updateMatrixWorld(true);
+        }
+      }
+    }
+
+    // 2. Rear Turret MG (IS-2 DT): T-34-like firing arc facing turret rear (+X)
+    if (this.rearMgPivot && this.spec.rearMachineGunArc) {
+      let targetYaw = 0;
+      let targetPitch = 0;
+      if (worldPoint && slot === 'rear_mg') {
+        this.root.updateMatrixWorld(true);
+        const origin = this.rearMgPivot.getWorldPosition(this.tmpVecA);
+        const direction = this.tmpVecB.copy(worldPoint).sub(origin);
+        if (direction.lengthSq() >= 1e-10) {
+          const inverseTurret = this.turret.getWorldQuaternion(this.tmpQuatA).invert();
+          const local = direction.applyQuaternion(inverseTurret);
+          const horizontal = Math.hypot(local.x, local.z);
+          // RearMG_Pivot forward axis is +X inside Turret_Yaw
+          const yawDeg = horizontal > 1e-6 ? THREE.MathUtils.radToDeg(Math.atan2(-local.z, local.x)) : 0;
+          const pitchDeg = THREE.MathUtils.radToDeg(Math.atan2(local.y, horizontal));
+          const arc = this.spec.rearMachineGunArc;
+          const halfTraverse = arc.traverseDeg / 2;
+          targetYaw = THREE.MathUtils.degToRad(THREE.MathUtils.clamp(yawDeg, -halfTraverse, halfTraverse));
+          targetPitch = THREE.MathUtils.degToRad(THREE.MathUtils.clamp(pitchDeg, arc.minPitchDeg, arc.maxPitchDeg));
+        }
+      }
+      this.rearMgPivot.rotation.y = THREE.MathUtils.lerp(this.rearMgPivot.rotation.y, targetYaw, blend);
+      this.rearMgPivot.rotation.z = THREE.MathUtils.lerp(this.rearMgPivot.rotation.z, targetPitch, blend);
+      if (worldPoint && slot === 'rear_mg') this.root.updateMatrixWorld(true);
+    }
+
+    // 3. Hull MG (Dedicated 'hull_mg' on Panzer IV H; primary 'coax' on T-34 / Tiger I)
     if (!this.hullMachineGun) return;
+    const hullSlot: TankMachineGunSlot = this.spec.hullMachineGunArc ? 'hull_mg' : 'coax';
+    const hullArc = this.spec.hullMachineGunArc ?? this.spec.machineGunArc;
     let targetYaw = 0;
     let targetPitch = 0;
-    if (worldPoint) {
+    if (worldPoint && slot === hullSlot) {
       const origin = this.hullMachineGunMuzzle.getWorldPosition(this.tmpVecA);
       const direction = this.tmpVecB.copy(worldPoint).sub(origin);
       if (direction.lengthSq() >= 1e-10) {
@@ -825,13 +1155,11 @@ export class TankActor {
         const horizontal = Math.hypot(local.x, local.z);
         const yawDeg = horizontal > 1e-6 ? THREE.MathUtils.radToDeg(Math.atan2(local.z, -local.x)) : 0;
         const pitchDeg = THREE.MathUtils.radToDeg(Math.atan2(local.y, horizontal));
-        const arc = this.spec.machineGunArc;
-        const halfTraverse = arc.traverseDeg / 2;
+        const halfTraverse = hullArc.traverseDeg / 2;
         targetYaw = THREE.MathUtils.degToRad(THREE.MathUtils.clamp(yawDeg, -halfTraverse, halfTraverse));
-        targetPitch = THREE.MathUtils.degToRad(THREE.MathUtils.clamp(pitchDeg, arc.minPitchDeg, arc.maxPitchDeg));
+        targetPitch = THREE.MathUtils.degToRad(THREE.MathUtils.clamp(pitchDeg, hullArc.minPitchDeg, hullArc.maxPitchDeg));
       }
     }
-    const blend = dt > 0 ? 1 - Math.exp(-18 * dt) : 1;
     this.hullMachineGun.rotation.y = THREE.MathUtils.lerp(this.hullMachineGun.rotation.y, targetYaw, blend);
     this.hullMachineGun.rotation.z = THREE.MathUtils.lerp(this.hullMachineGun.rotation.z, -targetPitch, blend);
   }
@@ -953,11 +1281,70 @@ export class TankActor {
     return { origin, direction };
   }
 
-  getMachineGunMuzzleWorld(aimPoint: THREE.Vector3) {
-    return this.getMachineGunAim(aimPoint);
+  getMachineGunMuzzleWorld(aimPoint: THREE.Vector3, slot: TankMachineGunSlot = 'coax') {
+    return this.getMachineGunAim(aimPoint, slot);
   }
 
-  getMachineGunAim(aimPoint: THREE.Vector3) {
+  getMachineGunAim(aimPoint: THREE.Vector3, slot: TankMachineGunSlot = 'coax') {
+    this.root.updateMatrixWorld(true);
+    const tolerance = 0.0001; // Account for rounding in the server's hull transform.
+
+    // Coaxial turret MG rigidly mounted beside main gun (Panzer IV H)
+    if (slot === 'turret_mg' && this.coaxMgMuzzle) {
+      const origin = this.coaxMgMuzzle.getWorldPosition(new THREE.Vector3());
+      const direction = new THREE.Vector3(-1, 0, 0).transformDirection(this.barrel.matrixWorld).normalize();
+      return { origin, direction, withinArc: true };
+    }
+
+    // Rear turret MG (IS-2 DT, facing +X inside Turret_Yaw frame with T-34-like arc)
+    if (slot === 'rear_mg' && this.rearMgMuzzle && this.spec.rearMachineGunArc) {
+      const origin = this.rearMgMuzzle.getWorldPosition(new THREE.Vector3());
+      const direction = aimPoint.clone().sub(origin);
+      const inverseTurret = this.turret.getWorldQuaternion(this.tmpQuatA).invert();
+      const local = this.tmpVecA.copy(direction).applyQuaternion(inverseTurret);
+      const horizontal = Math.hypot(local.x, local.z);
+      const yaw = horizontal > 1e-6 ? THREE.MathUtils.radToDeg(Math.atan2(-local.z, local.x)) : 0;
+      const pitch = THREE.MathUtils.radToDeg(Math.atan2(local.y, horizontal));
+      const arc = this.spec.rearMachineGunArc;
+      const halfTraverse = arc.traverseDeg / 2;
+      const withinArc = direction.lengthSq() >= 1e-10 && Math.abs(yaw) <= halfTraverse + tolerance
+        && pitch >= arc.minPitchDeg - tolerance && pitch <= arc.maxPitchDeg + tolerance;
+      if (withinArc) return { origin, direction: direction.normalize(), withinArc };
+
+      const limitedYaw = THREE.MathUtils.degToRad(THREE.MathUtils.clamp(yaw, -halfTraverse, halfTraverse));
+      const limitedPitch = THREE.MathUtils.degToRad(THREE.MathUtils.clamp(pitch, arc.minPitchDeg, arc.maxPitchDeg));
+      const flat = Math.cos(limitedPitch);
+      direction.set(Math.cos(limitedYaw) * flat, Math.sin(limitedPitch), -Math.sin(limitedYaw) * flat)
+        .applyQuaternion(inverseTurret.invert());
+      return { origin, direction, withinArc };
+    }
+
+    // Roof AA MG (IS-2 DShK, full 360° yaw inside Turret_Yaw frame)
+    if (slot === 'coax' && this.roofMgMuzzle) {
+      const origin = this.roofMgMuzzle.getWorldPosition(new THREE.Vector3());
+      const direction = aimPoint.clone().sub(origin);
+      const inverseTurret = this.turret.getWorldQuaternion(this.tmpQuatA).invert();
+      const local = this.tmpVecA.copy(direction).applyQuaternion(inverseTurret);
+      const horizontal = Math.hypot(local.x, local.z);
+      const yaw = horizontal > 1e-6 ? THREE.MathUtils.radToDeg(Math.atan2(local.z, -local.x)) : 0;
+      const pitch = THREE.MathUtils.radToDeg(Math.atan2(local.y, horizontal));
+      const arc = this.spec.machineGunArc;
+      const full360 = arc.traverseDeg >= 360;
+      const halfTraverse = arc.traverseDeg / 2;
+      const withinArc = direction.lengthSq() >= 1e-10
+        && (full360 || Math.abs(yaw) <= halfTraverse + tolerance)
+        && pitch >= arc.minPitchDeg - tolerance && pitch <= arc.maxPitchDeg + tolerance;
+      if (withinArc) return { origin, direction: direction.normalize(), withinArc };
+
+      const limitedYaw = THREE.MathUtils.degToRad(full360 ? yaw : THREE.MathUtils.clamp(yaw, -halfTraverse, halfTraverse));
+      const limitedPitch = THREE.MathUtils.degToRad(THREE.MathUtils.clamp(pitch, arc.minPitchDeg, arc.maxPitchDeg));
+      const flat = Math.cos(limitedPitch);
+      direction.set(-Math.cos(limitedYaw) * flat, Math.sin(limitedPitch), Math.sin(limitedYaw) * flat)
+        .applyQuaternion(inverseTurret.invert());
+      return { origin, direction, withinArc };
+    }
+
+    // Standard / Bow Hull MG (T-34 / Tiger I on 'coax'; Panzer IV H on 'hull_mg')
     const origin = this.hullMachineGunMuzzle.getWorldPosition(new THREE.Vector3());
     const direction = aimPoint.clone().sub(origin);
     const inverseHull = this.root.getWorldQuaternion(this.tmpQuatA).invert();
@@ -965,9 +1352,8 @@ export class TankActor {
     const horizontal = Math.hypot(local.x, local.z);
     const yaw = horizontal > 1e-6 ? THREE.MathUtils.radToDeg(Math.atan2(local.z, -local.x)) : 0;
     const pitch = THREE.MathUtils.radToDeg(Math.atan2(local.y, horizontal));
-    const arc = this.spec.machineGunArc;
+    const arc = this.spec.hullMachineGunArc ?? this.spec.machineGunArc;
     const halfTraverse = arc.traverseDeg / 2;
-    const tolerance = 0.0001; // Account for rounding in the server's hull transform.
     const withinArc = direction.lengthSq() >= 1e-10 && Math.abs(yaw) <= halfTraverse + tolerance
       && pitch >= arc.minPitchDeg - tolerance && pitch <= arc.maxPitchDeg + tolerance;
     if (withinArc) return { origin, direction: direction.normalize(), withinArc };

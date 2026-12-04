@@ -9,7 +9,12 @@ import { getTerrainHeight, getTerrainNormal, MAP_HALF } from './worldMap';
 const UP = new Vec3(0, 1, 0);
 const DRIVING_KEYS = new Set(['KeyW', 'KeyS', 'KeyA', 'KeyD']);
 // Reference speeds from the Tank node extras of the two articulated GLBs.
-const TRACK_SPEED: Record<TankId, number> = { t34: 0.40773525, tiger1: 0.42108453960168 };
+const TRACK_SPEED: Record<TankId, number> = {
+  t34: 0.40773525,
+  is2: 0.4270576571347141,
+  pz4h: 0.4065674418604651,
+  tiger1: 0.42108453960168,
+};
 
 export function PlayCanvasRangeTank({ id, x, z, yaw, controllable = false }: {
   id: TankId;

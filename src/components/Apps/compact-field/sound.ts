@@ -2,7 +2,7 @@ import { useDesktopStore } from '../../../store/useDesktopStore';
 import { getDesktopAppVolume } from '../../../utils/desktopAppVolume';
 import { useCompactFieldAudioSettings } from './audioSettings';
 
-export type SoundTankId = 't34' | 'tiger1';
+export type SoundTankId = 't34' | 'is2' | 'pz4h' | 'tiger1';
 
 export function createTankSound(tankId: SoundTankId) {
   let ctx: AudioContext | null = null;
@@ -27,13 +27,13 @@ export function createTankSound(tankId: SoundTankId) {
   const files: Record<string, string> = {
     shotT34: `${baseUrl}/t34_shot.wav`,
     shotTiger1: `${baseUrl}/tiger1_shot.wav`,
-    engine: `${baseUrl}/${tankId === 'tiger1' ? 'tiger1_engine.wav' : 't34_engine.wav'}`,
-    engineStart: `${baseUrl}/${tankId === 'tiger1' ? 'tiger1_engine_start.wav' : 't34_engine_start.wav'}`,
-    engineStop: `${baseUrl}/${tankId === 'tiger1' ? 'tiger1_engine_stop.wav' : 't34_engine_stop.wav'}`,
+    engine: `${baseUrl}/${tankId === 'tiger1' || tankId === 'pz4h' ? 'tiger1_engine.wav' : 't34_engine.wav'}`,
+    engineStart: `${baseUrl}/${tankId === 'tiger1' || tankId === 'pz4h' ? 'tiger1_engine_start.wav' : 't34_engine_start.wav'}`,
+    engineStop: `${baseUrl}/${tankId === 'tiger1' || tankId === 'pz4h' ? 'tiger1_engine_stop.wav' : 't34_engine_stop.wav'}`,
     reloadInsert: `${baseUrl}/reload_insert.wav`,
     reloadClose: `${baseUrl}/reload_close.wav`,
-    coaxLoop: `${baseUrl}/${tankId === 'tiger1' ? 'coax_tiger1_loop.wav' : 'coax_t34_loop.wav'}`,
-    coaxTail: `${baseUrl}/${tankId === 'tiger1' ? 'coax_tiger1_tail.wav' : 'coax_t34_tail.wav'}`,
+    coaxLoop: `${baseUrl}/${tankId === 'tiger1' || tankId === 'pz4h' ? 'coax_tiger1_loop.wav' : 'coax_t34_loop.wav'}`,
+    coaxTail: `${baseUrl}/${tankId === 'tiger1' || tankId === 'pz4h' ? 'coax_tiger1_tail.wav' : 'coax_t34_tail.wav'}`,
     destroyed1: `${baseUrl}/tank_destroyed_1.wav`,
     destroyed2: `${baseUrl}/tank_destroyed_2.wav`,
     ammoExplode: `${baseUrl}/ammo_explode.wav`,
@@ -249,11 +249,12 @@ export function createTankSound(tankId: SoundTankId) {
     },
 
     playFire(shooterTankId: SoundTankId = tankId, distance = 0, pan = 0) {
-      const baseVol = distance <= 0.1 ? 0.52 : 0.56;
-      const vol = baseVol * distanceAtten(distance, 135);
+      const baseVol = distance <= 0.1 ? (shooterTankId === 'is2' ? 0.60 : 0.52) : 0.58;
+      const vol = baseVol * distanceAtten(distance, 145);
       if (vol <= 0.015) return;
-      const key = shooterTankId === 'tiger1' ? 'shotTiger1' : 'shotT34';
-      playOneShot(key, vol, 0, distance > 0 ? 0.96 + Math.random() * 0.08 : 1, pan, distance);
+      const key = shooterTankId === 't34' ? 'shotT34' : 'shotTiger1';
+      const baseRate = shooterTankId === 'is2' ? 0.80 : shooterTankId === 'pz4h' ? 1.08 : 1.0;
+      playOneShot(key, vol, 0, baseRate * (distance > 0 ? 0.96 + Math.random() * 0.08 : 1), pan, distance);
     },
 
     playReload() {

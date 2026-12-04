@@ -1,6 +1,6 @@
 import type { IncomingDominationSnapshot } from './domination';
 import type { InfantryNetSnapshot, InfantryStance, InfantryWeaponSlot } from './infantryActor';
-import type { ArmorZone, TankId, TankNetSnapshot } from './tankActor';
+import type { ArmorZone, ShellType, TankId, TankNetSnapshot } from './tankActor';
 import type { WreckSnapshot } from './tankWrecks';
 import type { Faction } from './worldMap';
 
@@ -26,10 +26,11 @@ export interface RemoteClientInput {
   aimZ: number;
   fireSeq: number;
   fireCoaxHeld: boolean;
-  activeWeapon: 'cannon' | 'coax';
+  activeWeapon: 'cannon' | 'coax' | 'turret_mg' | 'rear_mg' | 'hull_mg';
   infantryWeapon: InfantryWeaponSlot;
   repairSeq: number;
   smokeSeq?: number;
+  switchAmmoSeq?: number;
   enterExitSeq: number;
   jumpSeq: number;
   stance: InfantryStance;
@@ -61,6 +62,7 @@ export interface ShotFiredPacket {
   muzzleSpeed: number;
   damage: number;
   isTracer: boolean;
+  shellType?: ShellType;
 }
 
 export interface HitEventPacket {
@@ -92,7 +94,7 @@ export interface FullSyncPacket {
   type: 'full_sync';
   seq: number;
   round: number;
-  self?: { ack: number; fireSeq: number; repairSeq: number; smokeSeq?: number; enterExitSeq: number; fuel: number };
+  self?: { ack: number; fireSeq: number; repairSeq: number; smokeSeq?: number; switchAmmoSeq?: number; enterExitSeq: number; fuel: number };
   slots: BattleSlot[];
   tanks: TankNetSnapshot[];
   infantry: InfantryNetSnapshot[];

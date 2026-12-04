@@ -62,3 +62,91 @@ export async function fetchPianoHistory(signal: AbortSignal, cursor?: string) {
   });
   return data;
 }
+
+export interface CompactFieldMatchRecord {
+  id: string;
+  playedAt: number;
+  mode: 'single' | 'multiplayer';
+  faction: 'soviet' | 'germany';
+  tankId: 't34' | 'is2' | 'pz4h' | 'tiger1';
+  result: 'victory' | 'defeat';
+  kills: number;
+  deaths: number;
+  assists: number;
+  damageDealt: number;
+  sovietScore: number;
+  germanyScore: number;
+  durationSeconds: number;
+  rrDelta: number;
+  ratingAfter: number;
+}
+
+export interface CompactFieldCareerSummary {
+  rating: number;
+  peakRating: number;
+  matchesPlayed: number;
+  wins: number;
+  losses: number;
+  winRate: number;
+  kills: number;
+  deaths: number;
+  assists: number;
+  kdaRatio: number;
+  totalDamage: number;
+  avgDamage: number;
+  t34Matches: number;
+  tiger1Matches: number;
+}
+
+export interface CompactFieldMatchHistoryPage {
+  matches: CompactFieldMatchRecord[];
+  nextCursor: string | null;
+}
+
+export interface CompactFieldLeaderboardPlayer {
+  username: string;
+  avatarUrl?: string | null;
+  rating: number;
+  matchesPlayed: number;
+  wins: number;
+  losses: number;
+  winRate: number;
+  kills: number;
+  deaths: number;
+  assists: number;
+  kdaRatio: number;
+}
+
+export async function fetchCompactFieldCareer(signal: AbortSignal) {
+  const { data } = await apiClient.get<CompactFieldCareerSummary>('/api/progress/compact-field', {
+    signal, timeout: 12000,
+  });
+  return data;
+}
+
+export async function saveCompactFieldMatch(
+  match: Omit<CompactFieldMatchRecord, 'rrDelta' | 'ratingAfter'>,
+  signal?: AbortSignal,
+) {
+  const { data } = await apiClient.post<{ id: string; rrDelta: number; ratingAfter: number }>(
+    '/api/progress/compact-field/matches',
+    match,
+    { signal, timeout: 12000 },
+  );
+  return data;
+}
+
+export async function fetchCompactFieldHistory(signal: AbortSignal, cursor?: string) {
+  const { data } = await apiClient.get<CompactFieldMatchHistoryPage>('/api/progress/compact-field/matches', {
+    signal, params: { cursor }, timeout: 12000,
+  });
+  return data;
+}
+
+export async function fetchCompactFieldLeaderboard(signal: AbortSignal) {
+  const { data } = await apiClient.get<{ players: CompactFieldLeaderboardPlayer[] }>(
+    '/api/progress/compact-field/leaderboard',
+    { signal, timeout: 12000 },
+  );
+  return data.players;
+}

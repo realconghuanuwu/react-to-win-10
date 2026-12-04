@@ -1,10 +1,21 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
+import type { CompactFieldCareerSummary, CompactFieldMatchRecord } from '../../../api/progressApi';
 import { useAuthStore } from '../../../store/useAuthStore';
 import { useDesktopStore } from '../../../store/useDesktopStore';
+import { CareerModal } from './CareerModal';
+import {
+  computeCareerSummaryFromMatches,
+  loadLocalCareerState,
+  recordCompletedMatch,
+  syncCareerWithServer,
+  type RecordedMatchOutcome,
+} from './careerStore';
+import { formatKdaRatio, resolveValorantRank } from './rankSystem';
 import {
   createCompactField,
   DEFAULT_FPS_LIMIT,
   FPS_LIMITS,
+  INFANTRY_ENABLED,
   type BattleSlot,
   type DebugEnemyMode,
   type Faction,
@@ -97,37 +108,69 @@ const FACTION_CARDS: ReadonlyArray<{
     id: 'soviet',
     title: 'SOVIET',
     tankId: 't34',
-    gun: '57 mm',
+    gun: '57 mm ZiS-4',
     stats: {
-      firepower: 72,
-      hp: 68,
+      firepower: 62,
+      hp: 66,
       hpLabel: '820',
       dmgLabel: '195',
-      speed: 88,
+      speed: 92,
       speedLabel: '51.1 km/h',
-      reload: 82,
+      reload: 88,
       reloadLabel: '7.0s',
+    },
+  },
+  {
+    id: 'soviet',
+    title: 'SOVIET',
+    tankId: 'is2',
+    gun: '122 mm D-25T',
+    stats: {
+      firepower: 98,
+      hp: 98,
+      hpLabel: '1220',
+      dmgLabel: '420',
+      speed: 60,
+      speedLabel: '37.0 km/h',
+      reload: 32,
+      reloadLabel: '20.0s',
+    },
+  },
+  {
+    id: 'germany',
+    title: 'GERMANY',
+    tankId: 'pz4h',
+    gun: '75 mm KwK40 L/48',
+    stats: {
+      firepower: 72,
+      hp: 70,
+      hpLabel: '860',
+      dmgLabel: '225',
+      speed: 65,
+      speedLabel: '39.0 km/h',
+      reload: 92,
+      reloadLabel: '6.25s',
     },
   },
   {
     id: 'germany',
     title: 'GERMANY',
     tankId: 'tiger1',
-    gun: '88mm KwK36',
+    gun: '88 mm KwK36',
     stats: {
-      firepower: 92,
-      hp: 95,
+      firepower: 82,
+      hp: 92,
       hpLabel: '1150',
       dmgLabel: '250',
       speed: 62,
       speedLabel: '38.0 km/h',
-      reload: 74,
+      reload: 78,
       reloadLabel: '7.84s',
     },
   },
 ];
 
-type MenuScreen = 'main' | 'single' | 'multiplayer' | 'settings' | 'debug';
+type MenuScreen = 'main' | 'single' | 'multiplayer' | 'settings' | 'career' | 'debug';
 type HangarMode = 'single' | 'multiplayer' | 'debug';
 
 const SENSITIVITY_STORAGE_KEY = 'compact-field-mouse-sensitivity';
@@ -215,7 +258,13 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
   const [keybinds, setKeybinds] = useState(loadKeybinds);
   const keybindsRef = useRef(keybinds);
   const [faction, setFaction] = useState<Faction>('soviet');
-  const [tankPaints, setTankPaints] = useState(() => ({ t34: loadTankPaint('t34'), tiger1: loadTankPaint('tiger1') }));
+  const [selectedTankId, setSelectedTankId] = useState<TankId>('t34');
+  const [tankPaints, setTankPaints] = useState<Record<TankId, TankPaint>>(() => ({
+    t34: loadTankPaint('t34'),
+    is2: loadTankPaint('is2'),
+    pz4h: loadTankPaint('pz4h'),
+    tiger1: loadTankPaint('tiger1'),
+  }));
   const [started, setStarted] = useState(false);
   const [paused, setPaused] = useState(false);
   const [showScoreboard, setShowScoreboard] = useState(false);
@@ -228,6 +277,16 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
   const [loadLabel, setLoadLabel] = useState('Initializing...');
   const [hud, setHud] = useState<MatchHudSnapshot | null>(null);
   const [attempt, setAttempt] = useState(0);
+  const authUser = useAuthStore((state) => state.user);
+  const [careerSummary, setCareerSummary] = useState<CompactFieldCareerSummary>(() => loadLocalCareerState().summary);
+  const [careerMatches, setCareerMatches] = useState<CompactFieldMatchRecord[]>(() => loadLocalCareerState().matches);
+  const [careerNextCursor, setCareerNextCursor] = useState<string | null>(null);
+  const [careerSynced, setCareerSynced] = useState(false);
+  const [careerInitialTab, setCareerInitialTab] = useState<'overview' | 'history' | 'leaderboard'>('overview');
+  const [lastMatchOutcome, setLastMatchOutcome] = useState<RecordedMatchOutcome | null>(null);
+  const matchRecordedRef = useRef(false);
+  const careerSummaryRef = useRef(careerSummary);
+  careerSummaryRef.current = careerSummary;
 
   const mpSessionRef = useRef<{
     networkRole: NetworkRole;
@@ -491,7 +550,7 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
       rtcRef.current.sendChatMessage(channel, clean);
       return;
     }
-    const senderName = hud?.player.driverName || TANK_SPECS[faction === 'soviet' ? 't34' : 'tiger1'].label;
+    const senderName = hud?.player.driverName || TANK_SPECS[selectedTankId].label;
     setChatMessages((prev) => [
       ...prev.slice(-39),
       {
@@ -592,6 +651,7 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
     game.current = createCompactField({
       viewport: viewport.current,
       faction,
+      playerTankId: selectedTankId,
       tankPaints,
       roomPaintSeed: rtcRef.current.roomCode ?? undefined,
       fpsLimit: fpsLimitRef.current,
@@ -728,12 +788,15 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
         case 'sprint': keyboard.current.set(event.code, { mode, action }); break;
         case 'repair': game.current?.toggleRepair(); break;
         case 'smoke': game.current?.deploySmoke(); break;
+        case 'switchAmmo': game.current?.switchAmmo(); break;
         case 'vehicle': game.current?.toggleEnterExitVehicle(); break;
         case 'view': game.current?.togglePerspective(); break;
         case 'prone': game.current?.toggleProne(); break;
         case 'jump': game.current?.jumpInfantry(); break;
         case 'primary': game.current?.setWeapon('cannon'); break;
         case 'secondary': game.current?.setWeapon('coax'); break;
+        case 'tertiary': game.current?.setWeapon('turret_mg'); break;
+        case 'quaternary': game.current?.setWeapon('hull_mg'); break;
       }
     }, options);
 
@@ -771,14 +834,70 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
 
   const isInfantryMode = hud?.player.mode === 'infantry';
   const touchReload = hud ? (isInfantryMode ? hud.player.infantryReloadLeft : hud.player.reloadLeft) : 0;
-  const touchFireStatus = hud?.aim.activeWeapon === 'coax' && !isInfantryMode
+  const touchFireStatus = hud && hud.aim.activeWeapon !== 'cannon' && !isInfantryMode
     ? (hud.aim.coaxOverheated ? 'Hot' : `${Math.round(hud.aim.coaxHeat * 100)}% heat`)
-    : (!isInfantryMode && hud?.player.barrelDamaged ? 'Jam' : touchReload > 0 ? `${touchReload.toFixed(1)}s` : 'Ready');
+    : (!isInfantryMode && hud?.player.barrelDamaged
+      ? 'Jam'
+      : !isInfantryMode && (hud?.player.ammoCount ?? 0) <= 0
+        ? 'Empty'
+        : touchReload > 0
+          ? `${touchReload.toFixed(1)}s`
+          : !isInfantryMode && hud
+            ? `${hud.player.ammoCount}/${hud.player.maxAmmo}`
+            : 'Ready');
   const winner = hud?.domination.winner ?? null;
-  const activeFactionCard = FACTION_CARDS.find((card) => card.id === faction) ?? FACTION_CARDS[0];
+  const activeFactionCard = FACTION_CARDS.find((card) => card.tankId === selectedTankId) ?? FACTION_CARDS[0];
   const activeTank = TANK_SPECS[activeFactionCard.tankId];
   const activePaint = tankPaints[activeTank.id];
   const smokeStatus = hud?.player.smokeUsed ? 'Used' : 'Ready';
+  const careerRank = resolveValorantRank(careerSummary.rating, careerSummary.matchesPlayed);
+
+  useEffect(() => {
+    const initial = loadLocalCareerState();
+    setCareerSummary(initial.summary);
+    setCareerMatches(initial.matches);
+    const controller = new AbortController();
+    void syncCareerWithServer(controller.signal).then((res) => {
+      if (controller.signal.aborted) return;
+      setCareerSummary(res.summary);
+      setCareerMatches(res.matches);
+      setCareerNextCursor(res.nextCursor);
+      setCareerSynced(res.syncedFromServer);
+    });
+    return () => controller.abort();
+  }, [authUser?.id, started]);
+
+  useEffect(() => {
+    if (!started || !winner) {
+      matchRecordedRef.current = false;
+      if (!winner) setLastMatchOutcome(null);
+      return;
+    }
+    if (matchRecordedRef.current || mapMode === 'debug' || !hud) return;
+    matchRecordedRef.current = true;
+    const outcome = recordCompletedMatch(
+      {
+        mode: isMultiplayer ? 'multiplayer' : 'single',
+        faction,
+        tankId: hud.player.tankId,
+        result: winner === faction ? 'victory' : 'defeat',
+        kills: hud.player.kills,
+        deaths: hud.player.deaths,
+        assists: hud.player.assists,
+        damageDealt: hud.player.damageDealt,
+        sovietScore: hud.domination.sovietScore,
+        germanyScore: hud.domination.germanyScore,
+        durationSeconds: Math.max(1, Math.round(hud.matchElapsedSeconds)),
+      },
+      careerSummaryRef.current,
+    );
+    setLastMatchOutcome(outcome);
+    setCareerMatches((prev) => {
+      const next = [outcome.record, ...prev.filter((m) => m.id !== outcome.record.id)];
+      setCareerSummary(computeCareerSummaryFromMatches(next));
+      return next;
+    });
+  }, [started, winner, mapMode, hud, isMultiplayer, faction]);
 
   function selectTankPaint(paint: TankPaint) {
     setTankPaints((current) => ({ ...current, [activeTank.id]: paint }));
@@ -1149,7 +1268,7 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
 
         {!started && (
           <div className="hangar-shell">
-            <HangarScene faction={faction} paint={activePaint} />
+            <HangarScene tankId={selectedTankId} paint={activePaint} />
 
             {/* Top Action & Mode Bar */}
             <header className="hangar-topbar">
@@ -1209,6 +1328,29 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
               </div>
 
               <div className="hangar-top-actions">
+                <button
+                  type="button"
+                  className={`hangar-rank-pill${menuScreen === 'career' ? ' active' : ''}`}
+                  style={{ '--rank-color': careerRank.tier.color, '--rank-glow': careerRank.tier.glow } as CSSProperties}
+                  title="Career, Match History & Ranked"
+                  aria-label={`Career and Ranked: ${careerRank.tier.name}`}
+                  onClick={() => {
+                    setCareerInitialTab('overview');
+                    setMenuScreen((prev) => (prev === 'career' ? 'main' : 'career'));
+                  }}
+                >
+                  <img src={careerRank.iconUrl} alt="" width={28} height={28} />
+                  <div className="hangar-rank-meta">
+                    <strong style={{ color: careerRank.tier.color }}>{careerRank.tier.name.toUpperCase()}</strong>
+                    <span>
+                      {careerRank.isUnranked
+                        ? 'CAREER · HISTORY'
+                        : careerRank.isRadiant
+                          ? `${careerRank.rrInTier} RR · ${careerSummary.kdaRatio.toFixed(2)} KDA`
+                          : `${careerRank.rrInTier}/100 RR · ${careerSummary.kdaRatio.toFixed(2)} KDA`}
+                    </span>
+                  </div>
+                </button>
                 <button
                   type="button"
                   className={`hangar-icon-btn${menuScreen === 'settings' ? ' active' : ''}`}
@@ -1298,11 +1440,14 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
             <div className="hangar-carousel" role="group" aria-label="Select a tank">
               {FACTION_CARDS.map((card) => (
                 <button
-                  key={card.id}
+                  key={card.tankId}
                   type="button"
-                  className={`hangar-tank-card${faction === card.id ? ' selected' : ''}`}
-                  aria-pressed={faction === card.id}
-                  onClick={() => setFaction(card.id)}
+                  className={`hangar-tank-card${selectedTankId === card.tankId ? ' selected' : ''}`}
+                  aria-pressed={selectedTankId === card.tankId}
+                  onClick={() => {
+                    setSelectedTankId(card.tankId);
+                    setFaction(card.id);
+                  }}
                 >
                   <div className="hangar-tank-flag" aria-hidden="true">
                     {card.id === 'soviet' ? (
@@ -1361,6 +1506,33 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
                   onTransferHost={rtc.transferHost}
                   onLeaveRoom={rtc.leaveRoom}
                   onStartMatch={rtc.startMatch}
+                />
+              </div>
+            )}
+
+            {/* Career, Match History & Ranked Modal Drawer */}
+            {menuScreen === 'career' && (
+              <div
+                className="hangar-modal-backdrop"
+                onClick={(e) => {
+                  if (e.target === e.currentTarget) setMenuScreen('main');
+                }}
+              >
+                <CareerModal
+                  summary={careerSummary}
+                  matches={careerMatches}
+                  nextCursor={careerNextCursor}
+                  syncedFromServer={careerSynced}
+                  currentUsername={authUser?.username ?? null}
+                  initialTab={careerInitialTab}
+                  onAppendMatches={(more, cursor) => {
+                    setCareerMatches((prev) => {
+                      const seen = new Set(prev.map((m) => m.id));
+                      return [...prev, ...more.filter((m) => !seen.has(m.id))];
+                    });
+                    setCareerNextCursor(cursor);
+                  }}
+                  onClose={() => setMenuScreen('main')}
                 />
               </div>
             )}
@@ -1683,16 +1855,98 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
 
         {started && winner && (
           <div className="respawn-overlay">
-            <div className="respawn-card victory">
+            <div className={`respawn-card victory ${winner === faction ? 'is-win' : 'is-loss'}`}>
               <h3>{winner === faction ? 'VICTORY!' : 'DEFEAT'}</h3>
               <p>
-                <b>{winner === 'soviet' ? 'Soviet' : 'Germany'}</b> secured the battlefield · Kills: <b>{hud?.player.kills ?? 0}</b>
+                <b>{winner === 'soviet' ? 'Soviet' : 'Germany'}</b> secured the battlefield ·{' '}
+                <b>SU {hud?.domination.sovietScore ?? 0}</b> — <b>{hud?.domination.germanyScore ?? 0} DE</b>
               </p>
+
+              {hud && (
+                <div className="victory-kda-grid" aria-label="Match KDA summary">
+                  <div className="victory-kda-cell">
+                    <span>K / D / A</span>
+                    <strong>{hud.player.kills} / {hud.player.deaths} / {hud.player.assists}</strong>
+                  </div>
+                  <div className="victory-kda-cell">
+                    <span>KDA</span>
+                    <strong>{formatKdaRatio(hud.player.kills, hud.player.deaths, hud.player.assists)}</strong>
+                  </div>
+                  <div className="victory-kda-cell">
+                    <span>DAMAGE</span>
+                    <strong>{hud.player.damageDealt.toLocaleString('en-US')}</strong>
+                  </div>
+                </div>
+              )}
+
+              {lastMatchOutcome && (
+                <div
+                  className="victory-rank-card"
+                  style={{ '--rank-color': lastMatchOutcome.nextRank.tier.color, '--rank-glow': lastMatchOutcome.nextRank.tier.glow } as CSSProperties}
+                >
+                  <img
+                    src={lastMatchOutcome.nextRank.iconUrl}
+                    alt={lastMatchOutcome.nextRank.tier.name}
+                    width={54}
+                    height={54}
+                  />
+                  <div className="victory-rank-info">
+                    <div className="victory-rank-top">
+                      <strong style={{ color: lastMatchOutcome.nextRank.tier.color }}>
+                        {lastMatchOutcome.nextRank.tier.name.toUpperCase()}
+                      </strong>
+                      <span className={`victory-rr-delta ${lastMatchOutcome.record.rrDelta >= 0 ? 'is-pos' : 'is-neg'}`}>
+                        {lastMatchOutcome.record.rrDelta >= 0
+                          ? `+${lastMatchOutcome.record.rrDelta} RR`
+                          : `${lastMatchOutcome.record.rrDelta} RR`}
+                      </span>
+                    </div>
+                    {(lastMatchOutcome.promoted || lastMatchOutcome.placed || lastMatchOutcome.demoted) && (
+                      <div className={`victory-rank-banner ${lastMatchOutcome.demoted ? 'is-down' : 'is-up'}`}>
+                        {lastMatchOutcome.placed
+                          ? 'RANK PLACED!'
+                          : lastMatchOutcome.promoted
+                            ? `PROMOTED TO ${lastMatchOutcome.nextRank.tier.name.toUpperCase()}!`
+                            : `DEMOTED TO ${lastMatchOutcome.nextRank.tier.name.toUpperCase()}`}
+                      </div>
+                    )}
+                    <div className="career-rr-track">
+                      <i
+                        style={{
+                          width: `${lastMatchOutcome.nextRank.progressPct}%`,
+                          background: lastMatchOutcome.nextRank.tier.color,
+                        }}
+                      />
+                    </div>
+                    <small>
+                      {lastMatchOutcome.nextRank.isRadiant
+                        ? `${lastMatchOutcome.nextRank.rrInTier} RR · Radiant`
+                        : `${lastMatchOutcome.nextRank.rrInTier} / 100 RR`}
+                    </small>
+                  </div>
+                </div>
+              )}
+
               <div className="victory-actions">
                 {!isMultiplayer ? (
-                  <button type="button" className="start-battle-btn" onClick={() => game.current?.reset()}>
-                    Play again
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      className="menu-back-btn"
+                      onClick={() => {
+                        setStarted(false);
+                        setPaused(false);
+                        setHud(null);
+                        setCareerInitialTab('history');
+                        setMenuScreen('career');
+                      }}
+                    >
+                      Match History
+                    </button>
+                    <button type="button" className="start-battle-btn" onClick={() => game.current?.reset()}>
+                      Play again
+                    </button>
+                  </>
                 ) : (
                   <>
                     <button
@@ -1778,7 +2032,7 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
                     <span>
                       {isInfantryMode
                         ? `Infantry HP ${hud.player.infantryHp}/${hud.player.infantryMaxHp} · Tank HP ${hud.player.hp}/${hud.player.maxHp}`
-                        : `HP ${hud.player.hp}/${hud.player.maxHp}`}
+                        : `HP ${hud.player.hp}/${hud.player.maxHp} · Ammo ${hud.player.ammoCount}/${hud.player.maxAmmo} (${hud.player.shellType.toUpperCase()})`}
                     </span>
                     <span>{Math.round(hud.player.speedKmh)} km/h</span>
                     <span>
@@ -1894,40 +2148,75 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
                 stance={hud.player.infantryStance}
                 weapon={isInfantryMode
                   ? (hud.player.infantryWeapon === 'rifle' ? 'Rifle' : 'AT4')
-                  : (hud.aim.activeWeapon === 'cannon' ? 'Cannon' : 'MG')}
+                  : hud.aim.activeWeapon === 'cannon'
+                    ? 'Cannon'
+                    : hud.aim.activeWeapon === 'turret_mg'
+                      ? 'Coax MG'
+                      : hud.aim.activeWeapon === 'rear_mg'
+                        ? 'Rear MG'
+                        : hud.aim.activeWeapon === 'hull_mg'
+                          ? 'Bow MG'
+                          : (TANK_SPECS[hud.player.tankId].rearMachineGunArc || TANK_SPECS[hud.player.tankId].turretMachineGunLabel) ? 'Roof MG' : 'MG'}
                 fireStatus={touchFireStatus}
-                canEnter={!isInfantryMode || Boolean(hud.player.nearbyEnterTankLabel)}
+                canEnter={INFANTRY_ENABLED && (!isInfantryMode || Boolean(hud.player.nearbyEnterTankLabel))}
                 canRepair={hud.player.repairing || (isInfantryMode
                   ? Boolean(hud.player.nearbyRepairTankLabel)
                   : hud.player.engineDamaged || hud.player.tracked || hud.player.turretDamaged || hud.player.barrelDamaged || hud.player.hp < hud.player.maxHp)}
                 repairing={hud.player.repairing}
                 smokeStatus={smokeStatus}
                 canSmoke={!hud.player.smokeUsed && !winner}
+                shellLabel={hud.player.shellType.toUpperCase()}
+                canSwitchAmmo={Boolean(hud.player.nearbyAmmoCrateLabel) && !winner}
                 onMove={moveByTouch}
                 onFire={fireByTouch}
                 onAim={() => game.current?.toggleZoom()}
                 onZoomStep={(direction) => game.current?.zoomStep(direction)}
-                onWeapon={() => game.current?.setWeapon((isInfantryMode
-                  ? hud.player.infantryWeapon === 'rifle'
-                  : hud.aim.activeWeapon === 'cannon') ? 'coax' : 'cannon')}
+                onWeapon={() => {
+                  if (isInfantryMode) {
+                    game.current?.setWeapon(hud.player.infantryWeapon === 'rifle' ? 'coax' : 'cannon');
+                    return;
+                  }
+                  const spec = TANK_SPECS[hud.player.tankId];
+                  const order: Array<'cannon' | 'coax' | 'turret_mg' | 'rear_mg' | 'hull_mg'> = ['cannon', 'coax'];
+                  if (spec.turretMachineGunLabel) order.push('turret_mg');
+                  if (spec.rearMachineGunArc) order.push('rear_mg');
+                  if (spec.hullMachineGunArc) order.push('hull_mg');
+                  const idx = order.indexOf(hud.aim.activeWeapon);
+                  game.current?.setWeapon(order[(idx + 1) % order.length]);
+                }}
                 onView={() => game.current?.togglePerspective()}
                 onProne={() => game.current?.toggleProne()}
                 onJump={() => game.current?.jumpInfantry()}
                 onRepair={() => game.current?.toggleRepair()}
                 onSmoke={() => game.current?.deploySmoke()}
+                onSwitchAmmo={() => game.current?.switchAmmo()}
                 onVehicle={() => game.current?.toggleEnterExitVehicle()}
               />
             )}
           </>
         )}
 
-        {started && hud && isInfantryMode && hud.player.alive && !hud.player.repairing && !winner && (
+        {started && hud && hud.player.alive && !winner && (
+          (isInfantryMode && !hud.player.repairing && (hud.player.nearbyEnterTankLabel || hud.player.nearbyRepairTankLabel))
+          || (!isInfantryMode && hud.player.nearbyAmmoCrateLabel)
+        ) && (
           <div className="interaction-prompt-dock" aria-live="polite">
-            {hud.player.nearbyEnterTankLabel && (
+            {isInfantryMode && hud.player.nearbyEnterTankLabel && (
               <span className="interaction-pill is-enter">{!touchMode && `[${keyLabel(keybinds.infantry.vehicle)}] `}Enter tank · {hud.player.nearbyEnterTankLabel}</span>
             )}
-            {hud.player.nearbyRepairTankLabel && (
-              <span className="interaction-pill is-repair">{!touchMode && `[${keyLabel(keybinds.infantry.repair)}] `}Repair tank · {hud.player.nearbyRepairTankLabel} (1×)</span>
+            {isInfantryMode && hud.player.nearbyRepairTankLabel && (
+              <span className="interaction-pill is-repair">{!touchMode && `[${keyLabel(keybinds.infantry.repair)}] `}Repair tank · {hud.player.nearbyRepairTankLabel}</span>
+            )}
+            {!isInfantryMode && hud.player.nearbyAmmoCrateLabel && (
+              <>
+                <span className="interaction-pill is-ammo">
+                  {hud.player.nearbyAmmoCrateLabel} · {hud.player.isResupplying ? 'Resupplying ammo & smoke...' : 'Ammo & smoke full'}
+                </span>
+                <span className="interaction-pill is-ammo-switch">
+                  {!touchMode && `[${keyLabel(keybinds.tank.switchAmmo)}] `}
+                  Switch to {hud.player.shellType === 'ap' ? 'HE' : 'AP'} ({hud.player.maxAmmo}/{hud.player.maxAmmo})
+                </span>
+              </>
             )}
           </div>
         )}

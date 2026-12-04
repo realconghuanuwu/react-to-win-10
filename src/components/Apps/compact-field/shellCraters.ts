@@ -21,11 +21,11 @@ const PIT_COLOR = new THREE.Color('#120f0c');
 const RIM_COLOR = new THREE.Color('#4d3e2c');
 const CLOD_COLOR = new THREE.Color('#3f3324');
 
-function randomCraterShape(): CraterShapeParams {
+function randomCraterShape(scale = 1): CraterShapeParams {
   return {
-    radius: 2.25 + Math.random() * 0.85,
-    depth: 0.48 + Math.random() * 0.16,
-    rimHeight: 0.14 + Math.random() * 0.06,
+    radius: (2.25 + Math.random() * 0.85) * scale,
+    depth: (0.48 + Math.random() * 0.16) * Math.min(1.45, scale),
+    rimHeight: (0.14 + Math.random() * 0.06) * Math.min(1.35, scale),
     yaw: Math.random() * Math.PI * 2,
     stretchX: 0.84 + Math.random() * 0.34,
     stretchZ: 0.84 + Math.random() * 0.34,
@@ -294,11 +294,11 @@ export function createShellCraters(
     colorAttr.needsUpdate = true;
   }
 
-  function spawn(pos: THREE.Vector3) {
+  function spawn(pos: THREE.Vector3, scale = 1) {
     const groundY = getTerrainHeight(pos.x, pos.z);
     if (Math.abs(pos.y - groundY) > 1.15) return;
 
-    const shape = randomCraterShape();
+    const shape = randomCraterShape(scale);
     const bounds = carveTerrainCrater(pos.x, pos.z, shape);
     if (!bounds) return;
 
