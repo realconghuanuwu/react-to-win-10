@@ -4,6 +4,8 @@ import { TANK_SPECS, type TankActor, type TankId } from './tankActor';
 import { getTerrainHeight, getTerrainNormal, MAP_HALF, type ObstacleCollider } from './worldMap';
 
 const WRECK_FIRE_SECONDS = 60;
+const GRAVITY = 15.5;
+const MAX_DEBRIS = 140;
 
 interface FireParticle {
   mesh: THREE.Mesh<THREE.SphereGeometry, THREE.MeshBasicMaterial>;
@@ -14,6 +16,22 @@ interface FireParticle {
   maxAge: number;
   baseScale: number;
   isSmoke: boolean;
+}
+
+interface FlyingPart {
+  obj: THREE.Object3D;
+  vx: number;
+  vy: number;
+  vz: number;
+  rx: number;
+  ry: number;
+  rz: number;
+  groundOffset: number;
+  bouncesLeft: number;
+  trailTimer: number;
+  isTurret: boolean;
+  settled: boolean;
+  ownsGeometry: boolean;
 }
 
 interface TankWreck {
@@ -31,6 +49,13 @@ interface TankWreck {
   fireSpawnTimer: number;
   smokeSpawnTimer: number;
   fireOrigin: THREE.Vector3;
+  hullRoll: number;
+  hullPitch: number;
+  hullSink: number;
+  emberMesh: THREE.Mesh | null;
+  delayedPopTimer: number;
+  delayedTurretObj: THREE.Object3D | null;
+  detachedObjects: THREE.Object3D[];
 }
 
 export interface WreckSnapshot {
@@ -47,18 +72,37 @@ export function createTankWrecks(scene: THREE.Scene) {
   const templates: Partial<Record<TankId, GLTF>> = {};
   const wrecks: TankWreck[] = [];
   const particles: FireParticle[] = [];
+  const flyingParts: FlyingPart[] = [];
+  const looseDebris: THREE.Object3D[] = [];
   let sparkCount = 8;
   const tmpNormal = new THREE.Vector3();
   const tmpUp = new THREE.Vector3(0, 1, 0);
   const tmpTilt = new THREE.Quaternion();
   const tmpYaw = new THREE.Quaternion();
+  const tmpHullTilt = new THREE.Quaternion();
+  const tmpEuler = new THREE.Euler();
+  const tmpBox = new THREE.Box3();
+  const tmpSize = new THREE.Vector3();
   const tmpObs: ObstacleCollider[] = [];
 
   const sphereGeo = new THREE.SphereGeometry(1, 8, 6);
-  const charredMat = new THREE.MeshStandardMaterial({
-    color: '#2c2e2c',
-    roughness: 0.96,
-    metalness: 0.08,
+  const emberGeo = new THREE.CylinderGeometry(0.42, 0.52, 0.14, 10);
+  const debrisGeos = [
+    new THREE.BoxGeometry(0.42, 0.06, 0.28),        // twisted armor plate
+    new THREE.BoxGeometry(0.28, 0.08, 0.16),        // broken track link
+    new THREE.CylinderGeometry(0.18, 0.18, 0.09, 8), // detached roadwheel
+    new THREE.TetrahedronGeometry(0.18, 0),         // jagged metal shard
+  ];
+  const charredMats = [
+    new THREE.MeshStandardMaterial({ color: '#242624', roughness: 0.96, metalness: 0.12 }),
+    new THREE.MeshStandardMaterial({ color: '#332922', roughness: 0.94, metalness: 0.10 }),
+    new THREE.MeshStandardMaterial({ color: '#2c2e2c', roughness: 0.97, metalness: 0.06 }),
+  ];
+  const emberMatTemplate = new THREE.MeshBasicMaterial({
+    color: '#ff6a18',
+    transparent: true,
+    opacity: 0.88,
+    toneMapped: false,
   });
   const blastMat = new THREE.MeshBasicMaterial({
     color: '#ff7a24',
@@ -83,12 +127,14 @@ export function createTankWrecks(scene: THREE.Scene) {
     w.x = THREE.MathUtils.clamp(w.x, -limit, limit);
     w.z = THREE.MathUtils.clamp(w.z, -limit, limit);
     const y = getTerrainHeight(w.x, w.z);
-    w.root.position.set(w.x, y, w.z);
+    w.root.position.set(w.x, y - w.hullSink, w.z);
     getTerrainNormal(w.x, w.z, tmpNormal);
     tmpTilt.setFromUnitVectors(tmpUp, tmpNormal);
     tmpYaw.setFromAxisAngle(tmpUp, w.yaw);
-    w.root.quaternion.copy(tmpTilt).multiply(tmpYaw);
-    w.fireOrigin.set(w.x, y + 0.55, w.z);
+    tmpEuler.set(w.hullRoll, 0, w.hullPitch);
+    tmpHullTilt.setFromEuler(tmpEuler);
+    w.root.quaternion.copy(tmpTilt).multiply(tmpYaw).multiply(tmpHullTilt);
+    w.fireOrigin.set(w.x, y + 0.55 - w.hullSink, w.z);
   }
 
   function resolveWreckStaticObstacles(
@@ -133,40 +179,237 @@ export function createTankWrecks(scene: THREE.Scene) {
     particles.push({ mesh, vx, vy, vz, age: 0, maxAge, baseScale, isSmoke });
   }
 
-  function spawnExplosionBurst(pos: THREE.Vector3) {
+  function spawnExplosionBurst(pos: THREE.Vector3, scaleMult = 1) {
     // Primary fireball
-    spawnParticle(pos.x, pos.y + 0.45, pos.z, 0, 0.9, 0, 1.35, 0.55, blastMat, false);
+    spawnParticle(pos.x, pos.y + 0.48, pos.z, 0, 1.0 * scaleMult, 0, 1.45 * scaleMult, 0.58, blastMat, false);
     // Secondary fireballs & flying sparks
-    for (let i = 0; i < sparkCount; i++) {
-      const ang = (i / sparkCount) * Math.PI * 2 + Math.random() * 0.4;
-      const spd = 1.4 + Math.random() * 2.2;
+    const totalSparks = Math.max(4, Math.round(sparkCount * scaleMult));
+    for (let i = 0; i < totalSparks; i++) {
+      const ang = (i / totalSparks) * Math.PI * 2 + Math.random() * 0.55;
+      const spd = (1.6 + Math.random() * 2.8) * scaleMult;
       spawnParticle(
         pos.x,
-        pos.y + 0.4,
+        pos.y + 0.42,
         pos.z,
         Math.cos(ang) * spd,
-        1.8 + Math.random() * 2.5,
+        (2.0 + Math.random() * 3.2) * scaleMult,
         Math.sin(ang) * spd,
-        0.28 + Math.random() * 0.25,
-        0.45 + Math.random() * 0.35,
+        (0.24 + Math.random() * 0.28) * scaleMult,
+        0.45 + Math.random() * 0.4,
         flameMat,
         false,
       );
     }
     // Initial thick explosion smoke plume
-    for (let i = 0; i < 6; i++) {
+    for (let i = 0; i < 7; i++) {
       spawnParticle(
-        pos.x + (Math.random() - 0.5) * 0.7,
+        pos.x + (Math.random() - 0.5) * 0.85,
         pos.y + 0.55,
-        pos.z + (Math.random() - 0.5) * 0.7,
-        (Math.random() - 0.5) * 0.8,
-        1.4 + Math.random() * 1.1,
-        (Math.random() - 0.5) * 0.8,
-        0.65 + Math.random() * 0.4,
-        2.0 + Math.random() * 1.0,
+        pos.z + (Math.random() - 0.5) * 0.85,
+        (Math.random() - 0.5) * 1.1,
+        1.5 + Math.random() * 1.4,
+        (Math.random() - 0.5) * 1.1,
+        (0.65 + Math.random() * 0.45) * scaleMult,
+        2.1 + Math.random() * 1.1,
         smokeMat,
         true,
       );
+    }
+  }
+
+  function trackLooseDebris(obj: THREE.Object3D) {
+    looseDebris.push(obj);
+    while (looseDebris.length > MAX_DEBRIS) {
+      const old = looseDebris.shift()!;
+      scene.remove(old);
+      const idx = flyingParts.findIndex((p) => p.obj === old);
+      if (idx >= 0) flyingParts.splice(idx, 1);
+    }
+  }
+
+  function launchTurret(
+    turret: THREE.Object3D,
+    wreck: TankWreck,
+    intense: boolean,
+    withPhysics: boolean,
+  ) {
+    wreck.root.updateMatrixWorld(true);
+    scene.attach(turret);
+    wreck.detachedObjects.push(turret);
+
+    // Add glowing molten ember core inside the now-exposed turret ring
+    if (!wreck.emberMesh) {
+      const ember = new THREE.Mesh(emberGeo, emberMatTemplate.clone());
+      ember.position.set(0, 0.52, 0);
+      wreck.root.add(ember);
+      wreck.emberMesh = ember;
+    }
+
+    const ang = Math.random() * Math.PI * 2;
+    if (!withPhysics) {
+      // Imported already-destroyed wreck: place turret resting tilted on ground nearby
+      const dist = intense ? 1.8 + Math.random() * 2.2 : 0.75 + Math.random() * 0.65;
+      const tx = wreck.x + Math.cos(ang) * dist;
+      const tz = wreck.z + Math.sin(ang) * dist;
+      turret.position.set(tx, getTerrainHeight(tx, tz) + 0.24, tz);
+      turret.rotation.set(
+        (Math.random() - 0.5) * Math.PI * (intense ? 1.6 : 0.6),
+        Math.random() * Math.PI * 2,
+        (Math.random() - 0.5) * Math.PI * (intense ? 1.6 : 0.6),
+      );
+      return;
+    }
+
+    const horizSpd = intense ? 2.1 + Math.random() * 3.4 : 1.0 + Math.random() * 1.5;
+    const upSpd = intense ? 6.2 + Math.random() * 4.2 : 3.2 + Math.random() * 1.8;
+    const spin = intense ? 3.2 + Math.random() * 3.8 : 1.6 + Math.random() * 2.0;
+
+    flyingParts.push({
+      obj: turret,
+      vx: Math.cos(ang) * horizSpd,
+      vy: upSpd,
+      vz: Math.sin(ang) * horizSpd,
+      rx: (Math.random() - 0.5) * spin * 2,
+      ry: (Math.random() - 0.5) * spin * 1.5,
+      rz: (Math.random() - 0.5) * spin * 2,
+      groundOffset: 0.22 + Math.random() * 0.14,
+      bouncesLeft: intense ? 2 : 1,
+      trailTimer: 0,
+      isTurret: true,
+      settled: false,
+      ownsGeometry: false,
+    });
+
+    // Jetting ammo-rack fire plume shooting straight out of the open turret ring
+    for (let i = 0; i < (intense ? 8 : 4); i++) {
+      spawnParticle(
+        wreck.fireOrigin.x + (Math.random() - 0.5) * 0.35,
+        wreck.fireOrigin.y + 0.15 + i * 0.12,
+        wreck.fireOrigin.z + (Math.random() - 0.5) * 0.35,
+        (Math.random() - 0.5) * 1.0,
+        3.2 + Math.random() * 3.4,
+        (Math.random() - 0.5) * 1.0,
+        0.38 + Math.random() * 0.32,
+        0.55 + Math.random() * 0.35,
+        blastMat,
+        false,
+      );
+    }
+  }
+
+  function detachAndFlingModelParts(
+    model: THREE.Object3D,
+    turret: THREE.Object3D | undefined,
+    wreck: TankWreck,
+    withPhysics: boolean,
+  ) {
+    wreck.root.updateMatrixWorld(true);
+    const turretSet = new Set<THREE.Object3D>();
+    if (turret) {
+      turret.traverse((o) => turretSet.add(o));
+    }
+
+    const hullMeshes: Array<{ mesh: THREE.Mesh; diag: number }> = [];
+    model.traverse((obj) => {
+      if (obj instanceof THREE.Mesh && !turretSet.has(obj)) {
+        tmpBox.setFromObject(obj);
+        tmpBox.getSize(tmpSize);
+        hullMeshes.push({ mesh: obj, diag: tmpSize.length() });
+      }
+    });
+    if (hullMeshes.length <= 2) return;
+
+    // Keep the largest 2 meshes (main hull body) intact; treat smaller parts (wheels, fenders,
+    // antennas, stowage boxes, hatches, spare tracks, exhausts) as detachable accessories.
+    hullMeshes.sort((a, b) => b.diag - a.diag);
+    const candidates = hullMeshes.slice(2);
+    // Shuffle candidates so a different random subset blows off every time
+    for (let i = candidates.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [candidates[i], candidates[j]] = [candidates[j], candidates[i]];
+    }
+
+    const detachRatio = 0.35 + Math.random() * 0.35;
+    const detachCount = Math.min(8, Math.max(2, Math.round(candidates.length * detachRatio)));
+
+    for (let i = 0; i < detachCount && i < candidates.length; i++) {
+      const part = candidates[i].mesh;
+      // 25% of selected accessories are completely vaporized/missing, 75% are flung out!
+      if (Math.random() < 0.25 || !withPhysics) {
+        part.visible = false;
+        continue;
+      }
+      scene.attach(part);
+      wreck.detachedObjects.push(part);
+      const ang = Math.random() * Math.PI * 2;
+      const spd = 2.8 + Math.random() * 5.2;
+      const spin = 4.0 + Math.random() * 6.0;
+      flyingParts.push({
+        obj: part,
+        vx: Math.cos(ang) * spd,
+        vy: 3.4 + Math.random() * 4.8,
+        vz: Math.sin(ang) * spd,
+        rx: (Math.random() - 0.5) * spin * 2,
+        ry: (Math.random() - 0.5) * spin * 2,
+        rz: (Math.random() - 0.5) * spin * 2,
+        groundOffset: 0.08,
+        bouncesLeft: 1,
+        trailTimer: 0.04,
+        isTurret: false,
+        settled: false,
+        ownsGeometry: false,
+      });
+    }
+  }
+
+  function spawnMetalDebris(pos: THREE.Vector3, mat: THREE.MeshStandardMaterial, withPhysics: boolean) {
+    const count = 6 + Math.floor(Math.random() * 7);
+    for (let i = 0; i < count; i++) {
+      const geo = debrisGeos[Math.floor(Math.random() * debrisGeos.length)];
+      const mesh = new THREE.Mesh(geo, mat);
+      const s = 0.65 + Math.random() * 0.85;
+      mesh.scale.set(s * (0.8 + Math.random() * 0.5), s, s * (0.8 + Math.random() * 0.5));
+      mesh.castShadow = false;
+      mesh.receiveShadow = true;
+
+      const ang = Math.random() * Math.PI * 2;
+      if (!withPhysics) {
+        const dist = 1.6 + Math.random() * 3.8;
+        const dx = pos.x + Math.cos(ang) * dist;
+        const dz = pos.z + Math.sin(ang) * dist;
+        mesh.position.set(dx, getTerrainHeight(dx, dz) + 0.05, dz);
+        mesh.rotation.set(Math.random() * Math.PI, Math.random() * Math.PI, Math.random() * Math.PI);
+        scene.add(mesh);
+        trackLooseDebris(mesh);
+        continue;
+      }
+
+      mesh.position.set(
+        pos.x + (Math.random() - 0.5) * 0.9,
+        pos.y + 0.45 + Math.random() * 0.4,
+        pos.z + (Math.random() - 0.5) * 0.9,
+      );
+      mesh.rotation.set(Math.random() * Math.PI, Math.random() * Math.PI, Math.random() * Math.PI);
+      scene.add(mesh);
+      trackLooseDebris(mesh);
+
+      const spd = 2.6 + Math.random() * 6.4;
+      const spin = 5.0 + Math.random() * 8.0;
+      flyingParts.push({
+        obj: mesh,
+        vx: Math.cos(ang) * spd,
+        vy: 3.5 + Math.random() * 5.8,
+        vz: Math.sin(ang) * spd,
+        rx: (Math.random() - 0.5) * spin * 2,
+        ry: (Math.random() - 0.5) * spin * 2,
+        rz: (Math.random() - 0.5) * spin * 2,
+        groundOffset: 0.05,
+        bouncesLeft: 1 + (Math.random() < 0.45 ? 1 : 0),
+        trailTimer: 0.06,
+        isTurret: false,
+        settled: false,
+        ownsGeometry: false,
+      });
     }
   }
 
@@ -197,18 +440,19 @@ export function createTankWrecks(scene: THREE.Scene) {
       const root = new THREE.Group();
       const model = template.scene.clone(true);
       model.scale.setScalar(spec.scale);
+      const wreckMat = charredMats[Math.floor(Math.random() * charredMats.length)];
       model.traverse((obj) => {
         if (obj instanceof THREE.Mesh) {
-          obj.material = charredMat;
+          obj.material = wreckMat;
           obj.castShadow = true;
           obj.receiveShadow = true;
         }
       });
 
       const turret = model.getObjectByName('Turret_Yaw');
+      const barrel = turret?.getObjectByName('Barrel_Pitch');
       if (turret) {
-        turret.rotation.y = turretYaw;
-        const barrel = turret.getObjectByName('Barrel_Pitch');
+        turret.rotation.y = turretYaw + (Math.random() - 0.5) * 0.45;
         if (barrel) {
           barrel.rotation.z = barrelPitch;
         }
@@ -217,26 +461,69 @@ export function createTankWrecks(scene: THREE.Scene) {
       root.add(model);
       scene.add(root);
 
+      // Randomized asymmetric hull collapse, tilt, and blast recoil kick
+      const rollSign = Math.random() < 0.5 ? -1 : 1;
+      const hullRoll = rollSign * (0.05 + Math.random() * 0.16);
+      const hullPitch = (Math.random() - 0.5) * 0.16;
+      const hullSink = 0.04 + Math.random() * 0.10;
+      const blastYawKick = withBurst ? (Math.random() - 0.5) * 0.28 : 0;
+      const blastAngle = Math.random() * Math.PI * 2;
+      const blastKickSpd = withBurst ? 0.6 + Math.random() * 1.4 : 0;
+
       const wreck: TankWreck = {
         root,
         tankId,
         x,
         z,
-        yaw,
+        yaw: yaw + blastYawKick,
         turretYaw,
         barrelPitch,
         radius: spec.hitRadius,
-        vx: 0,
-        vz: 0,
+        vx: Math.cos(blastAngle) * blastKickSpd,
+        vz: Math.sin(blastAngle) * blastKickSpd,
         age,
         fireSpawnTimer: 0,
         smokeSpawnTimer: 0,
         fireOrigin: new THREE.Vector3(),
+        hullRoll,
+        hullPitch,
+        hullSink,
+        emberMesh: null,
+        delayedPopTimer: 0,
+        delayedTurretObj: null,
+        detachedObjects: [],
       };
       syncWreckTransform(wreck);
-      if (withBurst) {
-        spawnExplosionBurst(wreck.root.position);
+
+      // Detach & fling a random subset of real tank sub-parts (wheels, fenders, boxes, etc.)
+      detachAndFlingModelParts(model, turret, wreck, withBurst);
+
+      // Pick one of 4 distinct destruction profiles so every kill looks unique
+      const roll = Math.random();
+      if (turret && roll < 0.45) {
+        // 45%: Catastrophic ammo-rack turret pop-off sky-high
+        launchTurret(turret, wreck, true, withBurst);
+      } else if (turret && roll < 0.70) {
+        // 25%: Turret blown off-axis / tumbles right beside the hull
+        launchTurret(turret, wreck, false, withBurst);
+      } else if (turret && roll < 0.85 && withBurst) {
+        // 15%: Delayed secondary ammo-rack cook-off (burns 0.45-1.15s then blows turret!)
+        wreck.delayedPopTimer = 0.45 + Math.random() * 0.70;
+        wreck.delayedTurretObj = turret;
+      } else if (turret) {
+        // 15%: Jammed crooked turret + drooped barrel + heavy asymmetric hull collapse
+        turret.rotation.y += (Math.random() - 0.5) * 1.6;
+        turret.rotation.x = (Math.random() - 0.5) * 0.22;
+        turret.rotation.z = (Math.random() - 0.5) * 0.22;
+        if (barrel) {
+          barrel.rotation.z = -0.22 - Math.random() * 0.26;
+        }
       }
+
+      if (withBurst) {
+        spawnExplosionBurst(wreck.root.position, roll < 0.45 ? 1.25 : 1.0);
+      }
+      spawnMetalDebris(wreck.root.position, wreckMat, withBurst);
       wrecks.push(wreck);
     },
 
@@ -389,8 +676,99 @@ export function createTankWrecks(scene: THREE.Scene) {
     },
 
     update(dt: number) {
+      // Simulate flying turrets & detached metal parts until they bounce and settle on terrain
+      for (let i = flyingParts.length - 1; i >= 0; i--) {
+        const fp = flyingParts[i];
+        if (fp.settled) {
+          flyingParts.splice(i, 1);
+          continue;
+        }
+        fp.vy -= GRAVITY * dt;
+        fp.obj.position.x += fp.vx * dt;
+        fp.obj.position.y += fp.vy * dt;
+        fp.obj.position.z += fp.vz * dt;
+        fp.obj.rotation.x += fp.rx * dt;
+        fp.obj.rotation.y += fp.ry * dt;
+        fp.obj.rotation.z += fp.rz * dt;
+
+        // Smoke & spark trail while flying through the air
+        fp.trailTimer -= dt;
+        if (fp.trailTimer <= 0 && (fp.isTurret || fp.vy > 0.5)) {
+          fp.trailTimer = fp.isTurret ? 0.045 : 0.09;
+          spawnParticle(
+            fp.obj.position.x,
+            fp.obj.position.y,
+            fp.obj.position.z,
+            (Math.random() - 0.5) * 0.4,
+            0.6 + Math.random() * 0.5,
+            (Math.random() - 0.5) * 0.4,
+            fp.isTurret ? 0.34 : 0.14,
+            fp.isTurret ? 0.85 : 0.45,
+            fp.isTurret && Math.random() < 0.35 ? flameMat : smokeMat,
+            !(fp.isTurret && Math.random() < 0.35),
+          );
+        }
+
+        const groundY = getTerrainHeight(fp.obj.position.x, fp.obj.position.z) + fp.groundOffset;
+        if (fp.obj.position.y <= groundY && fp.vy < 0) {
+          fp.obj.position.y = groundY;
+          if (fp.bouncesLeft > 0 && Math.abs(fp.vy) > 1.8) {
+            fp.bouncesLeft--;
+            fp.vy = -fp.vy * (fp.isTurret ? 0.28 : 0.36);
+            fp.vx *= 0.52;
+            fp.vz *= 0.52;
+            fp.rx *= 0.48;
+            fp.ry *= 0.48;
+            fp.rz *= 0.48;
+            // Dust puff on ground impact
+            if (fp.isTurret) {
+              for (let k = 0; k < 4; k++) {
+                const a = (k / 4) * Math.PI * 2 + Math.random() * 0.6;
+                spawnParticle(
+                  fp.obj.position.x,
+                  groundY + 0.1,
+                  fp.obj.position.z,
+                  Math.cos(a) * 1.4,
+                  0.8 + Math.random() * 0.7,
+                  Math.sin(a) * 1.4,
+                  0.45,
+                  1.1,
+                  smokeMat,
+                  true,
+                );
+              }
+            }
+          } else {
+            fp.settled = true;
+            flyingParts.splice(i, 1);
+          }
+        }
+      }
+
       for (const w of wrecks) {
         w.age += dt;
+
+        // Delayed secondary ammo-rack cook-off explosion
+        if (w.delayedPopTimer > 0 && w.delayedTurretObj) {
+          w.delayedPopTimer -= dt;
+          if (w.delayedPopTimer <= 0) {
+            const tObj = w.delayedTurretObj;
+            w.delayedTurretObj = null;
+            launchTurret(tObj, w, true, true);
+            spawnExplosionBurst(w.fireOrigin, 1.3);
+          }
+        }
+
+        if (w.emberMesh) {
+          const emberMat = w.emberMesh.material as THREE.MeshBasicMaterial;
+          if (w.age >= WRECK_FIRE_SECONDS) {
+            w.emberMesh.visible = false;
+          } else {
+            const cool = Math.max(0, 1 - w.age / WRECK_FIRE_SECONDS);
+            emberMat.opacity = cool * (0.65 + 0.25 * Math.sin(w.age * 9));
+          }
+        }
+
         if (w.age >= WRECK_FIRE_SECONDS) continue;
 
         // Ongoing fire & rising black smoke (fades slightly in final 5 seconds)
@@ -454,8 +832,21 @@ export function createTankWrecks(scene: THREE.Scene) {
     },
 
     reset() {
-      for (const w of wrecks) scene.remove(w.root);
+      for (const w of wrecks) {
+        scene.remove(w.root);
+        for (const obj of w.detachedObjects) {
+          scene.remove(obj);
+        }
+        if (w.emberMesh) {
+          (w.emberMesh.material as THREE.Material).dispose();
+        }
+      }
       wrecks.length = 0;
+      for (const d of looseDebris) {
+        scene.remove(d);
+      }
+      looseDebris.length = 0;
+      flyingParts.length = 0;
       for (const p of particles) {
         scene.remove(p.mesh);
         p.mesh.material.dispose();
@@ -466,7 +857,10 @@ export function createTankWrecks(scene: THREE.Scene) {
     dispose() {
       this.reset();
       sphereGeo.dispose();
-      charredMat.dispose();
+      emberGeo.dispose();
+      for (const g of debrisGeos) g.dispose();
+      for (const m of charredMats) m.dispose();
+      emberMatTemplate.dispose();
       blastMat.dispose();
       flameMat.dispose();
       smokeMat.dispose();

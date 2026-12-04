@@ -2,8 +2,14 @@ import * as THREE from 'three';
 import type { WebGPURenderer } from 'three/webgpu';
 
 const RESULT_FRAMES = 8;
+const SETTLE_FRAMES = 6;
+const OCCLUSION_SCALE = 0.25;
 
-export function createViewportOcclusion(renderer: THREE.WebGLRenderer, scene: THREE.Scene) {
+export function createViewportOcclusion(
+  renderer: THREE.WebGLRenderer,
+  scene: THREE.Scene,
+  initialEnabled = true,
+) {
   const depthScene = new THREE.Scene();
   const depthCamera = new THREE.PerspectiveCamera();
   depthCamera.matrixAutoUpdate = false;
@@ -31,12 +37,14 @@ export function createViewportOcclusion(renderer: THREE.WebGLRenderer, scene: TH
   const frustum = new THREE.Frustum();
   const viewProjection = new THREE.Matrix4();
   const context = renderer.getContext();
-  const samples = context.getParameter(context.SAMPLES) as number;
   let queryRenderer: WebGPURenderer | undefined;
+  let preparing = false;
+  let enabled = initialEnabled;
   let disposed = false;
   let dirty = true;
   let width = 0;
   let height = 0;
+  let settleFrames = 0;
   let resultFrames = 0;
   let completionProxy: THREE.Mesh | undefined;
 
@@ -66,30 +74,43 @@ export function createViewportOcclusion(renderer: THREE.WebGLRenderer, scene: TH
     queries.clear();
   };
 
-  // Give the query pass its own canvas so it cannot change the battle renderer's state.
+  // Quarter-resolution, non-MSAA depth/query context saves ~16x fillrate vs full-res MSAA.
   async function prepareQueries() {
-    const { WebGPURenderer } = await import('three/webgpu');
-    if (disposed) return;
-    const prepare = new WebGPURenderer({
-      canvas: document.createElement('canvas'),
-      forceWebGL: true,
-      antialias: samples > 0,
-      samples,
-      outputBufferType: THREE.UnsignedByteType,
-    });
-    await prepare.init();
-    if (disposed) {
-      void prepare.dispose();
-      return;
+    if (preparing || queryRenderer || disposed || !enabled) return;
+    preparing = true;
+    try {
+      const { WebGPURenderer } = await import('three/webgpu');
+      if (disposed || !enabled) return;
+      const prepare = new WebGPURenderer({
+        canvas: document.createElement('canvas'),
+        forceWebGL: true,
+        antialias: false,
+        samples: 0,
+        outputBufferType: THREE.UnsignedByteType,
+      });
+      await prepare.init();
+      if (disposed) {
+        void prepare.dispose();
+        return;
+      }
+      queryRenderer = prepare;
+      dirty = true;
+    } catch {
+      // The battle can render without occlusion if another context is unavailable.
+    } finally {
+      preparing = false;
     }
-    queryRenderer = prepare;
-    dirty = true;
   }
-  void prepareQueries().catch(() => {
-    // The battle can render without occlusion if another context is unavailable.
-  });
+  if (enabled) void prepareQueries();
 
   return {
+    setEnabled(next: boolean) {
+      if (enabled === next) return;
+      enabled = next;
+      invalidate();
+      dirty = true;
+      if (enabled) void prepareQueries();
+    },
     markOccluders(root: THREE.Object3D) {
       root.traverse((object) => {
         if (!(object instanceof THREE.Mesh) || object instanceof THREE.InstancedMesh ||
@@ -121,19 +142,21 @@ export function createViewportOcclusion(renderer: THREE.WebGLRenderer, scene: TH
       dirty = true;
     },
     render(camera: THREE.PerspectiveCamera) {
-      const query = queryRenderer;
+      const query = enabled ? queryRenderer : undefined;
       if (query && targets.length && !context.isContextLost() &&
         !(query.getContext() as WebGL2RenderingContext).isContextLost()) {
         camera.updateMatrixWorld();
         const canvas = renderer.domElement;
-        const moved = width !== canvas.width || height !== canvas.height ||
+        const qWidth = Math.max(64, Math.round(canvas.width * OCCLUSION_SCALE));
+        const qHeight = Math.max(64, Math.round(canvas.height * OCCLUSION_SCALE));
+        const moved = width !== qWidth || height !== qHeight ||
           !depthCamera.matrix.equals(camera.matrixWorld) ||
           !depthCamera.projectionMatrix.equals(camera.projectionMatrix);
         if (moved || dirty) {
           invalidate();
-          if (width !== canvas.width || height !== canvas.height) {
-            width = canvas.width;
-            height = canvas.height;
+          if (width !== qWidth || height !== qHeight) {
+            width = qWidth;
+            height = qHeight;
             query.setDrawingBufferSize(width, height, 1);
           }
           depthCamera.matrix.copy(camera.matrixWorld);
@@ -141,7 +164,11 @@ export function createViewportOcclusion(renderer: THREE.WebGLRenderer, scene: TH
           depthCamera.projectionMatrix.copy(camera.projectionMatrix);
           depthCamera.projectionMatrixInverse.copy(camera.projectionMatrixInverse);
           dirty = false;
+          // Wait until the camera stays completely still before touching the 2nd WebGL2 context.
+          settleFrames = SETTLE_FRAMES;
           resultFrames = RESULT_FRAMES + 1;
+        } else if (settleFrames > 0) {
+          settleFrames--;
         } else if (width > 0 && height > 0 && resultFrames === RESULT_FRAMES + 1) {
           viewProjection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
           frustum.setFromProjectionMatrix(viewProjection);
@@ -188,7 +215,7 @@ export function createViewportOcclusion(renderer: THREE.WebGLRenderer, scene: TH
           }
         }
       } else {
-        invalidate();
+        if (hidden.size || queries.size) invalidate();
         dirty = true;
       }
 

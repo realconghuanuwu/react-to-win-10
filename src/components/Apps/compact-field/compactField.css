@@ -1198,10 +1198,9 @@
     align-items: center;
     gap: 10px;
     padding: 5px 12px;
-    background: linear-gradient(180deg, rgba(14, 19, 24, 0.62) 0%, rgba(14, 19, 24, 0.34) 100%);
+    background: linear-gradient(180deg, rgba(14, 19, 24, 0.78) 0%, rgba(14, 19, 24, 0.62) 100%);
     border-top: 1px solid rgba(255, 255, 255, 0.14);
     border-radius: 3px;
-    backdrop-filter: blur(6px);
   }
   .battle-topbar-sub {
     display: flex;
@@ -1405,10 +1404,9 @@
   }
   .tactical-chat-hud.is-open .tc-list {
     padding: 6px 8px;
-    background: rgba(11, 15, 20, 0.66);
+    background: rgba(11, 15, 20, 0.82);
     border: 1px solid rgba(255, 255, 255, 0.14);
     border-radius: 3px;
-    backdrop-filter: blur(8px);
   }
   .tc-line {
     font: 500 12px/1.35 'Segoe UI', system-ui, sans-serif;
@@ -1430,10 +1428,9 @@
     align-items: center;
     gap: 5px;
     padding: 4px 6px;
-    background: rgba(12, 16, 22, 0.88);
+    background: rgba(12, 16, 22, 0.92);
     border: 1px solid rgba(255, 255, 255, 0.28);
     border-radius: 3px;
-    backdrop-filter: blur(10px);
     pointer-events: auto;
   }
   .tc-channel-btn {
@@ -1464,10 +1461,9 @@
   .tc-radio-bar {
     pointer-events: auto;
     padding: 7px 9px;
-    background: rgba(12, 17, 22, 0.84);
+    background: rgba(12, 17, 22, 0.9);
     border: 1px solid rgba(255, 255, 255, 0.2);
     border-radius: 3px;
-    backdrop-filter: blur(8px);
     display: grid;
     gap: 5px;
   }
@@ -1822,9 +1818,8 @@
     display: grid;
     place-items: center;
     border-radius: 3px;
-    background: rgba(14, 19, 24, 0.62);
+    background: rgba(14, 19, 24, 0.78);
     border: 1px solid rgba(255, 255, 255, 0.24);
-    backdrop-filter: blur(6px);
     color: rgba(242, 246, 250, 0.92);
     overflow: hidden;
   }
@@ -1862,9 +1857,8 @@
     width: 212px;
     padding: 6px 10px 7px;
     border-radius: 3px;
-    background: linear-gradient(180deg, rgba(16, 21, 27, 0.68) 0%, rgba(12, 16, 21, 0.82) 100%);
+    background: linear-gradient(180deg, rgba(16, 21, 27, 0.82) 0%, rgba(12, 16, 21, 0.9) 100%);
     border: 1px solid rgba(255, 255, 255, 0.22);
-    backdrop-filter: blur(8px);
     display: grid;
     gap: 4px;
   }
@@ -2115,10 +2109,9 @@
     translate: 0 -50%;
     z-index: 6;
     padding: 6px 8px;
-    background: rgba(10, 14, 18, 0.42);
-    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: rgba(10, 14, 18, 0.62);
+    border: 1px solid rgba(255, 255, 255, 0.16);
     border-radius: 3px;
-    backdrop-filter: blur(4px);
     display: grid;
     justify-items: center;
     gap: 5px;
@@ -2261,9 +2254,8 @@
   .interaction-pill {
     padding: 5px 12px;
     border-radius: var(--radius);
-    background: var(--surface);
+    background: rgba(14, 19, 24, 0.86);
     border: 1px solid var(--line-strong);
-    backdrop-filter: blur(8px);
     color: var(--ink);
     font: 600 12px/1.2 var(--mono);
     letter-spacing: 0.03em;

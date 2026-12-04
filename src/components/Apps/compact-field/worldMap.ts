@@ -509,6 +509,107 @@ for (let iz = 0; iz < TERRAIN_ROW; iz++) {
     TERRAIN_HEIGHTS[iz * TERRAIN_ROW + ix] = getGradedTerrainHeight(ix * TERRAIN_STEP - MAP_HALF, iz * TERRAIN_STEP - MAP_HALF);
   }
 }
+const BASE_TERRAIN_HEIGHTS = new Float32Array(TERRAIN_HEIGHTS);
+
+export interface CraterShapeParams {
+  radius: number;
+  depth: number;
+  rimHeight: number;
+  yaw: number;
+  stretchX: number;
+  stretchZ: number;
+  p1: number;
+  p2: number;
+  p3: number;
+  a1: number;
+  a2: number;
+  a3: number;
+}
+
+export interface CraterPatchBounds {
+  minIx: number;
+  maxIx: number;
+  minIz: number;
+  maxIz: number;
+}
+
+export function evalCraterRadiusScale(theta: number, s: CraterShapeParams): number {
+  const lobe = 1
+    + s.a1 * Math.sin(2 * theta + s.p1)
+    + s.a2 * Math.sin(3 * theta + s.p2)
+    + s.a3 * Math.sin(5 * theta + s.p3);
+  return Math.max(0.65, lobe);
+}
+
+export function carveTerrainCrater(cx: number, cz: number, shape: CraterShapeParams): CraterPatchBounds | null {
+  if (isInsideBuilding(cx, cz, 2.5) || isInFactionSafezone(cx, cz, 'soviet') || isInFactionSafezone(cx, cz, 'germany')) {
+    return null;
+  }
+  const outerPad = shape.radius * Math.max(shape.stretchX, shape.stretchZ) * 1.45 + TERRAIN_STEP;
+  const minIx = Math.max(1, Math.floor((cx - outerPad + MAP_HALF) / TERRAIN_STEP));
+  const maxIx = Math.min(TERRAIN_SEGMENTS - 1, Math.ceil((cx + outerPad + MAP_HALF) / TERRAIN_STEP));
+  const minIz = Math.max(1, Math.floor((cz - outerPad + MAP_HALF) / TERRAIN_STEP));
+  const maxIz = Math.min(TERRAIN_SEGMENTS - 1, Math.ceil((cz + outerPad + MAP_HALF) / TERRAIN_STEP));
+  if (minIx > maxIx || minIz > maxIz) return null;
+
+  const cosY = Math.cos(-shape.yaw);
+  const sinY = Math.sin(-shape.yaw);
+  const invSX = 1 / shape.stretchX;
+  const invSZ = 1 / shape.stretchZ;
+
+  for (let iz = minIz; iz <= maxIz; iz++) {
+    const wz = iz * TERRAIN_STEP - MAP_HALF;
+    const dz = wz - cz;
+    for (let ix = minIx; ix <= maxIx; ix++) {
+      const wx = ix * TERRAIN_STEP - MAP_HALF;
+      const dx = wx - cx;
+      const lx = (dx * cosY - dz * sinY) * invSX;
+      const lz = (dx * sinY + dz * cosY) * invSZ;
+      const dist = Math.hypot(lx, lz);
+      const theta = Math.atan2(lz, lx);
+      const effR = shape.radius * evalCraterRadiusScale(theta, shape);
+      const norm = dist / effR;
+      if (norm >= 1.25) continue;
+
+      let delta = 0;
+      if (norm < 0.78) {
+        // Concave bowl deep enough for infantry to duck/prone inside for real cover
+        const t = norm / 0.78;
+        const bowl = Math.cos(t * Math.PI * 0.5);
+        delta = -shape.depth * Math.pow(bowl, 1.35);
+      } else {
+        // Raised blasted-earth rim around the outer edge
+        const t = (norm - 0.78) / (1.25 - 0.78);
+        delta = shape.rimHeight * Math.sin(t * Math.PI);
+      }
+
+      const idx = iz * TERRAIN_ROW + ix;
+      const baseH = BASE_TERRAIN_HEIGHTS[idx];
+      const curH = TERRAIN_HEIGHTS[idx];
+      // Never let a nearby crater's raised rim fill in an already-excavated crater pit
+      if (delta > 0 && curH < baseH - 0.04) continue;
+      const nextH = curH + delta;
+      TERRAIN_HEIGHTS[idx] = Math.max(baseH - 1.15, Math.min(baseH + 0.35, nextH));
+    }
+  }
+  return { minIx, maxIx, minIz, maxIz };
+}
+
+export function resetTerrainHeights(): void {
+  TERRAIN_HEIGHTS.set(BASE_TERRAIN_HEIGHTS);
+}
+
+export function getTerrainHeightGrid(): Float32Array {
+  return TERRAIN_HEIGHTS;
+}
+
+export function getCraterDepthAt(x: number, z: number): number {
+  if (Math.abs(x) > MAP_HALF || Math.abs(z) > MAP_HALF) return 0;
+  const ix = Math.max(0, Math.min(TERRAIN_SEGMENTS, Math.round((x + MAP_HALF) / TERRAIN_STEP)));
+  const iz = Math.max(0, Math.min(TERRAIN_SEGMENTS, Math.round((z + MAP_HALF) / TERRAIN_STEP)));
+  const idx = iz * TERRAIN_ROW + ix;
+  return Math.max(0, BASE_TERRAIN_HEIGHTS[idx] - TERRAIN_HEIGHTS[idx]);
+}
 
 // Physics uses the same triangle heights and diagonal as the rendered terrain grid.
 export function getTerrainHeight(x: number, z: number): number {

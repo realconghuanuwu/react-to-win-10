@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { createViewportOcclusion } from './viewportOcclusion';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { fetchCachedModelBuffer } from './gltfCache';
 import { SpatialGrid } from './spatialGrid';
 import { intersectTreeTrunk } from './treeTrunk';
@@ -340,7 +341,46 @@ function buildMilitaryBases(colliders: ObstacleCollider[]): THREE.Group {
       base.add(c1, ammo1);
     }
 
-    group.add(base);
+    // Merge static base meshes by (material, castShadow, receiveShadow) to cut ~220 draw calls to ~12.
+    base.updateMatrixWorld(true);
+    const mergedBase = new THREE.Group();
+    const buckets = new Map<string, {
+      mat: THREE.Material;
+      castShadow: boolean;
+      receiveShadow: boolean;
+      geos: THREE.BufferGeometry[];
+    }>();
+    const matIds = new Map<THREE.Material, number>();
+    const rawGeos = new Set<THREE.BufferGeometry>();
+    base.traverse((obj) => {
+      if (!(obj instanceof THREE.Mesh) || Array.isArray(obj.material)) return;
+      rawGeos.add(obj.geometry);
+      let matId = matIds.get(obj.material);
+      if (matId === undefined) {
+        matId = matIds.size;
+        matIds.set(obj.material, matId);
+      }
+      const key = `${matId}:${obj.castShadow ? 1 : 0}:${obj.receiveShadow ? 1 : 0}`;
+      let bucket = buckets.get(key);
+      if (!bucket) {
+        bucket = { mat: obj.material, castShadow: obj.castShadow, receiveShadow: obj.receiveShadow, geos: [] };
+        buckets.set(key, bucket);
+      }
+      const cloned = obj.geometry.clone();
+      cloned.applyMatrix4(obj.matrixWorld);
+      bucket.geos.push(cloned);
+    });
+    for (const bucket of buckets.values()) {
+      const merged = mergeGeometries(bucket.geos, false);
+      for (const g of bucket.geos) g.dispose();
+      if (!merged) continue;
+      const mesh = new THREE.Mesh(merged, bucket.mat);
+      mesh.castShadow = bucket.castShadow;
+      mesh.receiveShadow = bucket.receiveShadow;
+      mergedBase.add(mesh);
+    }
+    for (const g of rawGeos) g.dispose();
+    group.add(mergedBase);
   }
 
   colliders.push(...getMilitaryBaseColliders());
@@ -584,7 +624,9 @@ export interface BattlefieldTerrain {
   knockPlantByKey: (key: number, dirX: number, dirZ: number) => void;
   getKnockedPlantKeys: () => number[];
   applyKnockedPlantKeys: (keys: ReadonlyArray<number>) => void;
+  onCraterBlast: (cx: number, cz: number, radius: number) => void;
   resetTrees: () => void;
+  getRenderStats: () => { grassNear: number; grassMid: number; grassUltra: number };
   dispose: () => void;
 }
 
@@ -638,6 +680,7 @@ export function buildBattlefield(
     near: THREE.Group;
     far: THREE.Group;
     bounds: THREE.Box3;
+    shadowMeshes: THREE.InstancedMesh[];
   }>();
 
   interface KnockablePlant {
@@ -645,6 +688,7 @@ export function buildBattlefield(
     x: number;
     z: number;
     y: number;
+    origY: number;
     scale: number;
     rotY: number;
     kind: number;
@@ -668,11 +712,13 @@ export function buildBattlefield(
   const treePlacements: KnockablePlant[] = [];
   const bushPlacements: KnockablePlant[] = [];
   const polePlacements: KnockablePlant[] = utilityPoles.poles.map((p, idx) => {
+    const baseY = getTerrainHeight(p.x, p.z) - 0.05;
     const item: KnockablePlant = {
       key: nextPlantKey++,
       x: p.x,
       z: p.z,
-      y: getTerrainHeight(p.x, p.z) - 0.05,
+      y: baseY,
+      origY: baseY,
       scale: 1,
       rotY: p.yaw,
       kind: 0,
@@ -702,11 +748,13 @@ export function buildBattlefield(
     kindTag: 'tree' | 'bush',
     height: number,
   ): KnockablePlant => {
+    const baseY = getTerrainHeight(x, z) - 0.04;
     const item: KnockablePlant = {
       key: nextPlantKey++,
       x,
       z,
-      y: getTerrainHeight(x, z) - 0.04,
+      y: baseY,
+      origY: baseY,
       scale,
       rotY,
       kind,
@@ -726,15 +774,60 @@ export function buildBattlefield(
     return item;
   };
 
+  interface RockRuntime {
+    x: number;
+    z: number;
+    origY: number;
+    curX: number;
+    curZ: number;
+    curY: number;
+    scale: number;
+    rotY: number;
+    kind: number;
+    origRadius: number;
+    origHeight: number;
+    collider: ObstacleCollider;
+    meshes: THREE.InstancedMesh[];
+    instIdx: number;
+    erodeFactor: number;
+    tiltX: number;
+    tiltZ: number;
+    damaged: boolean;
+  }
+
   const nature = createNatureLayout();
-  const { rocks: rockPlacements } = nature;
+  const rockRuntimes: RockRuntime[] = [];
   for (const { x, z, scale, rotY, kind } of nature.trees) {
     treePlacements.push(createPlant(x, z, scale, rotY, kind, 0.34 * scale, 'tree', 4.6 * scale));
   }
   for (const { x, z, scale, rotY, kind } of nature.bushes) {
     bushPlacements.push(createPlant(x, z, scale, rotY, kind, 0.32 * scale, 'bush', 1.1 * scale));
   }
-  for (const { x, z, radius, height } of rockPlacements) colliders.push({ x, z, radius, height });
+  for (const r of nature.rocks) {
+    const collider: ObstacleCollider = { x: r.x, z: r.z, radius: r.radius, height: r.height };
+    colliders.push(collider);
+    const origY = getTerrainHeight(r.x, r.z) - 0.04;
+    rockRuntimes.push({
+      x: r.x,
+      z: r.z,
+      origY,
+      curX: r.x,
+      curZ: r.z,
+      curY: origY,
+      scale: r.scale,
+      rotY: r.rotY,
+      kind: r.kind,
+      origRadius: r.radius,
+      origHeight: r.height,
+      collider,
+      meshes: [],
+      instIdx: -1,
+      erodeFactor: 1,
+      tiltX: 0,
+      tiltZ: 0,
+      damaged: false,
+    });
+  }
 
   // 5. Keep rooted cover at every distance and simplify individual tufts farther away.
   const grassTimeUniform = { value: 0 };
@@ -757,6 +850,7 @@ export function buildBattlefield(
 
   const tallGrassGeo = buildFoliageGeometry(grassShape(32, 1));
   const farGrassGeo = buildFoliageGeometry(grassShape(8, 3));
+  const ultraFarGrassGeo = buildFoliageGeometry(grassShape(2, 5.5));
   const tallGrassMat = new THREE.MeshLambertMaterial({
     vertexColors: true,
     side: THREE.DoubleSide,
@@ -765,6 +859,7 @@ export function buildBattlefield(
 
   const wheatGeo = buildFoliageGeometry(wheatShape(16, 1));
   const farWheatGeo = buildFoliageGeometry(wheatShape(5, 2.5));
+  const ultraFarWheatGeo = buildFoliageGeometry(wheatShape(2, 4.5));
   const wheatMat = new THREE.MeshLambertMaterial({
     vertexColors: true,
     side: THREE.DoubleSide,
@@ -779,25 +874,35 @@ export function buildBattlefield(
     inst: THREE.InstancedMesh;
     near: THREE.BufferGeometry;
     far: THREE.BufferGeometry;
+    ultraFar: THREE.BufferGeometry;
     cx: number;
     cz: number;
+    items: GroundCoverItem[];
+    clearedIndices: Set<number>;
   }> = [];
+  let grassNearCount = 0;
+  let grassMidCount = 0;
+  let grassUltraCount = 0;
   const grassDummy = new THREE.Object3D();
   const buildFoliageChunks = (
     buckets: GroundCoverItem[][],
     near: THREE.BufferGeometry,
     far: THREE.BufferGeometry,
+    ultraFar: THREE.BufferGeometry,
     mat: THREE.MeshLambertMaterial,
   ) => {
     near.computeBoundingBox();
     far.computeBoundingBox();
+    ultraFar.computeBoundingBox();
     far.scale(1, near.boundingBox!.max.y / far.boundingBox!.max.y, 1);
+    ultraFar.scale(1, near.boundingBox!.max.y / ultraFar.boundingBox!.max.y, 1);
     for (let idx = 0; idx < buckets.length; idx++) {
       const bucket = buckets[idx];
       if (!bucket.length) continue;
+      // Fixed single material & receiveShadow=false prevents per-frame shader program switching.
       const inst = new THREE.InstancedMesh(near, mat, bucket.length);
       inst.castShadow = false;
-      inst.receiveShadow = true;
+      inst.receiveShadow = false;
       inst.frustumCulled = true;
       for (let i = 0; i < bucket.length; i++) {
         const g = bucket[i];
@@ -813,9 +918,9 @@ export function buildBattlefield(
       inst.computeBoundingSphere();
       inst.computeBoundingBox();
       // Cover the wider distant blades and shader wind in both culling bounds.
-      if (inst.boundingSphere) inst.boundingSphere.radius += 0.25;
-      if (inst.boundingBox) occlusion.add(inst, inst.boundingBox.expandByScalar(0.25));
-      inst.geometry = far;
+      if (inst.boundingSphere) inst.boundingSphere.radius += 0.35;
+      if (inst.boundingBox) occlusion.add(inst, inst.boundingBox.expandByScalar(0.35));
+      inst.geometry = ultraFar;
       natureGroup.add(inst);
       const czIdx = Math.floor(idx / GROUND_COVER_CHUNKS);
       const cxIdx = idx % GROUND_COVER_CHUNKS;
@@ -823,13 +928,16 @@ export function buildBattlefield(
         inst,
         near,
         far,
+        ultraFar,
         cx: -MAP_HALF + (cxIdx + 0.5) * chunkSize,
         cz: -MAP_HALF + (czIdx + 0.5) * chunkSize,
+        items: bucket,
+        clearedIndices: new Set<number>(),
       });
     }
   };
-  buildFoliageChunks(grassBuckets, tallGrassGeo, farGrassGeo, tallGrassMat);
-  buildFoliageChunks(wheatBuckets, wheatGeo, farWheatGeo, wheatMat);
+  buildFoliageChunks(grassBuckets, tallGrassGeo, farGrassGeo, ultraFarGrassGeo, tallGrassMat);
+  buildFoliageChunks(wheatBuckets, wheatGeo, farWheatGeo, ultraFarWheatGeo, wheatMat);
 
   // Build spatial grids for O(1) collision and plant-hit lookups
   const colliderGrid = new SpatialGrid<ObstacleCollider>(12);
@@ -863,10 +971,15 @@ export function buildBattlefield(
   };
   const hidePlantImmediate = (plant: KnockablePlant) => {
     if (plant.instIdx < 0) return;
-    plant.state = 'gone';
+    plant.state = 'fallen';
+    plant.fallProgress = 1;
     activePlants.delete(plant);
+    fallAxis.set(Math.sin(plant.rotY), 0, Math.cos(plant.rotY));
+    fallQuat.setFromAxisAngle(fallAxis, Math.PI * 0.47);
+    yawQuat.setFromAxisAngle(upVec, plant.rotY);
     fallDummy.position.set(plant.x, plant.y, plant.z);
-    fallDummy.scale.setScalar(0);
+    fallDummy.quaternion.copy(fallQuat).multiply(yawQuat);
+    fallDummy.scale.setScalar(plant.scale);
     fallDummy.updateMatrix();
     for (const mesh of plant.meshes) {
       mesh.setMatrixAt(plant.instIdx, fallDummy.matrix);
@@ -940,11 +1053,17 @@ export function buildBattlefield(
 
         for (const [cell, subset] of buckets.entries()) {
           if (!subset.length) continue;
-          const addInstances = (asset: NormalizedAsset, group: THREE.Group, shadow: boolean) => {
+          const addInstances = (
+            asset: NormalizedAsset,
+            group: THREE.Group,
+            shadow: boolean,
+            shadowList?: THREE.InstancedMesh[],
+          ) => {
             for (const part of asset) {
               const inst = new THREE.InstancedMesh(part.geometry, part.material, subset.length);
               inst.castShadow = shadow;
               inst.receiveShadow = true;
+              if (shadow && shadowList) shadowList.push(inst);
               for (let idx = 0; idx < subset.length; idx++) {
                 const item = subset[idx];
                 item.instIdx = idx;
@@ -969,12 +1088,13 @@ export function buildBattlefield(
                 near: new THREE.Group(),
                 far: new THREE.Group(),
                 bounds: new THREE.Box3(),
+                shadowMeshes: [],
               };
               chunk.near.visible = false;
               natureGroup.add(chunk.near, chunk.far);
               plantDetailChunks.set(cell, chunk);
             }
-            addInstances(nearAsset, chunk.near, castShadow);
+            addInstances(nearAsset, chunk.near, castShadow, chunk.shadowMeshes);
             addInstances(farAsset, chunk.far, false);
             // Include the full swept volume of trees tipping over around their roots.
             for (const plant of subset) {
@@ -1005,8 +1125,8 @@ export function buildBattlefield(
     for (let k = 0; k < rocks.length; k++) {
       const asset = rocks[k];
       if (!asset) continue;
-      const buckets: Array<typeof rockPlacements> = Array.from({ length: NATURE_CHUNKS * NATURE_CHUNKS }, () => []);
-      for (const p of rockPlacements) {
+      const buckets: Array<RockRuntime[]> = Array.from({ length: NATURE_CHUNKS * NATURE_CHUNKS }, () => []);
+      for (const p of rockRuntimes) {
         if (p.kind !== k) continue;
         const cx = Math.min(NATURE_CHUNKS - 1, Math.max(0, Math.floor((p.x + MAP_HALF) / natureChunkSize)));
         const cz = Math.min(NATURE_CHUNKS - 1, Math.max(0, Math.floor((p.z + MAP_HALF) / natureChunkSize)));
@@ -1022,9 +1142,11 @@ export function buildBattlefield(
           inst.frustumCulled = true;
           for (let idx = 0; idx < subset.length; idx++) {
             const item = subset[idx];
-            dummy.position.set(item.x, getTerrainHeight(item.x, item.z) - 0.04, item.z);
-            dummy.rotation.set(0, item.rotY, 0);
-            dummy.scale.setScalar(item.scale);
+            item.instIdx = idx;
+            item.meshes.push(inst);
+            dummy.position.set(item.curX, item.curY, item.curZ);
+            dummy.rotation.set(item.tiltX, item.rotY, item.tiltZ);
+            dummy.scale.setScalar(item.scale * item.erodeFactor);
             dummy.updateMatrix();
             inst.setMatrixAt(idx, dummy.matrix);
           }
@@ -1091,19 +1213,40 @@ export function buildBattlefield(
       if (camPos) {
         const useHysteresis = zoomed === wasZoomed;
         wasZoomed = zoomed;
-        for (const { x, z, near, far } of plantDetailChunks.values()) {
+        const treeShadowRangeSq = 34 * 34;
+        for (const { x, z, near, far, shadowMeshes } of plantDetailChunks.values()) {
           const dx = x - camPos.x;
           const dz = z - camPos.z;
+          const distSq = dx * dx + dz * dz;
           const range = (zoomed ? 110 : 70 * lodScale) + (useHysteresis && near.visible ? 10 : 0);
-          near.visible = dx * dx + dz * dz <= range * range;
+          near.visible = distSq <= range * range;
           far.visible = !near.visible;
+          const cast = near.visible && distSq <= treeShadowRangeSq;
+          for (let i = 0; i < shadowMeshes.length; i++) {
+            shadowMeshes[i].castShadow = cast;
+          }
         }
-        const range = zoomed ? 75 : 42 * lodScale;
-        for (const { inst, near, far, cx, cz } of grassChunks) {
+        const nearRange = zoomed ? 65 : 36 * lodScale;
+        const midRange = zoomed ? 130 : 75 * lodScale;
+        grassNearCount = 0;
+        grassMidCount = 0;
+        grassUltraCount = 0;
+        for (const { inst, near, far, ultraFar, cx, cz } of grassChunks) {
           const dx = Math.max(0, Math.abs(cx - camPos.x) - chunkSize / 2);
           const dz = Math.max(0, Math.abs(cz - camPos.z) - chunkSize / 2);
-          const threshold = range + (useHysteresis && inst.geometry === near ? 5 : 0);
-          inst.geometry = dx * dx + dz * dz <= threshold * threshold ? near : far;
+          const distSq = dx * dx + dz * dz;
+          const nearThresh = nearRange + (useHysteresis && inst.geometry === near ? 4 : 0);
+          const midThresh = midRange + (useHysteresis && inst.geometry === far ? 6 : 0);
+          if (distSq <= nearThresh * nearThresh) {
+            inst.geometry = near;
+            grassNearCount++;
+          } else if (distSq <= midThresh * midThresh) {
+            inst.geometry = far;
+            grassMidCount++;
+          } else {
+            inst.geometry = ultraFar;
+            grassUltraCount++;
+          }
         }
       }
 
@@ -1131,19 +1274,6 @@ export function buildBattlefield(
         for (const plant of activePlants) {
           plant.elapsedSinceHit += dt;
 
-          if (plant.elapsedSinceHit >= 5.0) {
-            plant.state = 'gone';
-            fallDummy.position.set(plant.x, plant.y, plant.z);
-            fallDummy.scale.setScalar(0);
-            fallDummy.updateMatrix();
-            for (const mesh of plant.meshes) {
-              mesh.setMatrixAt(plant.instIdx, fallDummy.matrix);
-              dirtyMeshes.add(mesh);
-            }
-            activePlants.delete(plant);
-            continue;
-          }
-
           if (plant.state === 'falling') {
             plant.fallProgress = Math.min(1, plant.fallProgress + dt * 1.65);
             const angle = Math.pow(plant.fallProgress, 1.7) * (Math.PI * 0.47);
@@ -1162,7 +1292,9 @@ export function buildBattlefield(
             }
 
             if (plant.fallProgress >= 1) {
+              // Keep fallen trees & poles lying permanently on the ground until match reset.
               plant.state = 'fallen';
+              activePlants.delete(plant);
             }
           }
         }
@@ -1199,14 +1331,137 @@ export function buildBattlefield(
         }
       }
     },
+    onCraterBlast(cx, cz, radius) {
+      // 1. Remove grass & wheat blades inside the crater
+      const grassClearR = radius * 1.12;
+      const grassClearRSq = grassClearR * grassClearR;
+      const halfChunk = chunkSize * 0.5 + grassClearR;
+      for (const chunk of grassChunks) {
+        if (Math.abs(chunk.cx - cx) > halfChunk || Math.abs(chunk.cz - cz) > halfChunk) continue;
+        let dirty = false;
+        const { items, inst, clearedIndices } = chunk;
+        for (let i = 0; i < items.length; i++) {
+          if (clearedIndices.has(i)) continue;
+          const g = items[i];
+          const dx = g.x - cx;
+          const dz = g.z - cz;
+          if (dx * dx + dz * dz <= grassClearRSq) {
+            grassDummy.position.set(g.x, -100, g.z);
+            grassDummy.scale.set(0, 0, 0);
+            grassDummy.updateMatrix();
+            inst.setMatrixAt(i, grassDummy.matrix);
+            clearedIndices.add(i);
+            dirty = true;
+          }
+        }
+        if (dirty) inst.instanceMatrix.needsUpdate = true;
+      }
+
+      // 2. Knock down trees & poles, and clear bushes inside the blast radius
+      const nearbyPlants = plantGrid.queryRadius(cx, cz, radius * 1.35, plantQueryOut);
+      const plantDirtyMeshes = new Set<THREE.InstancedMesh>();
+      for (let i = 0; i < nearbyPlants.length; i++) {
+        const plant = nearbyPlants[i];
+        if (plant.instIdx < 0) continue;
+        const dx = plant.x - cx;
+        const dz = plant.z - cz;
+        const dist = Math.hypot(dx, dz);
+        if (plant.kindTag === 'bush') {
+          if (dist <= radius * 1.12 && plant.state !== 'gone') {
+            plant.state = 'gone';
+            activePlants.delete(plant);
+            fallDummy.position.set(plant.x, -100, plant.z);
+            fallDummy.scale.set(0, 0, 0);
+            fallDummy.updateMatrix();
+            for (const mesh of plant.meshes) {
+              mesh.setMatrixAt(plant.instIdx, fallDummy.matrix);
+              plantDirtyMeshes.add(mesh);
+            }
+          }
+          continue;
+        }
+        if (dist <= radius * 1.2) {
+          plant.y = getTerrainHeight(plant.x, plant.z) - 0.04;
+          if (plant.state === 'standing') {
+            const dirX = dist > 0.05 ? dx : Math.cos(plant.rotY);
+            const dirZ = dist > 0.05 ? dz : Math.sin(plant.rotY);
+            knockPlant(plant, dirX, dirZ);
+          } else if (plant.state === 'fallen') {
+            // Re-seat already-fallen trunk onto the deepened crater floor
+            fallAxis.set(plant.fallAxisX, 0, plant.fallAxisZ);
+            fallQuat.setFromAxisAngle(fallAxis, Math.PI * 0.47);
+            yawQuat.setFromAxisAngle(upVec, plant.rotY);
+            fallDummy.position.set(plant.x, plant.y, plant.z);
+            fallDummy.quaternion.copy(fallQuat).multiply(yawQuat);
+            fallDummy.scale.setScalar(plant.scale);
+            fallDummy.updateMatrix();
+            for (const mesh of plant.meshes) {
+              mesh.setMatrixAt(plant.instIdx, fallDummy.matrix);
+              plantDirtyMeshes.add(mesh);
+            }
+          }
+        }
+      }
+      for (const mesh of plantDirtyMeshes) mesh.instanceMatrix.needsUpdate = true;
+
+      // 3. Drop rocks into the crater pit and erode/chip them away with each blast
+      const rockDirtyMeshes = new Set<THREE.InstancedMesh>();
+      for (const rock of rockRuntimes) {
+        if (rock.instIdx < 0 || rock.erodeFactor <= 0) continue;
+        const dx = cx - rock.curX;
+        const dz = cz - rock.curZ;
+        const dist = Math.hypot(dx, dz);
+        const blastReach = radius * 1.15 + rock.origRadius;
+        if (dist > blastReach) continue;
+
+        rock.damaged = true;
+        // Erode rock down; after ~3 blasts it crumbles away completely
+        rock.erodeFactor *= 0.68;
+        if (rock.erodeFactor < 0.32) {
+          rock.erodeFactor = 0;
+          rock.collider.radius = 0;
+          rock.collider.height = 0;
+          fallDummy.position.set(rock.curX, -100, rock.curZ);
+          fallDummy.scale.set(0, 0, 0);
+          fallDummy.updateMatrix();
+        } else {
+          // Slide slightly toward crater pit center and settle onto the deepened floor
+          if (dist > 0.15) {
+            const slide = Math.min(0.45, dist * 0.25);
+            rock.curX += (dx / dist) * slide;
+            rock.curZ += (dz / dist) * slide;
+            rock.tiltX += (dz / dist) * 0.34;
+            rock.tiltZ -= (dx / dist) * 0.34;
+          } else {
+            rock.tiltX += 0.25;
+            rock.tiltZ -= 0.22;
+          }
+          rock.curY = getTerrainHeight(rock.curX, rock.curZ) - 0.06;
+          rock.collider.x = rock.curX;
+          rock.collider.z = rock.curZ;
+          rock.collider.radius = rock.origRadius * rock.erodeFactor;
+          rock.collider.height = rock.origHeight * rock.erodeFactor;
+          fallDummy.position.set(rock.curX, rock.curY, rock.curZ);
+          fallDummy.rotation.set(rock.tiltX, rock.rotY, rock.tiltZ);
+          fallDummy.scale.setScalar(rock.scale * rock.erodeFactor);
+          fallDummy.updateMatrix();
+        }
+        for (const mesh of rock.meshes) {
+          mesh.setMatrixAt(rock.instIdx, fallDummy.matrix);
+          rockDirtyMeshes.add(mesh);
+        }
+      }
+      for (const mesh of rockDirtyMeshes) mesh.instanceMatrix.needsUpdate = true;
+    },
     resetTrees() {
       pendingKnockedKeys.clear();
       activePlants.clear();
       const dirtyMeshes = new Set<THREE.InstancedMesh>();
       const resetList = (items: KnockablePlant[]) => {
         for (const plant of items) {
-          if (plant.state === 'standing' || plant.instIdx < 0) continue;
+          if ((plant.state === 'standing' && plant.y === plant.origY) || plant.instIdx < 0) continue;
           plant.state = 'standing';
+          plant.y = plant.origY;
           plant.fallProgress = 0;
           plant.elapsedSinceHit = 0;
           plant.mgHitsLeft = 12;
@@ -1223,18 +1478,63 @@ export function buildBattlefield(
       resetList(treePlacements);
       resetList(bushPlacements);
       resetList(polePlacements);
+
+      // Restore grass & wheat cleared by shell craters
+      for (const chunk of grassChunks) {
+        if (chunk.clearedIndices.size === 0) continue;
+        for (const i of chunk.clearedIndices) {
+          const g = chunk.items[i];
+          grassDummy.position.set(g.x, getTerrainHeight(g.x, g.z) - 0.015, g.z);
+          grassDummy.rotation.set(0, g.rotY, 0);
+          grassDummy.scale.set(g.sx, g.sy, g.sx);
+          grassDummy.updateMatrix();
+          chunk.inst.setMatrixAt(i, grassDummy.matrix);
+        }
+        chunk.clearedIndices.clear();
+        chunk.inst.instanceMatrix.needsUpdate = true;
+      }
+
+      // Restore eroded / fallen rocks and their colliders
+      for (const rock of rockRuntimes) {
+        if (!rock.damaged || rock.instIdx < 0) continue;
+        rock.damaged = false;
+        rock.curX = rock.x;
+        rock.curZ = rock.z;
+        rock.curY = rock.origY;
+        rock.erodeFactor = 1;
+        rock.tiltX = 0;
+        rock.tiltZ = 0;
+        rock.collider.x = rock.x;
+        rock.collider.z = rock.z;
+        rock.collider.radius = rock.origRadius;
+        rock.collider.height = rock.origHeight;
+        fallDummy.position.set(rock.x, rock.origY, rock.z);
+        fallDummy.rotation.set(0, rock.rotY, 0);
+        fallDummy.scale.setScalar(rock.scale);
+        fallDummy.updateMatrix();
+        for (const mesh of rock.meshes) {
+          mesh.setMatrixAt(rock.instIdx, fallDummy.matrix);
+          dirtyMeshes.add(mesh);
+        }
+      }
+
       for (const mesh of dirtyMeshes) {
         mesh.instanceMatrix.needsUpdate = true;
       }
+    },
+    getRenderStats() {
+      return { grassNear: grassNearCount, grassMid: grassMidCount, grassUltra: grassUltraCount };
     },
     dispose() {
       disposeObjectTree(root);
       disposeObjectTree(natureGroup);
       tallGrassGeo.dispose();
       farGrassGeo.dispose();
+      ultraFarGrassGeo.dispose();
       tallGrassMat.dispose();
       wheatGeo.dispose();
       farWheatGeo.dispose();
+      ultraFarWheatGeo.dispose();
       wheatMat.dispose();
       scene.remove(root, natureGroup);
     },

@@ -25,14 +25,25 @@ import type {
   TreeKnockPacket,
   WorldStatePacket,
 } from './multiplayerTypes';
-import { COAX_MUZZLE_SPEED, createRangeShots, predictNearbyPlantImpact } from './rangeShots';
+import { createRangeShots, COAX_MUZZLE_SPEED, predictNearbyPlantImpact } from './rangeShots';
 import { createRenderBudget, hasCoarsePointer, renderPixelRatio, TOUCH_PIXEL_RATIO } from './renderBudget';
+import { createShellCraters } from './shellCraters';
 import { defaultGraphicsQuality, GRAPHICS_PRESETS, type GraphicsQuality } from './graphicsQuality';
 import { createTankSound } from './sound';
 import { RESPAWN_SECONDS, TANK_SPECS, TankActor, type ArmorZone, type TankClass, type TankId } from './tankActor';
 import { createTankWrecks } from './tankWrecks';
 import { buildBattlefield } from './terrain';
-import { getTerrainHeight, isInFactionSafezone, MAP_HALF, type Faction, type ObstacleCollider } from './worldMap';
+import {
+  getCraterDepthAt,
+  getTerrainHeight,
+  getTerrainNormal,
+  isInFactionSafezone,
+  isInsideBuilding,
+  MAP_HALF,
+  SPAWN_POINTS,
+  type Faction,
+  type ObstacleCollider,
+} from './worldMap';
 
 import { pickAiTankPaint, type TankPaint } from './tankPaint';
 
@@ -155,10 +166,20 @@ export interface TargetDamageCamHud {
   durationSeconds: number;
 }
 
+export interface RenderStatsHud {
+  calls: number;
+  triangles: number;
+  scalePct: number;
+  grassNear: number;
+  grassMid: number;
+  grassUltra: number;
+}
+
 export interface MatchHudSnapshot {
   fps: number;
   packetLoss: number;
   matchElapsedSeconds: number;
+  renderStats: RenderStatsHud;
   domination: DominationSnapshot;
   aim: AimHudState;
   player: {
@@ -296,7 +317,7 @@ export function createCompactField({
   let quality = graphicsQuality ?? defaultGraphicsQuality(touchGraphics);
   let graphics = GRAPHICS_PRESETS[quality];
   let renderBudget = createRenderBudget(graphics.scales);
-  const pixelRatioLimit = touchGraphics ? TOUCH_PIXEL_RATIO : 1.25;
+  const pixelRatioLimit = () => (touchGraphics ? TOUCH_PIXEL_RATIO : graphics.maxPixelRatio);
   let matchReady = false;
   let renderer: THREE.WebGLRenderer;
   try {
@@ -348,7 +369,7 @@ export function createCompactField({
   viewport.append(renderer.domElement);
 
   const scene = new THREE.Scene();
-  const occlusion = createViewportOcclusion(renderer, scene);
+  const occlusion = createViewportOcclusion(renderer, scene, graphics.occlusion);
   let lastShadowUpdate = -Infinity;
   scene.background = new THREE.Color('#cbd1cf');
   scene.fog = new THREE.FogExp2('#cbd1cf', 0.0028);
@@ -366,6 +387,7 @@ export function createCompactField({
   scene.add(sun, sun.target);
 
   let battlefield: ReturnType<typeof buildBattlefield>;
+  let craters: ReturnType<typeof createShellCraters> | undefined;
   const domination = createDominationSystem(scene);
   const shots = createRangeShots(scene);
   const wrecks = createTankWrecks(scene);
@@ -374,7 +396,7 @@ export function createCompactField({
   const playerTankId: TankId = faction === 'soviet' ? 't34' : 'tiger1';
   const sound = createTankSound(playerTankId);
 
-  const camera = new THREE.PerspectiveCamera(42, 1, 0.08, 950);
+  const camera = new THREE.PerspectiveCamera(42, 1, 0.08, 460);
   const targetCamPos = new THREE.Vector3();
   const pivotPos = new THREE.Vector3();
   const lookTarget = new THREE.Vector3();
@@ -682,6 +704,74 @@ export function createCompactField({
     };
   }
 
+  function findNearestUnstuckSpot(
+    originX: number,
+    originZ: number,
+    isTank: boolean,
+    myFaction: Faction,
+    ignoreTankId: string | null,
+  ): { x: number; z: number } {
+    const enemyFaction: Faction = myFaction === 'soviet' ? 'germany' : 'soviet';
+    const limit = MAP_HALF - 8;
+    const clearance = isTank ? 2.6 : 0.9;
+    const sampleR = isTank ? 2.1 : 0.9;
+    const tmpN = new THREE.Vector3();
+
+    const isClear = (cx: number, cz: number, strictFlat: boolean): boolean => {
+      if (Math.abs(cx) > limit || Math.abs(cz) > limit) return false;
+      if (isInsideBuilding(cx, cz, clearance + 0.5)) return false;
+      if (isInFactionSafezone(cx, cz, enemyFaction)) return false;
+
+      if (strictFlat && getCraterDepthAt(cx, cz) > 0.14) return false;
+
+      getTerrainNormal(cx, cz, tmpN);
+      if (tmpN.y < (strictFlat ? 0.94 : 0.84)) return false;
+
+      const h0 = getTerrainHeight(cx, cz);
+      const maxDelta = strictFlat ? (isTank ? 0.32 : 0.24) : 0.65;
+      if (
+        Math.abs(getTerrainHeight(cx + sampleR, cz) - h0) > maxDelta ||
+        Math.abs(getTerrainHeight(cx - sampleR, cz) - h0) > maxDelta ||
+        Math.abs(getTerrainHeight(cx, cz + sampleR) - h0) > maxDelta ||
+        Math.abs(getTerrainHeight(cx, cz - sampleR) - h0) > maxDelta
+      ) {
+        return false;
+      }
+
+      const obs = queryCollidersWithWrecks(cx, cz, clearance + 1.0);
+      for (const o of obs) {
+        if (Math.hypot(o.x - cx, o.z - cz) < o.radius + clearance) return false;
+      }
+
+      for (const t of tanks) {
+        if (!t.alive || t.id === ignoreTankId) continue;
+        if (Math.hypot(t.pose.x - cx, t.pose.z - cz) < clearance + 2.8) return false;
+      }
+      return true;
+    };
+
+    const minR = isTank ? 4.5 : 2.5;
+    const stepR = isTank ? 2.5 : 2.0;
+    const maxR = 64;
+    const angles = 16;
+
+    for (const strictFlat of [true, false]) {
+      for (let r = minR; r <= maxR; r += stepR) {
+        for (let a = 0; a < angles; a++) {
+          const theta = (a / angles) * Math.PI * 2;
+          const cx = originX + Math.cos(theta) * r;
+          const cz = originZ + Math.sin(theta) * r;
+          if (isClear(cx, cz, strictFlat)) {
+            return { x: cx, z: cz };
+          }
+        }
+      }
+    }
+
+    const fallback = SPAWN_POINTS[myFaction][0];
+    return { x: fallback.x, z: fallback.z };
+  }
+
   function cancelRepair() {
     repairTotal = 0;
     repairRemaining = 0;
@@ -790,20 +880,26 @@ export function createCompactField({
     if (localInfantry && localInfantry.inVehicleId === null) {
       if (infantryAimMode === 'ads') {
         camera.fov = 22;
+        camera.far = 560;
       } else if (infantryAimMode === 'soft') {
         camera.fov = camera.aspect < 0.85 ? 40 : 32;
+        camera.far = 480;
       } else {
         camera.fov = camera.aspect < 0.85 ? 52 : 42;
+        camera.far = 460;
       }
       camera.updateProjectionMatrix();
       return;
     }
     if (zoomed) {
       camera.fov = zoomLevel === 8 ? 7 : zoomLevel === 4 ? 12 : 22;
+      camera.far = 640;
     } else if (viewMode === '1p') {
       camera.fov = camera.aspect < 0.85 ? 58 : 48;
+      camera.far = 480;
     } else {
       camera.fov = camera.aspect < 0.85 ? 52 : 42;
+      camera.far = 460;
     }
     camera.updateProjectionMatrix();
   }
@@ -1041,10 +1137,20 @@ export function createCompactField({
         }
       : null;
 
+    const grassStats = battlefield?.getRenderStats() ?? { grassNear: 0, grassMid: 0, grassUltra: 0 };
+
     onMatchUpdate({
       fps: currentFps,
       packetLoss: getPacketLossPct(),
       matchElapsedSeconds,
+      renderStats: {
+        calls: renderer.info.render.calls,
+        triangles: renderer.info.render.triangles,
+        scalePct: Math.round(renderBudget.scale * 100),
+        grassNear: grassStats.grassNear,
+        grassMid: grassStats.grassMid,
+        grassUltra: grassStats.grassUltra,
+      },
       domination: domination.snapshot(),
       aim: {
         viewMode,
@@ -1154,6 +1260,7 @@ export function createCompactField({
     if (!player) return;
     stop();
     shots.reset();
+    craters?.reset();
     wrecks.reset();
     smoke.reset();
     aimTargetDriver = null;
@@ -1660,7 +1767,7 @@ export function createCompactField({
     if (!width || !height) return false;
     camera.aspect = width / height;
     updateFov();
-    renderer.setDrawingBufferSize(width, height, renderPixelRatio(width, height, pixelRatioLimit, renderBudget.scale));
+    renderer.setDrawingBufferSize(width, height, renderPixelRatio(width, height, pixelRatioLimit(), renderBudget.scale));
     return true;
   }
 
@@ -1991,7 +2098,11 @@ export function createCompactField({
   }
 
   function renderScene(refreshShadows = false, now = performance.now()) {
-    if (graphics.shadowInterval && (refreshShadows || now - lastShadowUpdate >= graphics.shadowInterval - 1)) {
+    if (graphics.shadowInterval === 0) {
+      syncSun();
+    } else if (refreshShadows || now - lastShadowUpdate >= graphics.shadowInterval - 1) {
+      // Only move sun position/target on frames that actually re-render the shadow map.
+      syncSun();
       renderer.shadowMap.needsUpdate = true;
       lastShadowUpdate = now;
     }
@@ -2222,6 +2333,7 @@ export function createCompactField({
           undefined,
           (pos, isTracer) => {
             if (!isTracer) {
+              craters?.spawn(pos);
               const sp = getSpatialAudio(pos);
               sound.playGroundExplosion(sp.distance, sp.pan);
             }
@@ -2237,7 +2349,6 @@ export function createCompactField({
         camera.updateMatrixWorld();
       }
 
-      syncSun();
       wrecks.update(dt);
       smoke.update(dt, tanks, false, camera);
       for (let i = activePopups.length - 1; i >= 0; i--) {
@@ -2582,6 +2693,7 @@ export function createCompactField({
         },
         (pos, isTracer) => {
           if (!isTracer) {
+            craters?.spawn(pos);
             const sp = getSpatialAudio(pos);
             sound.playGroundExplosion(sp.distance, sp.pan);
           }
@@ -2623,7 +2735,6 @@ export function createCompactField({
       camera.updateMatrixWorld();
     }
 
-    syncSun();
     wrecks.update(dt);
     smoke.update(dt, tanks, true, camera);
     for (let i = activePopups.length - 1; i >= 0; i--) {
@@ -2689,6 +2800,9 @@ export function createCompactField({
       if (networkRole === 'host') {
         onHostTreeKnock?.({ type: 'tree_knock', key, dx, dz });
       }
+    });
+    craters = createShellCraters(scene, battlefield.terrainMesh, (cx, cz, radius) => {
+      battlefield?.onCraterBlast(cx, cz, radius);
     });
     updateRoadAnisotropy();
 
@@ -2962,6 +3076,7 @@ export function createCompactField({
 
     domination.applySnapshot(packet.domination);
     wrecks.importWrecks(packet.wrecks);
+    if (roundChanged) craters?.reset();
     if (!roundChanged) battlefield?.resetTrees();
     battlefield?.applyKnockedPlantKeys(packet.knockedPlants);
 
@@ -2998,6 +3113,7 @@ export function createCompactField({
       quality = next;
       graphics = GRAPHICS_PRESETS[next];
       renderBudget = createRenderBudget(graphics.scales);
+      occlusion.setEnabled(graphics.occlusion);
       wrecks.setSparkCount(graphics.wreckSparks);
       updateRoadAnisotropy();
 
@@ -3261,6 +3377,40 @@ export function createCompactField({
       localInfantry.isRepairingVisual = true;
       emitHud();
     },
+    unstuck(): boolean {
+      if (domination.winner) return false;
+      const inTank = isPlayerInTank();
+      if (inTank) {
+        if (!player || !player.alive) return false;
+        const spot = findNearestUnstuckSpot(player.pose.x, player.pose.z, true, player.faction, player.id);
+        cancelRepair();
+        player.pose.x = spot.x;
+        player.pose.z = spot.z;
+        player.leftSpeed = 0;
+        player.rightSpeed = 0;
+        player.syncTransform();
+        if (localInfantry && localInfantry.inVehicleId === player.id) {
+          localInfantry.pose.x = spot.x;
+          localInfantry.pose.z = spot.z;
+        }
+        frameCamera(1, 0);
+        pushKillfeedNotice('Unstuck: relocated to clear flat ground', player.faction);
+        emitHud();
+        renderScene(true);
+        return true;
+      }
+      if (!localInfantry || !localInfantry.alive) return false;
+      const spot = findNearestUnstuckSpot(localInfantry.pose.x, localInfantry.pose.z, false, localInfantry.faction, null);
+      cancelRepair();
+      localInfantry.pose.x = spot.x;
+      localInfantry.pose.z = spot.z;
+      localInfantry.syncTransform(0);
+      frameCamera(1, 0);
+      pushKillfeedNotice('Unstuck: relocated to clear flat ground', localInfantry.faction);
+      emitHud();
+      renderScene(true);
+      return true;
+    },
     debugDamagePlayer(kind: 'hp' | 'engine' | 'leftTrack' | 'rightTrack' | 'turret' | 'barrel' | 'kill') {
       const targetTank = player;
       if (!targetTank || !targetTank.alive) return;
@@ -3346,6 +3496,7 @@ export function createCompactField({
     },
     debugResetTrees() {
       battlefield?.resetTrees();
+      craters?.reset();
     },
     debugClearWrecks() {
       wrecks.reset();
@@ -3743,6 +3894,7 @@ export function createCompactField({
       battlefield?.dispose();
       domination.dispose();
       shots.dispose();
+      craters?.dispose();
       wrecks.dispose();
       smoke.dispose();
       sound.dispose();

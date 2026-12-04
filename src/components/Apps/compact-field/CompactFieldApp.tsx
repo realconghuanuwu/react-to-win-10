@@ -1498,6 +1498,22 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
                 >
                   Resume
                 </button>
+                <button
+                  type="button"
+                  className="reset"
+                  disabled={!ready || !hud?.player.alive}
+                  onClick={() => {
+                    game.current?.unstuck();
+                    setPaused(false);
+                    lockPointer(viewport.current);
+                  }}
+                >
+                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <circle cx="12" cy="12" r="3" />
+                    <path d="M12 2v4M12 18v4M2 12h4M18 12h4" />
+                  </svg>
+                  Unstuck
+                </button>
                 {!isMultiplayer && (
                   <button
                     className="reset"
@@ -1771,6 +1787,9 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
                       {hud.player.rightTrackDamaged ? 'R-Track: DMG' : 'R-Track: OK'} ·{' '}
                       {hud.player.turretDamaged ? 'Turret: DMG' : 'Turret: OK'} ·{' '}
                       {hud.player.barrelDamaged ? 'Barrel: DMG' : 'Barrel: OK'}
+                    </span>
+                    <span>
+                      GPU: {hud.renderStats.calls} calls · {Math.round(hud.renderStats.triangles / 1000)}k tris · {hud.renderStats.scalePct}% scale · Grass {hud.renderStats.grassNear}/{hud.renderStats.grassMid}/{hud.renderStats.grassUltra}
                     </span>
                   </div>
                 )}

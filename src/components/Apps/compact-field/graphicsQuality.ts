@@ -3,16 +3,34 @@ export type GraphicsQuality = (typeof GRAPHICS_QUALITIES)[number];
 
 export const GRAPHICS_PRESETS = {
   low: {
-    scales: [0.85, 0.7], shadowSize: 512, shadowInterval: 1000 / 15,
-    foliageLodScale: 0.75, roadAnisotropy: 2, wreckSparks: 4,
+    scales: [0.85, 0.72, 0.6],
+    shadowSize: 512,
+    shadowInterval: 1000 / 15,
+    foliageLodScale: 0.75,
+    maxPixelRatio: 1.0,
+    occlusion: false,
+    roadAnisotropy: 2,
+    wreckSparks: 4,
   },
   medium: {
-    scales: [1, 0.85], shadowSize: 1024, shadowInterval: 0,
-    foliageLodScale: 1, roadAnisotropy: 8, wreckSparks: 8,
+    scales: [1, 0.88, 0.75],
+    shadowSize: 1024,
+    shadowInterval: 0,
+    foliageLodScale: 0.9,
+    maxPixelRatio: 1.0,
+    occlusion: true,
+    roadAnisotropy: 4,
+    wreckSparks: 6,
   },
   high: {
-    scales: [1], shadowSize: 2048, shadowInterval: 0,
-    foliageLodScale: 1.25, roadAnisotropy: 16, wreckSparks: 8,
+    scales: [1, 0.9],
+    shadowSize: 2048,
+    shadowInterval: 0,
+    foliageLodScale: 1.15,
+    maxPixelRatio: 1.25,
+    occlusion: true,
+    roadAnisotropy: 8,
+    wreckSparks: 8,
   },
 } as const;
 
