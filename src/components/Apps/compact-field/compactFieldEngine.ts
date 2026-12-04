@@ -1004,6 +1004,7 @@ export function createCompactField({
         isHuman: slot.controller === 'human',
         peerId: slot.peerId,
       });
+      if (!INFANTRY_ENABLED) tank.occupiedBy = tank.isHuman ? 'player' : 'ai';
       syncTankPaint(tank);
       if (isMe) {
         player = tank;
@@ -1600,7 +1601,7 @@ export function createCompactField({
           }
         }
         const hasHumanOwner = infantryList.some((inf) => inf.assignedTankId === t.id);
-        t.occupiedBy = hasHumanOwner ? null : 'ai';
+        t.occupiedBy = INFANTRY_ENABLED ? (hasHumanOwner ? null : 'ai') : (t.isHuman ? 'player' : 'ai');
 
         killfeed.unshift({
           id: killSeq++,
@@ -1906,7 +1907,7 @@ export function createCompactField({
       t.smoke.reset();
       t.spawn();
       const infOwner = infantryList.find((inf) => inf.assignedTankId === t.id);
-      t.occupiedBy = INFANTRY_ENABLED ? (infOwner ? null : 'ai') : (t.isPlayer ? 'player' : 'ai');
+      t.occupiedBy = INFANTRY_ENABLED ? (infOwner ? null : 'ai') : (t.isHuman ? 'player' : 'ai');
     }
     for (const inf of infantryList) {
       inf.kills = 0;
@@ -2157,6 +2158,7 @@ export function createCompactField({
 
   function flushClientInput(force = false) {
     if (networkRole !== 'client' || !onClientInput || !player) return;
+    if (!INFANTRY_ENABLED && !player.isPlayer) return;
     const inputActive = isActive() && !document.hidden;
     const winner = domination.winner;
     const inTank = isPlayerInTank();
@@ -2857,7 +2859,7 @@ export function createCompactField({
 
         const clientAlive = INFANTRY_ENABLED
           ? Boolean(localInfantry && localInfantry.alive)
-          : Boolean(player && player.alive);
+          : player.isPlayer && player.alive;
         if (clientAlive && !winner) {
           const moveFwd = inputActive ? Number(isPressed('KeyW')) - Number(isPressed('KeyS')) : 0;
           const moveStrafe = inputActive ? Number(isPressed('KeyD')) - Number(isPressed('KeyA')) : 0;
@@ -3241,6 +3243,10 @@ export function createCompactField({
         if (bot === player && (!INFANTRY_ENABLED || localInfantry?.inVehicleId === bot.id || bot.occupiedBy === null)) {
           continue;
         }
+        if (!INFANTRY_ENABLED && networkRole === 'host' && bot.isHuman && bot.peerId) {
+          stepRemoteHumanTank(bot, bot.peerId, dt);
+          continue;
+        }
         if (bot.occupiedBy === null) {
           bot.step(dt, 0, 0, 0, -bot.barrel.rotation.z, queryCollidersWithWrecks, tanks);
           continue;
@@ -3251,6 +3257,10 @@ export function createCompactField({
             stepRemoteHumanTank(bot, driver.peerId, dt);
             continue;
           }
+        }
+        if (bot.occupiedBy !== 'ai') {
+          bot.step(dt, 0, 0, 0, -bot.barrel.rotation.z, queryCollidersWithWrecks, tanks);
+          continue;
         }
         if (mapMode === 'debug' && debugEnemyMode === 'idle') {
           bot.step(dt, 0, 0, 0, 0, battlefield.queryColliders, tanks);
@@ -3335,7 +3345,7 @@ export function createCompactField({
               }
             }
             const hasHumanOwner = infantryList.some((inf) => inf.assignedTankId === hit.victim.id);
-            hit.victim.occupiedBy = hasHumanOwner ? null : 'ai';
+            hit.victim.occupiedBy = INFANTRY_ENABLED ? (hasHumanOwner ? null : 'ai') : (hit.victim.isHuman ? 'player' : 'ai');
 
             killfeed.unshift({
               id: killSeq++,
@@ -4428,7 +4438,7 @@ export function createCompactField({
         tank.deaths = 0;
         tank.assists = 0;
         tank.spawn();
-        tank.occupiedBy = null;
+        tank.occupiedBy = INFANTRY_ENABLED ? null : 'player';
         if (tank.isPlayer) player = tank;
       }
       const inf = ensureHumanInfantryForSlot(targetSlot);
@@ -4472,7 +4482,7 @@ export function createCompactField({
         clearAiBrain(tank.id);
         tank.setController({ name: label, isPlayer: false, isHuman: false, peerId: null });
         syncTankPaint(tank);
-        if (tank.occupiedBy === null) tank.occupiedBy = 'ai';
+        if (!INFANTRY_ENABLED || tank.occupiedBy === null) tank.occupiedBy = 'ai';
       }
       pushKillfeedNotice(`${oldName} left the match (AI took over)`, slot.faction);
       emitHud();
@@ -4500,7 +4510,8 @@ export function createCompactField({
       for (const tSnap of packet.tanks) {
         const tank = tanks.find((t) => t.id === tSnap.id);
         if (!tank) continue;
-        const isMyDrivenTank = Boolean(localInfantry && localInfantry.inVehicleId === tank.id && tank.alive && tSnap.alive);
+        const ownsDriverSeat = INFANTRY_ENABLED ? localInfantry?.inVehicleId === tank.id : tank.isPlayer;
+        const isMyDrivenTank = ownsDriverSeat && tank.alive && tSnap.alive;
         if (isMyDrivenTank) {
           tank.applyNetworkSnapshot(tSnap, false, { skipPose: true, preserveReload });
           if (ackSeq > 0) {
