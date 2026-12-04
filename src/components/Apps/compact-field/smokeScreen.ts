@@ -15,7 +15,25 @@ const TIGER_SMOKE_PAIRS = [
 export const TIGER_SMOKE_SHOTS = TIGER_SMOKE_PAIRS.flatMap(({ spread, ...pair }) =>
   [-1, 1].map((side) => ({ ...pair, lateral: side * spread, side })));
 
-export type TigerSmokeShot = (typeof TIGER_SMOKE_SHOTS)[number];
+export interface SmokeShot {
+  range: number;
+  lateral: number;
+  delay: number;
+  radius: number;
+  side: number;
+  tube?: number;
+}
+
+const PUMA_SMOKE_SHOTS: readonly SmokeShot[] = [
+  { range: 13, spread: 1.65, delay: 0, radius: 2.5 },
+  { range: 11, spread: 4.2, delay: 0.12, radius: 2.8 },
+  { range: 6.5, spread: 5.0, delay: 0.24, radius: 3.2 },
+].flatMap(({ spread, ...pair }, index) =>
+  [-1, 1].map((side) => ({ ...pair, lateral: side * spread, side, tube: index + 1 })));
+
+export function launcherSmokeShots(tankId: string): readonly SmokeShot[] {
+  return tankId === 'puma' ? PUMA_SMOKE_SHOTS : TIGER_SMOKE_SHOTS;
+}
 
 const VOLLEY_SECONDS = Math.max(...TIGER_SMOKE_SHOTS.map(({ delay }) => delay)) + FLIGHT_SECONDS;
 
@@ -106,6 +124,7 @@ export class TankSmokeState {
 interface SmokeTank {
   id: string;
   alive: boolean;
+  spec: { id: string };
   pose: Pose;
   smoke: TankSmokeState;
 }
@@ -121,7 +140,7 @@ interface SmokeVolume extends Point {
 
 export type SmokeSightTest = (from: Point, to: Point) => boolean;
 
-export function smokeLanding(pose: SmokeLaunch, { range, lateral }: TigerSmokeShot): Point {
+export function smokeLanding(pose: SmokeLaunch, { range, lateral }: SmokeShot): Point {
   const yaw = pose.yaw + pose.turretYaw;
   return {
     x: pose.x - range * Math.cos(yaw) + lateral * Math.sin(yaw),
@@ -158,7 +177,7 @@ export function createSmokeScreen() {
       volumes.length = 0;
       for (const tank of tanks) {
         for (const launch of tank.smoke.launches) {
-          for (const shot of TIGER_SMOKE_SHOTS) {
+          for (const shot of launcherSmokeShots(tank.spec.id)) {
             const cloudAge = launch.age - shot.delay - FLIGHT_SECONDS;
             if (cloudAge >= 0.18 && cloudAge < GRENADE_CLOUD_SECONDS - 2) {
               const radius = shot.radius * Math.min(1, cloudAge / 0.85, (GRENADE_CLOUD_SECONDS - 2 - cloudAge) / 6);

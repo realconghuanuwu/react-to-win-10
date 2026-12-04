@@ -6,10 +6,10 @@ import {
   EXHAUST_CLOUD_SPACING,
   FLIGHT_SECONDS,
   GRENADE_CLOUD_SECONDS,
-  TIGER_SMOKE_SHOTS,
+  launcherSmokeShots,
   smokeLanding,
   type SmokeLaunch,
-  type TigerSmokeShot,
+  type SmokeShot,
 } from './smokeScreen';
 import { getTerrainHeight, getTerrainNormal } from './worldMap';
 
@@ -51,7 +51,7 @@ interface Puff {
 
 interface Grenade {
   tank: TankActor;
-  shot: TigerSmokeShot;
+  shot: SmokeShot;
   mesh: THREE.Mesh<THREE.SphereGeometry, THREE.MeshBasicMaterial>;
   from: THREE.Vector3;
   to: THREE.Vector3;
@@ -115,7 +115,7 @@ export function createTankSmoke(scene: THREE.Scene) {
     const turret = new THREE.Quaternion().setFromAxisAngle(UP, pose.turretYaw);
     const pivot = tank.root.worldToLocal(tank.turret.getWorldPosition(new THREE.Vector3()));
     const center = new THREE.Vector3(pose.x, getTerrainHeight(pose.x, pose.z), pose.z);
-    for (const shot of TIGER_SMOKE_SHOTS) {
+    for (const shot of launcherSmokeShots(tank.spec.id)) {
       const age = pose.age - shot.delay;
       const { x, z } = smokeLanding(pose, shot);
       const to = new THREE.Vector3(x, getTerrainHeight(x, z) + 0.3, z);
@@ -123,8 +123,11 @@ export function createTankSmoke(scene: THREE.Scene) {
         bloom(to, shot.radius, age - FLIGHT_SECONDS);
       } else {
         // The GLB faces -X. The two launchers are on the front corners of the turret.
-        const from = new THREE.Vector3(-0.39, 0.18, shot.side * 0.36)
-          .applyQuaternion(turret).add(pivot).applyQuaternion(hull).add(center);
+        const marker = shot.tube && tank.turret.getObjectByName(`Smoke_FX_${shot.side < 0 ? 'L' : 'R'}_0${shot.tube}`);
+        const localOrigin = marker
+          ? tank.turret.worldToLocal(marker.getWorldPosition(new THREE.Vector3()))
+          : new THREE.Vector3(-0.39, 0.18, shot.side * 0.36);
+        const from = localOrigin.applyQuaternion(turret).add(pivot).applyQuaternion(hull).add(center);
         const mesh = new THREE.Mesh(grenadeGeometry, grenadeMaterial);
         mesh.position.copy(from);
         mesh.visible = false;

@@ -1,4 +1,14 @@
+import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { GLTFLoader, type GLTF } from 'three/addons/loaders/GLTFLoader.js';
+
+let dracoLoader: DRACOLoader | null = null;
+function getDracoLoader(): DRACOLoader {
+  if (!dracoLoader) {
+    dracoLoader = new DRACOLoader();
+    dracoLoader.setDecoderPath(`${import.meta.env.BASE_URL}assets/compact-field/draco/`);
+  }
+  return dracoLoader;
+}
 
 const MODEL_CACHE_NAME = 'compact-field-models-v2';
 const inFlightBuffers = new Map<string, Promise<ArrayBuffer>>();
@@ -121,7 +131,9 @@ export function loadCachedGltf(url: string, signal?: AbortSignal): Promise<GLTF>
 
   const pending = (async () => {
     const data = await fetchCachedModelBuffer(url);
-    return new GLTFLoader().parseAsync(data, '');
+    const loader = new GLTFLoader();
+    loader.setDRACOLoader(getDracoLoader());
+    return loader.parseAsync(data, '');
   })();
 
   if (!signal) return pending;

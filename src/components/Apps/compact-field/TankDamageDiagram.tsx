@@ -79,8 +79,8 @@ export function TankDamageDiagram({ hud, keybinds, touchMode }: Props) {
 
   const damagedModules: string[] = [];
   if (player.engineDamaged) damagedModules.push('ENGINE');
-  if (player.leftTrackDamaged) damagedModules.push('L-TRACK');
-  if (player.rightTrackDamaged) damagedModules.push('R-TRACK');
+  if (player.leftTrackDamaged) damagedModules.push(player.tankId === 'puma' ? 'L-WHEELS' : 'L-TRACK');
+  if (player.rightTrackDamaged) damagedModules.push(player.tankId === 'puma' ? 'R-WHEELS' : 'R-TRACK');
   if (player.turretDamaged) damagedModules.push('TURRET');
   if (player.barrelDamaged) damagedModules.push('BARREL');
 

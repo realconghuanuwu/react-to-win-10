@@ -83,7 +83,7 @@ interface Callbacks {
   onTreeKnock: (packet: TreeKnockPacket) => void;
   onChatMessage?: (packet: ChatMessagePacket) => void;
   onClientInput: (peerId: string, input: RemoteClientInput) => void;
-  onClientSyncRequest: (peerId: string, username: string, team: CompactFieldTeam) => void;
+  onClientSyncRequest: (peerId: string, username: string, team: CompactFieldTeam, prefersPuma?: boolean) => void;
   onClientLeft: (peerId: string) => void;
   onHostResetRequest: () => void;
   onPromotedToHost: (newHostPeerId: string, activePeerIds: ReadonlySet<string>) => void;
@@ -297,7 +297,7 @@ export function useCompactFieldMultiplayer(callbacks: Callbacks) {
         setPings(msg.pings);
         break;
       case 'sync_request':
-        cb.onClientSyncRequest(remotePeerId, msg.username, msg.team);
+        cb.onClientSyncRequest(remotePeerId, msg.username, msg.team, peersRef.current.find((peer) => peer.peerId === remotePeerId)?.prefersPuma);
         break;
       case 'client_input':
         cb.onClientInput(remotePeerId, msg.input);
@@ -962,10 +962,10 @@ export function useCompactFieldMultiplayer(callbacks: Callbacks) {
     isConnecting,
     error,
     listRooms: listCompactFieldRooms,
-    createRoom: (opts: { roomName?: string; visibility: RtcRoomVisibility; team: CompactFieldTeam }) =>
+    createRoom: (opts: { roomName?: string; visibility: RtcRoomVisibility; team: CompactFieldTeam; prefersPuma?: boolean }) =>
       enterRoom(() => createRtcRoom({ ...opts, appId: 'compact-field' }), 'Could not create the room.'),
-    joinRoom: (code: string, team: CompactFieldTeam) =>
-      enterRoom(() => joinRtcRoom(code, { team }), 'Could not join the room.'),
+    joinRoom: (code: string, team: CompactFieldTeam, prefersPuma?: boolean) =>
+      enterRoom(() => joinRtcRoom(code, { team, prefersPuma }), 'Could not join the room.'),
     leaveRoom: () => leaveRoom(),
     switchTeam,
     kickPlayer,

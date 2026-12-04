@@ -36,7 +36,7 @@ import { SquadRosterHud } from './SquadRosterHud';
 import { QUICK_RADIO_LINES, TacticalChatHud } from './TacticalChatHud';
 import { TacticalMinimap } from './TacticalMinimap';
 import { TankDamageDiagram } from './TankDamageDiagram';
-import { TANK_SPECS, type TankClass, type TankId } from './tankActor';
+import { getBattleTankId, TANK_SPECS, type TankClass, type TankId } from './tankActor';
 import { VehicleCombatHud } from './VehicleCombatHud';
 import { FABRIC_PAINTS, isTankPaint, TANK_PAINTS, type TankPaint } from './tankPaint';
 import { hasCoarsePointer, TOUCH_FRAME_LIMIT } from './renderBudget';
@@ -107,6 +107,22 @@ const FACTION_CARDS: ReadonlyArray<{
   {
     id: 'soviet',
     title: 'SOVIET',
+    tankId: 'bt7',
+    gun: '45 mm 20-K',
+    stats: {
+      firepower: 38,
+      hp: 47,
+      hpLabel: '580',
+      dmgLabel: '115',
+      speed: 96,
+      speedLabel: '54.7 km/h',
+      reload: 99,
+      reloadLabel: '3.77s',
+    },
+  },
+  {
+    id: 'soviet',
+    title: 'SOVIET',
     tankId: 't34',
     gun: '57 mm ZiS-4',
     stats: {
@@ -134,6 +150,22 @@ const FACTION_CARDS: ReadonlyArray<{
       speedLabel: '37.0 km/h',
       reload: 32,
       reloadLabel: '20.0s',
+    },
+  },
+  {
+    id: 'germany',
+    title: 'GERMANY',
+    tankId: 'puma',
+    gun: '50 mm KwK39',
+    stats: {
+      firepower: 41,
+      hp: 50,
+      hpLabel: '620',
+      dmgLabel: '125',
+      speed: 100,
+      speedLabel: '80 km/h',
+      reload: 100,
+      reloadLabel: '3.7s',
     },
   },
   {
@@ -262,7 +294,9 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
   const [tankPaints, setTankPaints] = useState<Record<TankId, TankPaint>>(() => ({
     t34: loadTankPaint('t34'),
     is2: loadTankPaint('is2'),
+    bt7: loadTankPaint('bt7'),
     pz4h: loadTankPaint('pz4h'),
+    puma: loadTankPaint('puma'),
     tiger1: loadTankPaint('tiger1'),
   }));
   const [started, setStarted] = useState(false);
@@ -300,36 +334,37 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
     fullSync: null,
   });
 
-  const pendingSyncPeersRef = useRef<Map<string, { username: string; team: 'soviet' | 'germany' }>>(new Map());
+  const pendingSyncPeersRef = useRef<Map<string, { username: string; team: Faction; prefersPuma?: boolean }>>(new Map());
   const engineReadyRef = useRef(false);
 
-  const buildInitialSlots = (peersList: ReadonlyArray<{ peerId: string; username: string; team?: 'soviet' | 'germany' }>): BattleSlot[] => {
+  const buildInitialSlots = (peersList: ReadonlyArray<{
+    peerId: string;
+    username: string;
+    team?: Faction;
+    prefersPuma?: boolean;
+  }>): BattleSlot[] => {
     const slots: BattleSlot[] = [];
-    const sovietHumans = peersList.filter((p) => (p.team ?? 'soviet') === 'soviet');
-    const germanyHumans = peersList.filter((p) => p.team === 'germany');
-    for (let i = 0; i < 6; i++) {
-      const human = sovietHumans[i];
-      slots.push({
-        slotIndex: i,
-        tankId: `soviet-${i}`,
-        faction: 'soviet',
-        controller: human ? 'human' : 'ai',
-        peerId: human?.peerId ?? null,
-        name: human?.username ?? `T-34-57 Bot #${i + 1}`,
-        ping: 0,
+    for (const team of ['soviet', 'germany'] as const) {
+      const humans = peersList.filter((peer) => (peer.team ?? 'soviet') === team);
+      const teamSlots = Array.from({ length: 6 }, (_, index): BattleSlot => {
+        const specId = getBattleTankId(team, index);
+        return {
+          slotIndex: index,
+          tankId: team + '-' + index,
+          specId,
+          faction: team,
+          controller: 'ai',
+          peerId: null,
+          name: TANK_SPECS[specId].label + ' Bot #' + (index + 1),
+          ping: 0,
+        };
       });
-    }
-    for (let i = 0; i < 6; i++) {
-      const human = germanyHumans[i];
-      slots.push({
-        slotIndex: i,
-        tankId: `germany-${i}`,
-        faction: 'germany',
-        controller: human ? 'human' : 'ai',
-        peerId: human?.peerId ?? null,
-        name: human?.username ?? `Tiger I Bot #${i + 1}`,
-        ping: 0,
-      });
+      for (const human of [...humans].sort((a, b) => Number(Boolean(b.prefersPuma)) - Number(Boolean(a.prefersPuma)))) {
+        const slot = (human.prefersPuma ? teamSlots.find((s) => s.specId === 'puma' && !s.peerId) : undefined)
+          ?? teamSlots.find((s) => !s.peerId);
+        if (slot) Object.assign(slot, { controller: 'human', peerId: human.peerId, name: human.username });
+      }
+      slots.push(...teamSlots);
     }
     return slots;
   };
@@ -428,12 +463,12 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
     onClientInput: (peerId, input) => {
       game.current?.applyClientInput(peerId, input);
     },
-    onClientSyncRequest: (peerId, username, team) => {
+    onClientSyncRequest: (peerId, username, team, prefersPuma) => {
       if (!engineReadyRef.current || !game.current) {
-        pendingSyncPeersRef.current.set(peerId, { username, team });
+        pendingSyncPeersRef.current.set(peerId, { username, team, prefersPuma });
         return;
       }
-      const res = game.current.replaceAiSlotWithPlayer(peerId, username, team);
+      const res = game.current.replaceAiSlotWithPlayer(peerId, username, team, prefersPuma);
       if (res) {
         rtcRef.current.sendFullSyncToPeer(peerId, res.fullSync);
         rtcRef.current.broadcastReliable({ type: 'slot_replaced', slots: res.fullSync.slots });
@@ -696,7 +731,7 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
             rtcRef.current.requestSync();
           } else if (mp.networkRole === 'host' && game.current) {
             for (const [peerId, info] of pendingSyncPeersRef.current.entries()) {
-              game.current.replaceAiSlotWithPlayer(peerId, info.username, info.team);
+              game.current.replaceAiSlotWithPlayer(peerId, info.username, info.team, info.prefersPuma);
             }
             pendingSyncPeersRef.current.clear();
             rtcRef.current.broadcastFullSync(game.current.exportFullSync());
@@ -1499,8 +1534,9 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
                   error={rtc.error}
                   onBack={() => setMenuScreen('main')}
                   onListRooms={rtc.listRooms}
-                  onCreateRoom={rtc.createRoom}
-                  onJoinRoom={rtc.joinRoom}
+                  preferredTeam={selectedTankId === 'puma' ? 'germany' : undefined}
+                  onCreateRoom={(options) => rtc.createRoom({ ...options, prefersPuma: selectedTankId === 'puma' })}
+                  onJoinRoom={(code, team) => rtc.joinRoom(code, team, selectedTankId === 'puma')}
                   onSwitchTeam={rtc.switchTeam}
                   onKickPlayer={rtc.kickPlayer}
                   onTransferHost={rtc.transferHost}

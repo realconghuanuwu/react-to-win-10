@@ -6,6 +6,7 @@ export type RtcRoomStatus = 'lobby' | 'playing';
 export type RtcRoomVisibility = 'public' | 'private';
 
 export interface RtcPeerInfo {
+  prefersPuma?: boolean;
   peerId: string;
   username: string;
   isHost: boolean;
@@ -59,6 +60,7 @@ export async function createRtcRoom(options?: {
   visibility?: RtcRoomVisibility;
   roomName?: string;
   team?: CompactFieldTeam;
+  prefersPuma?: boolean;
 }): Promise<RtcRoomResponse> {
   const { data } = await apiClient.post<RtcRoomResponse>('/api/rtc/rooms', options ?? {});
   return data;
@@ -66,7 +68,7 @@ export async function createRtcRoom(options?: {
 
 export async function joinRtcRoom(
   roomCode: string,
-  options?: { team?: CompactFieldTeam },
+  options?: { team?: CompactFieldTeam; prefersPuma?: boolean },
 ): Promise<RtcRoomResponse> {
   const code = roomCode.trim().toUpperCase();
   const { data } = await apiClient.post<RtcRoomResponse>(`/api/rtc/rooms/${code}/join`, options ?? {});

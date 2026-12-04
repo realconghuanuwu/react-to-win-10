@@ -40,6 +40,7 @@ import {
   type ShellType,
   type TankClass,
   type TankId,
+  getBattleTankId,
 } from './tankActor';
 import { createTankWrecks } from './tankWrecks';
 import { buildBattlefield } from './terrain';
@@ -3011,7 +3012,7 @@ export function createCompactField({
     });
     updateRoadAnisotropy();
 
-    const totalModels = INFANTRY_ENABLED ? 11 : 6;
+    const totalModels = INFANTRY_ENABLED ? 13 : 8;
     onLoadProgress?.(28, `Loading vehicles & buildings (0/${totalModels})...`);
     await nextFrame();
     if (controller.signal.aborted) return;
@@ -3027,11 +3028,13 @@ export function createCompactField({
       return gltf;
     };
 
-    const [t34Gltf, is2Gltf, pz4hGltf, tigerGltf, ruralGltf, ammoCrateGltf] = await Promise.all([
+    const [t34Gltf, is2Gltf, bt7Gltf, pz4hGltf, tigerGltf, pumaGltf, ruralGltf, ammoCrateGltf] = await Promise.all([
       trackLoad(`${base}${TANK_SPECS.t34.url}`),
       trackLoad(`${base}${TANK_SPECS.is2.url}`),
+      trackLoad(`${base}${TANK_SPECS.bt7.url}`),
       trackLoad(`${base}${TANK_SPECS.pz4h.url}`),
       trackLoad(`${base}${TANK_SPECS.tiger1.url}`),
+      trackLoad(`${base}${TANK_SPECS.puma.url}`),
       trackLoad(`${base}assets/compact-field/rural-buildings.glb`),
       trackLoad(`${base}assets/compact-field/ammo-crate.glb`),
     ]);
@@ -3054,8 +3057,8 @@ export function createCompactField({
     await nextFrame();
     if (controller.signal.aborted) return;
 
-    const templates: Record<TankId, GLTF> = { t34: t34Gltf, is2: is2Gltf, pz4h: pz4hGltf, tiger1: tigerGltf };
-    wrecks.setTemplates(t34Gltf, is2Gltf, pz4hGltf, tigerGltf);
+    const templates: Record<TankId, GLTF> = { t34: t34Gltf, is2: is2Gltf, bt7: bt7Gltf, pz4h: pz4hGltf, tiger1: tigerGltf, puma: pumaGltf };
+    wrecks.setTemplates(templates);
 
     if (mapMode === 'debug') {
       const playerSpec = TANK_SPECS[playerTankId];
@@ -3120,7 +3123,7 @@ export function createCompactField({
         const isSovietPlayer = faction === 'soviet' && i === 0;
         const sovietSpecId: TankId = isSovietPlayer
           ? playerTankId
-          : (i === 1 ? 'is2' : 't34');
+          : (i === 1 ? 'is2' : i === 3 ? 'bt7' : 't34');
         const sovietSpec = TANK_SPECS[sovietSpecId];
         const sovietActor = new TankActor(
           `soviet-${i}`,
@@ -3156,7 +3159,7 @@ export function createCompactField({
         const isGermanyPlayer = faction === 'germany' && i === 0;
         const germanySpecId: TankId = isGermanyPlayer
           ? playerTankId
-          : (i < 2 ? 'tiger1' : 'pz4h');
+          : (i < 2 ? 'tiger1' : i === 3 ? 'puma' : 'pz4h');
         const germanySpec = TANK_SPECS[germanySpecId];
         const germanyActor = new TankActor(
           `germany-${i}`,
@@ -3192,7 +3195,7 @@ export function createCompactField({
     } else {
       // Multiplayer 6v6: Spawn 6 Soviet (2 IS-2 Heavy + 4 T-34-57) + 6 Germany (Tiger I) = 12 slots
       for (let i = 0; i < 6; i++) {
-        const sovietSpecId: TankId = i < 2 ? 'is2' : 't34';
+        const sovietSpecId = slots.find((slot) => slot.tankId === 'soviet-' + i)?.specId ?? getBattleTankId('soviet', i);
         const sovietSpec = TANK_SPECS[sovietSpecId];
         const sovietActor = new TankActor(
           `soviet-${i}`,
@@ -3205,7 +3208,7 @@ export function createCompactField({
         tanks.push(sovietActor);
         scene.add(sovietActor.root);
 
-        const germanySpecId: TankId = i < 2 ? 'tiger1' : 'pz4h';
+        const germanySpecId = slots.find((slot) => slot.tankId === 'germany-' + i)?.specId ?? getBattleTankId('germany', i);
         const germanySpec = TANK_SPECS[germanySpecId];
         const germanyActor = new TankActor(
           `germany-${i}`,
@@ -3228,7 +3231,8 @@ export function createCompactField({
             faction: 'soviet',
             controller: 'ai',
             peerId: null,
-            name: `T-34-57 Bot #${i + 1}`,
+            specId: getBattleTankId('soviet', i),
+            name: TANK_SPECS[getBattleTankId('soviet', i)].label + ' Bot #' + (i + 1),
             ping: 0,
           });
         }
@@ -3239,7 +3243,8 @@ export function createCompactField({
             faction: 'germany',
             controller: 'ai',
             peerId: null,
-            name: `Tiger I Bot #${i + 1}`,
+            specId: getBattleTankId('germany', i),
+            name: TANK_SPECS[getBattleTankId('germany', i)].label + ' Bot #' + (i + 1),
             ping: 0,
           });
         }
@@ -3830,12 +3835,13 @@ export function createCompactField({
       }
       emitHud();
     },
-    replaceAiSlotWithPlayer(peerId: string, name: string, team: Faction): { slot: BattleSlot; fullSync: FullSyncPacket } | null {
+    replaceAiSlotWithPlayer(peerId: string, name: string, team: Faction, prefersPuma = false): { slot: BattleSlot; fullSync: FullSyncPacket } | null {
       const existing = slots.find((s) => s.peerId === peerId);
       if (existing) {
         return { slot: existing, fullSync: exportFullSync() };
       }
-      const targetSlot = slots.find((s) => s.faction === team && s.controller === 'ai');
+      const openSlots = slots.filter((s) => s.faction === team && s.controller === 'ai');
+      const targetSlot = (prefersPuma ? openSlots.find((s) => s.specId === 'puma') : undefined) ?? openSlots[0];
       if (!targetSlot) return null;
 
       targetSlot.controller = 'human';

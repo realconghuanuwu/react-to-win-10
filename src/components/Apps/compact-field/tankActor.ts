@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { GLTF } from 'three/addons/loaders/GLTFLoader.js';
-import { driveTank, trackDamp, trackTargets, trackSlopeFactor, type TankDriveStats } from './drive';
+import { driveTank, trackSlopeFactor, updateDriveSpeeds, wheelSteeringCurvature, type TankDriveStats } from './drive';
 import {
   getTerrainHeight,
   getTerrainNormal,
@@ -13,7 +13,7 @@ import {
 import { TankSmokeState, type TankSmokeSnapshot } from './smokeScreen';
 import { fabricAlbedo, isFabricPaint, isPaintedArmor, TANK_PAINTS, TANK_PAINT_VARYING, type TankPaint } from './tankPaint';
 
-export type TankId = 't34' | 'is2' | 'pz4h' | 'tiger1';
+export type TankId = 't34' | 'is2' | 'bt7' | 'pz4h' | 'tiger1' | 'puma';
 export type TankClass = 'light' | 'medium' | 'heavy';
 export type TankSmoke = 'exhaust' | 'launcher';
 export type ShellType = 'ap' | 'he';
@@ -109,8 +109,10 @@ const PZ4_ROOF_MG_ARC: MachineGunArc = { traverseDeg: 360, minPitchDeg: -10, max
 const HULL_MG_MUZZLES = {
   t34: [-0.85, 0.444, -0.1675],
   is2: [-0.86, 0.74, -0.09],
+  bt7: [-0.75, 0.444, -0.1675],
   pz4h: [-0.72, 0.515, -0.175],
   tiger1: [-0.89034, 0.551314, -0.184265],
+  puma: [-0.566, 0.67133, -0.088],
 } as const;
 
 export const TANK_SPECS: Record<TankId, TankSpec> = {
@@ -174,6 +176,35 @@ export const TANK_SPECS: Record<TankId, TankSpec> = {
     rearMachineGunArc: HULL_MG_ARC,
     rearMachineGunLabel: '7.62mm DT Rear Turret MG',
   },
+  bt7: {
+    id: 'bt7',
+    faction: 'soviet',
+    label: 'BT-7',
+    tankClass: 'light',
+    smoke: 'exhaust',
+    url: 'assets/compact-field/bt7-articulated.glb',
+    scale: 1,
+    maxHp: 580,
+    damage: 115,
+    hitRadius: 0.78,
+    drive: {
+      topSpeed: 54.7 / 3.6 / WORLD_SCALE,
+      reverseSpeed: 10.5 / 3.6 / WORLD_SCALE,
+      turnSpeed: THREE.MathUtils.degToRad(58),
+      halfTrackWidth: 0.32,
+      accelDamp: 5.2,
+      brakeDamp: 8.8,
+    },
+    turretTurnSpeed: THREE.MathUtils.degToRad(14),
+    barrelElevationSpeed: THREE.MathUtils.degToRad(4),
+    minPitchDeg: -8,
+    maxPitchDeg: 25,
+    reloadSeconds: 3.77,
+    muzzleSpeed: 760 / 10,
+    machineGunArc: HULL_MG_ARC,
+    machineGunLabel: '7.62mm DT-28 Coaxial',
+    machineGunShortLabel: 'COAX',
+  },
   pz4h: {
     id: 'pz4h',
     faction: 'germany',
@@ -206,6 +237,36 @@ export const TANK_SPECS: Record<TankId, TankSpec> = {
     hullMachineGunArc: HULL_MG_ARC,
     hullMachineGunLabel: '7.92mm MG 34 Bow (Driver)',
   },
+  puma: {
+    id: 'puma',
+    faction: 'germany',
+    label: 'Sd.Kfz.234/2 Puma',
+    tankClass: 'light',
+    smoke: 'launcher',
+    url: 'assets/compact-field/puma-articulated.glb',
+    scale: 1,
+    maxHp: 620,
+    damage: 125,
+    hitRadius: 0.87,
+    drive: {
+      topSpeed: 80 / 3.6 / WORLD_SCALE,
+      reverseSpeed: 80 / 3.6 / WORLD_SCALE,
+      turnSpeed: THREE.MathUtils.degToRad(88),
+      halfTrackWidth: 0.324,
+      accelDamp: 0.65,
+      brakeDamp: 5.2,
+      wheelbase: 1.345,
+    },
+    turretTurnSpeed: THREE.MathUtils.degToRad(14),
+    barrelElevationSpeed: THREE.MathUtils.degToRad(4),
+    minPitchDeg: -10,
+    maxPitchDeg: 20,
+    reloadSeconds: 3.7,
+    muzzleSpeed: 82,
+    machineGunArc: HULL_MG_ARC,
+    machineGunLabel: '7.92mm MG 34 Coaxial',
+    machineGunShortLabel: 'MG',
+  },
   tiger1: {
     id: 'tiger1',
     faction: 'germany',
@@ -236,6 +297,15 @@ export const TANK_SPECS: Record<TankId, TankSpec> = {
     machineGunShortLabel: 'MG',
   },
 };
+
+export function getBattleTankId(faction: Faction, index: number): TankId {
+  if (faction === 'soviet') {
+    if (index < 2) return 'is2';
+    return index < 4 ? 't34' : 'bt7';
+  }
+  if (index < 2) return 'tiger1';
+  return index < 4 ? 'pz4h' : 'puma';
+}
 
 function makeMarkerTexture(faction: Faction): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
@@ -312,8 +382,10 @@ export class TankActor {
   readonly pose = { x: 0, z: 0, yaw: 0 };
 
   readonly mixer: THREE.AnimationMixer;
-  readonly leftTrack: THREE.AnimationAction;
-  readonly rightTrack: THREE.AnimationAction;
+  readonly leftTrack?: THREE.AnimationAction;
+  readonly rightTrack?: THREE.AnimationAction;
+  private readonly roadWheels: Array<{ wheel: THREE.Object3D; steer: THREE.Object3D; side: number }> = [];
+  private readonly wheelRadius: number;
   readonly referenceSpeed: number;
   readonly turret: THREE.Object3D;
   readonly barrel: THREE.Object3D;
@@ -493,19 +565,34 @@ export class TankActor {
     const minDeg = barrel?.userData.pitch_min_degrees;
     const maxDeg = barrel?.userData.pitch_max_degrees;
 
-    if (!leftClip || !rightClip || !turret || !barrel ||
-      !Number.isFinite(refSpeed) || refSpeed <= 0 ||
+    const wheelRadius = tankNode?.userData.wheel_radius_m;
+    const wheeled = Boolean(spec.drive.wheelbase);
+
+    if (!turret || !barrel ||
+      (wheeled ? !Number.isFinite(wheelRadius) || wheelRadius <= 0
+        : !leftClip || !rightClip || !Number.isFinite(refSpeed) || refSpeed <= 0) ||
       !Number.isFinite(minDeg) || !Number.isFinite(maxDeg)) {
       throw new Error(`Invalid rig for tank ${spec.id}`);
     }
 
     this.mixer = new THREE.AnimationMixer(model);
-    this.leftTrack = this.mixer.clipAction(leftClip);
-    this.rightTrack = this.mixer.clipAction(rightClip);
-    this.leftTrack.play();
-    this.rightTrack.play();
+    if (leftClip && rightClip) {
+      this.leftTrack = this.mixer.clipAction(leftClip).play();
+      this.rightTrack = this.mixer.clipAction(rightClip).play();
+    }
+    this.wheelRadius = wheeled ? wheelRadius * spec.scale : 0;
+    if (wheeled) {
+      for (const label of ['L', 'R']) {
+        for (let i = 1; i <= 4; i++) {
+          const wheel = model.getObjectByName(`Wheel_${label}_${i}`);
+          const steer = model.getObjectByName(`Steer_${label}_${i}`);
+          if (!wheel || !steer) throw new Error(`Missing road wheel for tank ${spec.id}`);
+          this.roadWheels.push({ wheel, steer, side: label === 'L' ? -1 : 1 });
+        }
+      }
+    }
 
-    this.referenceSpeed = refSpeed * spec.scale;
+    this.referenceSpeed = wheeled ? 1 : refSpeed * spec.scale;
     this.turret = turret;
     this.barrel = barrel;
     this.barrelRestPos = barrel.position.clone();
@@ -581,13 +668,14 @@ export class TankActor {
     this.hullOffsetZ = chassisCenter.z;
 
     const isT34 = spec.id === 't34';
+    const isLight = spec.tankClass === 'light';
     const isIs2 = spec.id === 'is2';
     // Local forward is -X, rear is +X, left/right are ±Z
     this.hitboxes.push(
       // Thick front glacis (IS-2 1944 & T-34 sloped armor deflect more frontal damage)
       {
         zone: 'front',
-        multiplier: isIs2 ? 0.40 : isT34 ? 0.42 : 0.55,
+        multiplier: isIs2 ? 0.40 : isT34 ? 0.42 : isLight ? 0.85 : 0.55,
         box: new THREE.Box3(
           new THREE.Vector3(hMin.x - 0.08, hMin.y + hSize.y * 0.12, hMin.z * 0.85),
           new THREE.Vector3(hMin.x + hSize.x * 0.30, hMin.y + hSize.y * 0.72, hMax.z * 0.85),
@@ -882,6 +970,7 @@ export class TankActor {
           this.netTarget.rightSpeed,
           extDt,
           this.spec.drive.halfTrackWidth,
+          this.spec.drive.wheelbase,
         );
         const limit = MAP_HALF - 2.5;
         this.netTarget.x = THREE.MathUtils.clamp(this.netTarget.x, -limit, limit);
@@ -925,11 +1014,26 @@ export class TankActor {
       }
     }
 
-    this.leftTrack.setEffectiveTimeScale(this.leftSpeed / this.referenceSpeed);
-    this.rightTrack.setEffectiveTimeScale(this.rightSpeed / this.referenceSpeed);
+    this.updateRunningGear(dt);
+    this.syncTransform();
+  }
+
+  private updateRunningGear(dt: number, steeringInput = 0) {
+    this.leftTrack?.setEffectiveTimeScale(this.leftSpeed / this.referenceSpeed);
+    this.rightTrack?.setEffectiveTimeScale(this.rightSpeed / this.referenceSpeed);
     this.mixer.update(dt);
     this.syncTrackBatches();
-    this.syncTransform();
+
+    const turnRate = (this.rightSpeed - this.leftSpeed) / (2 * this.spec.drive.halfTrackWidth);
+    for (const { wheel, steer, side } of this.roadWheels) {
+      const speed = side < 0 ? this.leftSpeed : this.rightSpeed;
+      const curvature = Math.abs(speed) > 0.03
+        ? turnRate / speed
+        : wheelSteeringCurvature(0, steeringInput, this.spec.drive);
+      const angle = Math.atan(-steer.position.x * curvature);
+      steer.rotation.y = THREE.MathUtils.damp(steer.rotation.y, THREE.MathUtils.clamp(angle, -0.66, 0.66), 13, dt);
+      wheel.rotation.y = (wheel.rotation.y + side * speed * dt / this.wheelRadius) % (2 * Math.PI);
+    }
   }
 
   private syncTrackBatches() {
@@ -989,6 +1093,10 @@ export class TankActor {
     this.turret.rotation.y = 0;
     this.barrel.rotation.z = 0;
     this.barrel.position.copy(this.barrelRestPos);
+    for (const { wheel, steer } of this.roadWheels) {
+      steer.rotation.y = 0;
+      wheel.rotation.y = 0;
+    }
     this.barrel.visible = true;
     if (this.hullMachineGun) {
       this.hullMachineGun.rotation.set(0, 0, 0);
@@ -1289,8 +1397,8 @@ export class TankActor {
     this.root.updateMatrixWorld(true);
     const tolerance = 0.0001; // Account for rounding in the server's hull transform.
 
-    // Coaxial turret MG rigidly mounted beside main gun (Panzer IV H)
-    if (slot === 'turret_mg' && this.coaxMgMuzzle) {
+    // Coaxial turret MG rigidly mounted beside main gun (Panzer IV H, Puma, BT-7)
+    if (this.coaxMgMuzzle && (slot === 'turret_mg' || (slot === 'coax' && (this.spec.id === 'puma' || this.spec.id === 'bt7')))) {
       const origin = this.coaxMgMuzzle.getWorldPosition(new THREE.Vector3());
       const direction = new THREE.Vector3(-1, 0, 0).transformDirection(this.barrel.matrixWorld).normalize();
       return { origin, direction, withinArc: true };
@@ -1400,43 +1508,11 @@ export class TankActor {
     this.barrel.rotation.z = -THREE.MathUtils.clamp(nextPitch, this.minPitch, this.maxPitch);
     this.applyBarrelRecoilOffset();
 
-    const targets = trackTargets(throttle, steer, this.spec.drive);
-    if (this.engineDamaged || (this.leftTrackDamaged && this.rightTrackDamaged)) {
-      targets.left = 0;
-      targets.right = 0;
-    } else if (this.leftTrackDamaged) {
-      targets.left = 0;
-      if (steer > 0) {
-        targets.right = 0;
-      } else {
-        targets.right *= 0.45;
-      }
-    } else if (this.rightTrackDamaged) {
-      targets.right = 0;
-      if (steer < 0) {
-        targets.left = 0;
-      } else {
-        targets.left *= 0.45;
-      }
-    }
     const slopeFactor = trackSlopeFactor(this.pose, throttle, this.leftSpeed + this.rightSpeed, getTerrainHeight);
 
-    const targetLeft = targets.left * slopeFactor;
-    const targetRight = targets.right * slopeFactor;
-    this.leftSpeed = THREE.MathUtils.damp(
-      this.leftSpeed,
-      targetLeft,
-      trackDamp(this.leftSpeed, targetLeft, this.spec.drive),
-      dt,
-    );
-    this.rightSpeed = THREE.MathUtils.damp(
-      this.rightSpeed,
-      targetRight,
-      trackDamp(this.rightSpeed, targetRight, this.spec.drive),
-      dt,
-    );
-    if (Math.abs(this.leftSpeed) < 0.005) this.leftSpeed = 0;
-    if (Math.abs(this.rightSpeed) < 0.005) this.rightSpeed = 0;
+    const speeds = updateDriveSpeeds(this.leftSpeed, this.rightSpeed, throttle, steer, this.spec.drive, slopeFactor, dt, this);
+    this.leftSpeed = speeds.left;
+    this.rightSpeed = speeds.right;
 
     const linearSpeed = driveTank(
       this.pose,
@@ -1444,14 +1520,12 @@ export class TankActor {
       this.rightSpeed,
       dt,
       this.spec.drive.halfTrackWidth,
+      this.spec.drive.wheelbase,
     );
 
     this.resolveCollisions(colliders, others);
 
-    this.leftTrack.setEffectiveTimeScale(this.leftSpeed / this.referenceSpeed);
-    this.rightTrack.setEffectiveTimeScale(this.rightSpeed / this.referenceSpeed);
-    this.mixer.update(dt);
-    this.syncTrackBatches();
+    this.updateRunningGear(dt, steer);
     this.syncTransform();
     return linearSpeed;
   }

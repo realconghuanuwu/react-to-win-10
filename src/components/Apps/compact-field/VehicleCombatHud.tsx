@@ -9,6 +9,10 @@ interface Props {
 }
 
 const SHELL_NAMES = {
+  puma: {
+    ap: '50mm PzGr 39 AP Shell',
+    he: '50mm Sprgr. 38 HE Shell',
+  },
   t34: {
     ap: '57mm ZIS-4 AP Shell',
     he: '57mm O-271U HE Shell',
@@ -16,6 +20,10 @@ const SHELL_NAMES = {
   is2: {
     ap: '122mm BR-471 AP Shell',
     he: '122mm OF-471 HE Shell',
+  },
+  bt7: {
+    ap: '45mm BR-240 AP Shell',
+    he: '45mm O-240 HE Shell',
   },
   pz4h: {
     ap: '75mm PzGr 39 AP Shell',
@@ -28,8 +36,10 @@ const SHELL_NAMES = {
 } as const;
 
 const TANK_ROLE_NAMES = {
+  puma: 'Sd.Kfz.234/2 Puma Light Tank',
   t34: 'T-34-57 Medium Tank',
   is2: 'IS-2 (1944) Heavy Tank',
+  bt7: 'BT-7 Light Tank',
   pz4h: 'Panzer IV H Medium Tank',
   tiger1: 'Tiger I Heavy Tank',
 } as const;

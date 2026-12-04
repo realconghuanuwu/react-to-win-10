@@ -3,7 +3,7 @@ import { Application, Entity, Gltf } from '@playcanvas/react';
 import { Camera, Light, Render } from '@playcanvas/react/components';
 import { useApp, useAppEvent, useModel } from '@playcanvas/react/hooks';
 import {
-  BLEND_NORMAL, BoundingBox, Color, FOG_EXP2, SHADERLANGUAGE_GLSL, StandardMaterial, TONEMAP_ACES, math, version,
+  BLEND_NORMAL, BoundingBox, Color, FOG_EXP2, SHADERLANGUAGE_GLSL, StandardMaterial, TONEMAP_ACES, dracoInitialize, math, version,
   type Entity as PlayCanvasEntity,
 } from 'playcanvas';
 import { prefetchGltfModels } from './gltfCache';
@@ -16,6 +16,11 @@ import { usePlayCanvasRenderBudget } from './usePlayCanvasRenderBudget';
 type ModelStatus = 'ready' | 'error';
 
 const BASE = import.meta.env.BASE_URL;
+dracoInitialize({
+  jsUrl: `${BASE}assets/compact-field/draco/draco_wasm_wrapper.js`,
+  wasmUrl: `${BASE}assets/compact-field/draco/draco_decoder.wasm`,
+  lazyInit: true,
+});
 // All tank GLBs share the same real-world scale (WORLD_SCALE = 3). Use a single
 // uniform hangar multiplier so medium/heavy tanks keep true relative proportions.
 const HANGAR_DISPLAY_SCALE = 1.08;
@@ -276,10 +281,7 @@ export function HangarScene({ tankId, paint }: { tankId: TankId; paint: TankPain
 
   useEffect(() => {
     const prefetch = window.setTimeout(() => prefetchGltfModels([
-      TANK_SPECS.t34.url,
-      TANK_SPECS.is2.url,
-      TANK_SPECS.pz4h.url,
-      TANK_SPECS.tiger1.url,
+      ...Object.values(TANK_SPECS).map((tank) => tank.url),
       INFANTRY_SPECS.azusa.url,
       INFANTRY_SPECS.koharu.url,
       INFANTRY_WEAPON_URLS.ak47,

@@ -9,6 +9,7 @@ export type NetworkRole = 'offline' | 'host' | 'client';
 export interface BattleSlot {
   slotIndex: number;
   tankId: string;
+  specId?: TankId;
   faction: Faction;
   controller: 'ai' | 'human';
   peerId: string | null;

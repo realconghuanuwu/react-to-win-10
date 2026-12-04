@@ -8,6 +8,8 @@ interface Props {
 }
 
 type GearId =
+  | 'R6'
+  | 'R5'
   | 'R4'
   | 'R3'
   | 'R2'
@@ -76,6 +78,18 @@ const DRIVELINE_SPECS: Record<
     ],
     reverseGears: [{ id: 'R1', maxKmh: 5.4 }],
   },
+  puma: {
+    idleRpm: 0.8,
+    maxRpm: 2.25,
+    forwardGears: [
+      { id: 'F1', maxKmh: 10 }, { id: 'F2', maxKmh: 25 }, { id: 'F3', maxKmh: 38.4 },
+      { id: 'F4', maxKmh: 52.1 }, { id: 'F5', maxKmh: 65.9 }, { id: 'F6', maxKmh: 80 },
+    ],
+    reverseGears: [
+      { id: 'R1', maxKmh: 10 }, { id: 'R2', maxKmh: 25 }, { id: 'R3', maxKmh: 38.4 },
+      { id: 'R4', maxKmh: 52.1 }, { id: 'R5', maxKmh: 65.9 }, { id: 'R6', maxKmh: 80 },
+    ],
+  },
   tiger1: {
     idleRpm: 0.8,
     maxRpm: 2.5,
@@ -103,6 +117,8 @@ const GEAR_KNOB_POS: Record<GearId, { x: number; y: number }> = {
   R2: { x: 16, y: 46 },
   R3: { x: 16, y: 12 },
   R4: { x: 16, y: 46 },
+  R5: { x: 16, y: 12 },
+  R6: { x: 16, y: 46 },
   N: { x: 43, y: 29 },
   F1: { x: 34, y: 12 },
   F2: { x: 52, y: 12 },

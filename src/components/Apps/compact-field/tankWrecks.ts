@@ -418,11 +418,8 @@ export function createTankWrecks(scene: THREE.Scene) {
       sparkCount = count;
     },
 
-    setTemplates(t34: GLTF, is2: GLTF, pz4h: GLTF, tiger1: GLTF) {
-      templates.t34 = t34;
-      templates.is2 = is2;
-      templates.pz4h = pz4h;
-      templates.tiger1 = tiger1;
+    setTemplates(models: Record<TankId, GLTF>) {
+      Object.assign(templates, models);
     },
 
     spawnAt(

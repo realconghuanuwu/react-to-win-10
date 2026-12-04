@@ -19,6 +19,7 @@ interface MultiplayerPanelProps {
   myPeerId: string | null;
   isHost: boolean;
   myTeam: CompactFieldTeam;
+  preferredTeam?: CompactFieldTeam;
   peers: RtcPeerInfo[];
   connectedMap: Record<string, boolean>;
   pings: Record<string, number>;
@@ -50,6 +51,7 @@ export function MultiplayerPanel({
   myPeerId,
   isHost,
   myTeam,
+  preferredTeam,
   peers,
   connectedMap,
   pings,
@@ -70,10 +72,10 @@ export function MultiplayerPanel({
   const [loadingRooms, setLoadingRooms] = useState(false);
   const [newRoomName, setNewRoomName] = useState('');
   const [newVisibility, setNewVisibility] = useState<RtcRoomVisibility>('public');
-  const [newTeam, setNewTeam] = useState<CompactFieldTeam>('soviet');
+  const [newTeam, setNewTeam] = useState<CompactFieldTeam>(preferredTeam ?? 'soviet');
   const [codeInput, setCodeInput] = useState('');
   const [pendingJoinRoom, setPendingJoinRoom] = useState<RtcRoomInfo | null>(null);
-  const [selectedJoinTeam, setSelectedJoinTeam] = useState<CompactFieldTeam>('soviet');
+  const [selectedJoinTeam, setSelectedJoinTeam] = useState<CompactFieldTeam>(preferredTeam ?? 'soviet');
   const [lookupError, setLookupError] = useState<string | null>(null);
   const [lookingUp, setLookingUp] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -105,7 +107,8 @@ export function MultiplayerPanel({
     const defaultTeam: CompactFieldTeam = suCount <= deCount
       ? (suCount < MAX_TEAM_PLAYERS ? 'soviet' : 'germany')
       : (deCount < MAX_TEAM_PLAYERS ? 'germany' : 'soviet');
-    setSelectedJoinTeam(defaultTeam);
+    const preferredCount = preferredTeam === 'germany' ? deCount : suCount;
+    setSelectedJoinTeam(preferredTeam && preferredCount < MAX_TEAM_PLAYERS ? preferredTeam : defaultTeam);
     setPendingJoinRoom(info);
     setLookupError(null);
   };
