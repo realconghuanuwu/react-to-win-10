@@ -17,7 +17,7 @@ export type TankId = 't34' | 'tiger1';
 export type TankClass = 'light' | 'medium' | 'heavy';
 export type TankSmoke = 'exhaust' | 'launcher';
 
-export type ArmorZone = 'front' | 'side' | 'engine' | 'turret' | 'tracks';
+export type ArmorZone = 'front' | 'side' | 'engine' | 'turret' | 'barrel' | 'tracks';
 export const COAX_HITS_TO_BREAK_TRACK = 48;
 export const RESPAWN_SECONDS = 15;
 
@@ -163,6 +163,8 @@ export interface TankNetSnapshot {
   engineDamaged: boolean;
   leftTrackDamaged: boolean;
   rightTrackDamaged: boolean;
+  turretDamaged?: boolean;
+  barrelDamaged?: boolean;
   coaxTrackHits?: { left: number; right: number };
   occupiedBy: string | null;
 }
@@ -215,11 +217,20 @@ export class TankActor {
   engineDamaged = false;
   leftTrackDamaged = false;
   rightTrackDamaged = false;
+  turretDamaged = false;
+  barrelDamaged = false;
   private aiAutoRepairTimer = 0;
   private readonly coaxTrackHits = { left: 0, right: 0 };
 
   get tracked(): boolean {
     return this.leftTrackDamaged || this.rightTrackDamaged;
+  }
+
+  getTrackWear(): { left: number; right: number } {
+    return {
+      left: Math.min(1, this.coaxTrackHits.left / COAX_HITS_TO_BREAK_TRACK),
+      right: Math.min(1, this.coaxTrackHits.right / COAX_HITS_TO_BREAK_TRACK),
+    };
   }
 
   private readonly hitboxes: ArmorBox[] = [];
@@ -338,21 +349,31 @@ export class TankActor {
     const hullBounds = new THREE.Box3();
     const chassisBounds = new THREE.Box3();
     const turretBounds = new THREE.Box3();
+    const barrelBounds = new THREE.Box3();
     const meshBox = new THREE.Box3();
     const toTurret = turret.matrixWorld.clone().invert();
+    const toBarrel = barrel.matrixWorld.clone().invert();
     const meshToTurret = new THREE.Matrix4();
+    const meshToBarrel = new THREE.Matrix4();
     model.traverse((obj) => {
       if (!(obj instanceof THREE.Mesh)) return;
       let cur: THREE.Object3D | null = obj;
       let inTurret = false;
+      let inBarrel = false;
       while (cur) {
-        if (cur === barrel || cur.userData.exclude_from_armor_bounds) return;
+        if (cur === barrel) inBarrel = true;
+        if (cur.userData.exclude_from_armor_bounds) return;
         if (cur === turret) inTurret = true;
         cur = cur.parent;
       }
       if (!obj.geometry.boundingBox) obj.geometry.computeBoundingBox();
       const localBounds = obj.geometry.boundingBox;
       if (!localBounds) return;
+      if (inBarrel) {
+        meshToBarrel.multiplyMatrices(toBarrel, obj.matrixWorld);
+        barrelBounds.union(meshBox.copy(localBounds).applyMatrix4(meshToBarrel));
+        return;
+      }
       meshBox.copy(localBounds).applyMatrix4(obj.matrixWorld);
       hullBounds.union(meshBox);
       if (inTurret) {
@@ -417,6 +438,18 @@ export class TankActor {
           new THREE.Vector3(hMin.x - 0.04, hMin.y - 0.05, hMax.z - hSize.z * 0.24),
           new THREE.Vector3(hMax.x + 0.04, hMin.y + hSize.y * 0.42, hMax.z + 0.06),
         ),
+      },
+      // Gun barrel
+      {
+        zone: 'barrel',
+        multiplier: 0.35,
+        frame: barrel,
+        box: barrelBounds.isEmpty()
+          ? new THREE.Box3(
+            new THREE.Vector3(Math.min(this.muzzle.x, -0.25) - 0.04, -0.11, -0.11),
+            new THREE.Vector3(0.06, 0.11, 0.11),
+          )
+          : barrelBounds.clone().expandByScalar(0.03),
       },
       // Turret
       {
@@ -520,6 +553,8 @@ export class TankActor {
       engineDamaged: this.engineDamaged,
       leftTrackDamaged: this.leftTrackDamaged,
       rightTrackDamaged: this.rightTrackDamaged,
+      turretDamaged: this.turretDamaged || undefined,
+      barrelDamaged: this.barrelDamaged || undefined,
       coaxTrackHits: this.coaxTrackHits.left || this.coaxTrackHits.right ? { ...this.coaxTrackHits } : undefined,
       occupiedBy: this.occupiedBy,
     };
@@ -544,6 +579,8 @@ export class TankActor {
     this.engineDamaged = snap.engineDamaged;
     this.leftTrackDamaged = snap.leftTrackDamaged;
     this.rightTrackDamaged = snap.rightTrackDamaged;
+    this.turretDamaged = snap.turretDamaged ?? false;
+    this.barrelDamaged = snap.barrelDamaged ?? false;
     this.coaxTrackHits.left = snap.coaxTrackHits?.left ?? 0;
     this.coaxTrackHits.right = snap.coaxTrackHits?.right ?? 0;
     this.occupiedBy = snap.occupiedBy;
@@ -707,6 +744,8 @@ export class TankActor {
     this.alive = true;
     this.respawnTimer = 0;
     this.engineDamaged = false;
+    this.turretDamaged = false;
+    this.barrelDamaged = false;
     this.repairTracks();
     this.aiAutoRepairTimer = 0;
     this.root.visible = true;
@@ -749,7 +788,8 @@ export class TankActor {
       Math.sin(desiredYaw - this.turret.rotation.y),
       Math.cos(desiredYaw - this.turret.rotation.y),
     );
-    const maxYawStep = this.spec.turretTurnSpeed * dt;
+    const turretScale = this.turretDamaged ? 0.3 : 1;
+    const maxYawStep = this.spec.turretTurnSpeed * turretScale * dt;
     const yawStep = Math.abs(yawDiff) < 0.0001
       ? 0
       : THREE.MathUtils.clamp(yawDiff, -maxYawStep, maxYawStep);
@@ -762,7 +802,7 @@ export class TankActor {
       this.maxPitch,
     );
     const currentPitch = -this.barrel.rotation.z;
-    const maxPitchStep = this.spec.barrelElevationSpeed * dt;
+    const maxPitchStep = this.spec.barrelElevationSpeed * turretScale * dt;
     const pitchDiff = desiredPitch - currentPitch;
     const nextPitch = Math.abs(pitchDiff) < 0.0001
       ? desiredPitch
@@ -874,7 +914,9 @@ export class TankActor {
     if (!this.isPlayer && this.occupiedBy === 'ai') {
       this.aiAutoRepairTimer = (this.engineDamaged ? 8.0 : 0) +
         (this.leftTrackDamaged ? 3.5 : 0) +
-        (this.rightTrackDamaged ? 3.5 : 0);
+        (this.rightTrackDamaged ? 3.5 : 0) +
+        (this.turretDamaged ? 4.5 : 0) +
+        (this.barrelDamaged ? 5.0 : 0);
     }
   }
 
@@ -882,6 +924,10 @@ export class TankActor {
     if (!this.alive || amount <= 0) return false;
     if (zone === 'engine') {
       this.engineDamaged = true;
+    } else if (zone === 'turret') {
+      this.turretDamaged = true;
+    } else if (zone === 'barrel') {
+      this.barrelDamaged = true;
     } else if (zone === 'tracks') {
       if (trackSide !== 'right') this.breakTrack('left');
       if (trackSide !== 'left') this.breakTrack('right');
@@ -959,6 +1005,8 @@ export class TankActor {
       this.aiAutoRepairTimer = Math.max(0, this.aiAutoRepairTimer - dt);
       if (this.aiAutoRepairTimer === 0) {
         this.engineDamaged = false;
+        this.turretDamaged = false;
+        this.barrelDamaged = false;
         this.repairTracks();
       }
     }

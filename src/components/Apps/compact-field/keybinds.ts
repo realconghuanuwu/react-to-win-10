@@ -28,6 +28,8 @@ export const KEYBIND_GROUPS = {
   shared: {
     map: ['Toggle map', 'KeyM'],
     scoreboard: ['Show scoreboard (hold)', 'Tab'],
+    chat: ['Open chat', 'Enter'],
+    radio: ['Quick radio', 'KeyV'],
   },
 } as const;
 

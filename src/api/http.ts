@@ -2,7 +2,7 @@ import axios, { type AxiosInstance } from 'axios';
 
 export const AUTH_TOKEN_STORAGE_KEY = 'win10_auth_token_v2';
 
-const apiBase = (import.meta.env.VITE_API_BASE ?? import.meta.env.VITE_YT_API_BASE ?? '')
+const apiBase = (import.meta.env.VITE_API_BASE || import.meta.env.VITE_YT_API_BASE || '')
   .trim()
   .replace(/\/+$/, '');
 

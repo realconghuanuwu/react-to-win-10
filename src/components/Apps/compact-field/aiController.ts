@@ -602,7 +602,8 @@ export function computeAiCommand(
 
     const worldAimYaw = Math.atan2(dz, -dx) + swayYaw;
     const turretErr = normalizeAngle(worldAimYaw - bot.pose.yaw - bot.turret.rotation.y);
-    const maxStep = bot.spec.turretTurnSpeed * 0.72 * dt;
+    const turretScale = bot.turretDamaged ? 0.3 : 1;
+    const maxStep = bot.spec.turretTurnSpeed * 0.72 * turretScale * dt;
     yawChange = THREE.MathUtils.clamp(turretErr, -maxStep, maxStep);
 
     const botY = getTerrainHeight(bot.pose.x, bot.pose.z) + 0.62;
@@ -617,7 +618,7 @@ export function computeAiCommand(
     );
 
     const aimTolerance = targetEnemyDist < 24 ? 0.16 : 0.11;
-    if (brain.reactionTimer <= 0 && Math.abs(turretErr) < aimTolerance && bot.reloadLeft <= 0) {
+    if (brain.reactionTimer <= 0 && Math.abs(turretErr) < aimTolerance && bot.reloadLeft <= 0 && !bot.barrelDamaged) {
       fire = true;
     }
   } else {
@@ -628,12 +629,13 @@ export function computeAiCommand(
     }
     const desiredRelYaw = insideZone ? brain.scanAngle * 1.4 : brain.scanAngle * 0.65;
     const recenter = normalizeAngle(desiredRelYaw - bot.turret.rotation.y);
-    const maxStep = bot.spec.turretTurnSpeed * 0.45 * dt;
+    const maxStep = bot.spec.turretTurnSpeed * 0.45 * (bot.turretDamaged ? 0.3 : 1) * dt;
     yawChange = THREE.MathUtils.clamp(recenter, -maxStep, maxStep);
   }
 
   const smoke = targetEnemy !== null && !bot.smoke.used && (
     bot.hp <= bot.spec.maxHp / 2 || bot.engineDamaged || bot.leftTrackDamaged || bot.rightTrackDamaged
+    || bot.turretDamaged || bot.barrelDamaged
   );
   return { throttle, steer, yawChange, nextPitch, fire, smoke };
 }

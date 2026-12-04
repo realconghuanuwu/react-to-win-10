@@ -17,10 +17,16 @@ import {
 } from './compactFieldEngine';
 import { DeltaForceReticle } from './DeltaForceReticle';
 import { DOMINATION_SCORE_LIMIT } from './domination';
+import { EnemyDamageCam } from './EnemyDamageCam';
 import { HangarScene } from './HangarScene';
 import { MultiplayerPanel } from './MultiplayerPanel';
+import type { ChatMessagePacket } from './multiplayerTypes';
+import { SquadRosterHud } from './SquadRosterHud';
+import { QUICK_RADIO_LINES, TacticalChatHud } from './TacticalChatHud';
 import { TacticalMinimap } from './TacticalMinimap';
+import { TankDamageDiagram } from './TankDamageDiagram';
 import { TANK_SPECS, type TankClass, type TankId } from './tankActor';
+import { VehicleCombatHud } from './VehicleCombatHud';
 import { FABRIC_PAINTS, isTankPaint, TANK_PAINTS, type TankPaint } from './tankPaint';
 import { hasCoarsePointer, TOUCH_FRAME_LIMIT } from './renderBudget';
 import { defaultGraphicsQuality, GRAPHICS_QUALITIES, type GraphicsQuality } from './graphicsQuality';
@@ -186,7 +192,10 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
   const lastMouse = useRef<{ x: number; y: number } | null>(null);
   const pausedRef = useRef(false);
   const debugConsoleOpenRef = useRef(false);
+  const chatOpenRef = useRef(false);
+  const radioOpenRef = useRef(false);
   const wasLockedRef = useRef(false);
+  const localChatSeqRef = useRef(1);
 
   const [menuScreen, setMenuScreen] = useState<MenuScreen>('main');
   const [hangarMode, setHangarMode] = useState<HangarMode>('single');
@@ -194,6 +203,10 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
   const [isMultiplayer, setIsMultiplayer] = useState(false);
   const [debugConsoleOpen, setDebugConsoleOpen] = useState(false);
   const [debugEnemyMode, setDebugEnemyMode] = useState<DebugEnemyMode>('idle');
+  const [chatOpen, setChatOpen] = useState(false);
+  const [radioOpen, setRadioOpen] = useState(false);
+  const [chatChannel, setChatChannel] = useState<'team' | 'all'>('team');
+  const [chatMessages, setChatMessages] = useState<ChatMessagePacket[]>([]);
   const [mouseSensitivity, setMouseSensitivity] = useState<number>(loadMouseSensitivity);
   const [fpsLimit, setFpsLimit] = useState(loadFpsLimit);
   const fpsLimitRef = useRef(fpsLimit);
@@ -284,6 +297,7 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
       setLoadLabel('Hosting match...');
       setStatus('loading');
       setHud(null);
+      setChatMessages([]);
       setStarted(true);
       lockPointer(viewport.current);
     },
@@ -306,6 +320,7 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
       setLoadLabel('Connecting to match...');
       setStatus('loading');
       setHud(null);
+      setChatMessages([]);
       setStarted(true);
       lockPointer(viewport.current);
     },
@@ -319,6 +334,25 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
       const session = mpSessionRef.current;
       session.slots = packet.slots;
       if (session.fullSync) session.fullSync = { ...session.fullSync, slots: packet.slots };
+      if (packet.notice) {
+        const notice = packet.notice;
+        setChatMessages((prev) => [
+          ...prev.slice(-39),
+          {
+            type: 'chat_message',
+            id: -(localChatSeqRef.current++),
+            channel: 'system',
+            sender: 'SYSTEM',
+            senderFaction: notice.faction,
+            senderPeerId: null,
+            text: notice.text,
+            timestamp: Date.now(),
+          },
+        ]);
+      }
+    },
+    onChatMessage: (packet) => {
+      setChatMessages((prev) => [...prev.slice(-39), packet]);
     },
     onWorldState: (packet) => {
       game.current?.applyWorldState(packet);
@@ -429,6 +463,52 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
     saveKeybinds(bindings);
   }
 
+  function setChatInputOpen(open: boolean) {
+    chatOpenRef.current = open;
+    setChatOpen(open);
+    if (open) {
+      radioOpenRef.current = false;
+      setRadioOpen(false);
+      clearInputState();
+      if (document.pointerLockElement === viewport.current) {
+        document.exitPointerLock?.();
+      }
+    } else if (started && !pausedRef.current && !debugConsoleOpenRef.current) {
+      lockPointer(viewport.current);
+    }
+  }
+
+  function setRadioMenuOpen(open: boolean) {
+    radioOpenRef.current = open;
+    setRadioOpen(open);
+  }
+
+  function sendBattleChat(text: string, overrideChannel?: 'team' | 'all') {
+    const clean = text.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 140);
+    if (!clean) return;
+    const channel = overrideChannel ?? chatChannel;
+    if (isMultiplayer) {
+      rtcRef.current.sendChatMessage(channel, clean);
+      return;
+    }
+    const senderName = hud?.player.driverName || TANK_SPECS[faction === 'soviet' ? 't34' : 'tiger1'].label;
+    setChatMessages((prev) => [
+      ...prev.slice(-39),
+      {
+        type: 'chat_message',
+        id: localChatSeqRef.current++,
+        channel,
+        sender: senderName,
+        senderFaction: faction,
+        senderPeerId: null,
+        text: clean,
+        timestamp: Date.now(),
+      },
+    ]);
+  }
+  const sendBattleChatRef = useRef(sendBattleChat);
+  sendBattleChatRef.current = sendBattleChat;
+
   function setDebugConsole(open: boolean) {
     if (open && !canUseDebugConsole(useAuthStore.getState())) return;
     debugConsoleOpenRef.current = open;
@@ -498,7 +578,7 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
   useEffect(() => {
     if (!started || !viewport.current) return;
     const isActive = () => {
-      if (pausedRef.current) return false;
+      if (pausedRef.current || chatOpenRef.current) return false;
       const desktop = useDesktopStore.getState();
       return desktop.activeAppId === windowId && !desktop.isStartMenuOpen &&
         !desktop.isTaskViewOpen && !desktop.isSearchOpen && !desktop.isRunDialogOpen &&
@@ -570,6 +650,16 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
       if (!loaded || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey ||
         (target instanceof HTMLElement && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)))) return;
       if (event.code === 'Escape' && !event.repeat) {
+        if (chatOpenRef.current) {
+          event.preventDefault();
+          setChatInputOpen(false);
+          return;
+        }
+        if (radioOpenRef.current) {
+          event.preventDefault();
+          setRadioMenuOpen(false);
+          return;
+        }
         const desktop = useDesktopStore.getState();
         if (desktop.activeAppId === windowId) {
           event.preventDefault();
@@ -595,6 +685,26 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
       const mode = game.current?.getCombatMode() ?? 'infantry';
       const bindings = keybindsRef.current;
       const code = normalizeKeyCode(event.code);
+      if (radioOpenRef.current && /^Digit[1-5]$/.test(code)) {
+        event.preventDefault();
+        if (!event.repeat) {
+          const idx = Number(code.slice(5)) - 1;
+          const line = QUICK_RADIO_LINES[idx];
+          if (line) sendBattleChatRef.current(line, 'team');
+          setRadioMenuOpen(false);
+        }
+        return;
+      }
+      if (code === bindings.shared.chat) {
+        event.preventDefault();
+        if (!event.repeat) setChatInputOpen(true);
+        return;
+      }
+      if (code === bindings.shared.radio) {
+        event.preventDefault();
+        if (!event.repeat) setRadioMenuOpen(!radioOpenRef.current);
+        return;
+      }
       if (code === bindings.shared.scoreboard) {
         event.preventDefault();
         scoreboardKeys.current.add(event.code);
@@ -644,7 +754,7 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
     }, options);
     document.addEventListener('pointerlockchange', () => {
       const lockedNow = document.pointerLockElement === viewport.current;
-      if (wasLockedRef.current && !lockedNow && loaded && !debugConsoleOpenRef.current) {
+      if (wasLockedRef.current && !lockedNow && loaded && !debugConsoleOpenRef.current && !chatOpenRef.current) {
         clearInputState();
         setPaused(true);
       }
@@ -663,12 +773,7 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
   const touchReload = hud ? (isInfantryMode ? hud.player.infantryReloadLeft : hud.player.reloadLeft) : 0;
   const touchFireStatus = hud?.aim.activeWeapon === 'coax' && !isInfantryMode
     ? (hud.aim.coaxOverheated ? 'Hot' : `${Math.round(hud.aim.coaxHeat * 100)}% heat`)
-    : (touchReload > 0 ? `${touchReload.toFixed(1)}s` : 'Ready');
-  const hpPct = hud
-    ? isInfantryMode
-      ? Math.max(0, Math.min(100, (hud.player.infantryHp / hud.player.infantryMaxHp) * 100))
-      : Math.max(0, Math.min(100, (hud.player.hp / hud.player.maxHp) * 100))
-    : 100;
+    : (!isInfantryMode && hud?.player.barrelDamaged ? 'Jam' : touchReload > 0 ? `${touchReload.toFixed(1)}s` : 'Ready');
   const winner = hud?.domination.winner ?? null;
   const activeFactionCard = FACTION_CARDS.find((card) => card.id === faction) ?? FACTION_CARDS[0];
   const activeTank = TANK_SPECS[activeFactionCard.tankId];
@@ -692,6 +797,11 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
     setMapMode(hangarMode === 'debug' && canUseDebugMap ? 'debug' : 'domination');
     setDebugEnemyMode(hangarMode === 'debug' && canUseDebugMap ? 'idle' : 'ai');
     setDebugConsole(false);
+    chatOpenRef.current = false;
+    radioOpenRef.current = false;
+    setChatOpen(false);
+    setRadioOpen(false);
+    setChatMessages([]);
     setLoadProgress(4);
     setLoadLabel('Initializing...');
     setStatus('loading');
@@ -757,16 +867,16 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
         <div
           ref={viewport}
           className="viewport"
-          data-aiming={started && !paused && !debugConsoleOpen ? 'true' : 'false'}
+          data-aiming={started && !paused && !debugConsoleOpen && !chatOpen ? 'true' : 'false'}
           data-sniper={viewMode === '1p' || zoomed ? 'true' : 'false'}
           aria-label="3D tank scene"
           onContextMenu={(event) => event.preventDefault()}
           onWheel={(event) => {
-            if (!started || paused || debugConsoleOpen) return;
+            if (!started || paused || debugConsoleOpen || chatOpen) return;
             game.current?.zoomStep(event.deltaY);
           }}
           onPointerDown={(event) => {
-            if (!started || paused || debugConsoleOpen) return;
+            if (!started || paused || debugConsoleOpen || chatOpen) return;
             if (event.pointerType === 'touch') {
               if (!ready || !hud?.player.alive || winner || showLargeMap || showScoreboard || touchAim.current) return;
               event.currentTarget.setPointerCapture(event.pointerId);
@@ -788,7 +898,7 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
             if (touchAim.current?.id === event.pointerId) touchAim.current = null;
           }}
           onPointerMove={(event) => {
-            if (!started || paused || debugConsoleOpen) return;
+            if (!started || paused || debugConsoleOpen || chatOpen) return;
             if (event.pointerType === 'touch') {
               const aim = touchAim.current;
               if (aim?.id === event.pointerId) {
@@ -838,6 +948,8 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
                   {p.amount > 0 && `-${p.amount}`}
                   {p.zone === 'engine' && <small> ENGINE!</small>}
                   {p.zone === 'tracks' && <small>{p.amount > 0 ? ' TRACK!' : 'TRACK BROKEN'}</small>}
+                  {p.zone === 'turret' && <small> TURRET!</small>}
+                  {p.zone === 'barrel' && <small> BARREL!</small>}
                   {p.zone === 'front' && <small> FRONT</small>}
                 </span>
               ))}
@@ -845,17 +957,32 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
           )}
         </div>
 
+        {/* Top-Left: Circular Tactical Minimap + Match Timer */}
+        {started && (
+          <div className="hud-top-left">
+            <TacticalMinimap
+              hud={hud}
+              playerFaction={faction}
+              shape="circle"
+              size={touchMode ? 96 : 156}
+              elapsedSeconds={hud?.matchElapsedSeconds ?? 0}
+              mapKeyLabel={keyLabel(keybinds.shared.map)}
+            />
+          </div>
+        )}
+
+        {/* Top-Center: Sector Objectives Strip */}
         {started && hud && (
           <div className="battle-topbar">
-            <div className="topbar-team soviet" title="Soviet score">
-              <span className="topbar-team-tag">SU</span>
-              <b>{hud.domination.sovietScore}</b>
-              <div className="topbar-score-track">
-                <i style={{ width: `${hud.domination.sovietScore / DOMINATION_SCORE_LIMIT * 100}%` }} />
+            <div className="battle-topbar-row">
+              <div className="topbar-team soviet" title="Soviet score">
+                <span className="topbar-team-tag">SU</span>
+                <b>{hud.domination.sovietScore}</b>
+                <div className="topbar-score-track">
+                  <i style={{ width: `${(hud.domination.sovietScore / DOMINATION_SCORE_LIMIT) * 100}%` }} />
+                </div>
               </div>
-            </div>
 
-            <div className="topbar-objectives">
               <div className="capture-strip" aria-label="Capture point status">
                 {hud.domination.zones.map((z) => (
                   <div
@@ -870,49 +997,41 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
                   </div>
                 ))}
               </div>
-              {!winner && hud.domination.sovietScore === DOMINATION_SCORE_LIMIT
-                && hud.domination.germanyScore === DOMINATION_SCORE_LIMIT && (
-                  <span className="topbar-score-target">Overtime</span>
-                )}
-            </div>
 
-            <div className="topbar-team germany" title="Germany score">
-              <div className="topbar-score-track">
-                <i style={{ width: `${hud.domination.germanyScore / DOMINATION_SCORE_LIMIT * 100}%` }} />
+              <div className="topbar-team germany" title="Germany score">
+                <div className="topbar-score-track">
+                  <i style={{ width: `${(hud.domination.germanyScore / DOMINATION_SCORE_LIMIT) * 100}%` }} />
+                </div>
+                <b>{hud.domination.germanyScore}</b>
+                <span className="topbar-team-tag">DE</span>
               </div>
-              <b>{hud.domination.germanyScore}</b>
-              <span className="topbar-team-tag">DE</span>
             </div>
 
-            {hud.player.inSafezone && (
-              <div className="safezone-pill" role="status">
-                SAFEZONE
+            {(hud.player.inSafezone || (!winner && hud.domination.sovietScore === DOMINATION_SCORE_LIMIT
+              && hud.domination.germanyScore === DOMINATION_SCORE_LIMIT)) && (
+              <div className="battle-topbar-sub">
+                {hud.player.inSafezone ? (
+                  <span className="safezone-pill" role="status">SAFEZONE</span>
+                ) : (
+                  <span className="topbar-objective-sub is-overtime">OVERTIME</span>
+                )}
               </div>
             )}
           </div>
         )}
 
-        {started && hud && hud.killfeed.length > 0 && (
-          <ul className="killfeed" aria-label="Kill feed">
-            {hud.killfeed.map((k) => (
-              <li key={k.id} className={`kf-${k.killerFaction}`}>
-                <b>{k.killer}</b> <span>✕</span> {k.victim}
-              </li>
-            ))}
-          </ul>
-        )}
-
+        {/* Top-Right: Telemetry Strip + Kill Feed */}
         {started && (
-          <div className="top-left-hud">
-            <div className="perf-hud-pill" aria-label="Performance and network stats">
+          <div className="hud-top-right">
+            <div className="telemetry-strip" aria-label="Performance and network stats">
               <span>
-                FPS{' '}
+                Frame Rate:{' '}
                 <b className={(hud?.fps ?? 60) >= Math.min(50, fpsLimit * 0.9) ? 'is-good' : (hud?.fps ?? 60) >= 30 ? 'is-warn' : 'is-bad'}>
                   {hud?.fps ?? 0}
                 </b>
               </span>
               <span>
-                PING{' '}
+                Delay:{' '}
                 <b
                   className={
                     rtc.myPing ? (rtc.myPing <= 60 ? 'is-good' : rtc.myPing <= 130 ? 'is-warn' : 'is-bad') : undefined
@@ -922,7 +1041,7 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
                 </b>
               </span>
               <span>
-                LOSS{' '}
+                Packet Loss:{' '}
                 <b
                   className={
                     (hud?.packetLoss ?? 0) === 0
@@ -936,12 +1055,29 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
                 </b>
               </span>
             </div>
+
             {isMultiplayer && rtc.roomCode && (
               <div className="mp-hud-pill" aria-label="Online room information">
                 <span>ROOM {rtc.roomCode}</span>
-                <b>{rtc.gameConnection === 'connected' ? 'SERVER' : 'CONNECTING'}</b>
-                <span>{rtc.peers.length}/12 PLAYERS</span>
+                <b>{rtc.gameConnection === 'connected' ? 'ONLINE' : 'CONNECTING'}</b>
+                <span>{rtc.peers.length}/12</span>
               </div>
+            )}
+
+            {hud && hud.killfeed.length > 0 && (
+              <ul className="killfeed" aria-label="Kill feed">
+                {hud.killfeed.map((k) => (
+                  <li key={k.id} className={`kf-${k.killerFaction}`}>
+                    <strong className={`kf-name is-${k.killerFaction === faction ? 'ally' : 'enemy'}`}>{k.killer}</strong>
+                    <svg className="kf-icon" viewBox="0 0 24 12" width="18" height="10" aria-hidden="true">
+                      <rect x="3" y="6.5" width="14" height="4" rx="1.8" fill="currentColor" />
+                      <path d="M6 6.5 L8 3.5 H13 L14.5 6.5" fill="currentColor" />
+                      <line x1="13" y1="4.8" x2="21.5" y2="4.8" stroke="currentColor" strokeWidth="1.5" />
+                    </svg>
+                    <span className={`kf-name is-${k.killerFaction === faction ? 'enemy' : 'ally'}`}>{k.victim}</span>
+                  </li>
+                ))}
+              </ul>
             )}
           </div>
         )}
@@ -1630,9 +1766,11 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
                     </span>
                     <span>{Math.round(hud.player.speedKmh)} km/h</span>
                     <span>
-                      {hud.player.engineDamaged ? 'Engine: DAMAGED' : 'Engine: OK'} ·{' '}
-                      {hud.player.leftTrackDamaged ? 'Left track: DAMAGED' : 'Left track: OK'} ·{' '}
-                      {hud.player.rightTrackDamaged ? 'Right track: DAMAGED' : 'Right track: OK'}
+                      {hud.player.engineDamaged ? 'Engine: DMG' : 'Engine: OK'} ·{' '}
+                      {hud.player.leftTrackDamaged ? 'L-Track: DMG' : 'L-Track: OK'} ·{' '}
+                      {hud.player.rightTrackDamaged ? 'R-Track: DMG' : 'R-Track: OK'} ·{' '}
+                      {hud.player.turretDamaged ? 'Turret: DMG' : 'Turret: OK'} ·{' '}
+                      {hud.player.barrelDamaged ? 'Barrel: DMG' : 'Barrel: OK'}
                     </span>
                   </div>
                 )}
@@ -1651,6 +1789,12 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
                     </button>
                     <button type="button" onClick={() => game.current?.debugDamagePlayer('rightTrack')}>
                       Damage right track
+                    </button>
+                    <button type="button" onClick={() => game.current?.debugDamagePlayer('turret')}>
+                      Damage turret
+                    </button>
+                    <button type="button" onClick={() => game.current?.debugDamagePlayer('barrel')}>
+                      Damage barrel
                     </button>
                     <button type="button" className="is-good" onClick={() => game.current?.debugFullRestorePlayer()}>
                       Restore HP &amp; repair
@@ -1736,7 +1880,7 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
                 canEnter={!isInfantryMode || Boolean(hud.player.nearbyEnterTankLabel)}
                 canRepair={hud.player.repairing || (isInfantryMode
                   ? Boolean(hud.player.nearbyRepairTankLabel)
-                  : hud.player.engineDamaged || hud.player.tracked || hud.player.hp < hud.player.maxHp)}
+                  : hud.player.engineDamaged || hud.player.tracked || hud.player.turretDamaged || hud.player.barrelDamaged || hud.player.hp < hud.player.maxHp)}
                 repairing={hud.player.repairing}
                 smokeStatus={smokeStatus}
                 canSmoke={!hud.player.smokeUsed && !winner}
@@ -1769,42 +1913,43 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
           </div>
         )}
 
-        {started && (
-          <div className="hud mtc-hud">
-            <div className="mtc-left-dock">
-              <TacticalMinimap hud={hud} playerFaction={faction} size={touchMode ? 88 : undefined} />
-            </div>
+        {/* Middle-Left: Tactical Chat & Quick Radio */}
+        {started && ready && !winner && (
+          <TacticalChatHud
+            messages={chatMessages}
+            playerFaction={faction}
+            isOpen={chatOpen}
+            radioOpen={radioOpen}
+            channel={chatChannel}
+            onToggleChannel={() => setChatChannel((prev) => (prev === 'team' ? 'all' : 'team'))}
+            onSend={(text) => sendBattleChat(text)}
+            onClose={() => setChatInputOpen(false)}
+            onQuickRadio={(line) => {
+              sendBattleChat(line, 'team');
+              setRadioMenuOpen(false);
+            }}
+            onCloseRadio={() => setRadioMenuOpen(false)}
+          />
+        )}
 
-            <div className="mtc-right-dock">
-              {hud && (
-                <div className="tank-vitals">
-                  {!isInfantryMode && (hud.player.engineDamaged || hud.player.leftTrackDamaged || hud.player.rightTrackDamaged || hud.player.hp < hud.player.maxHp) && (
-                    <div className="module-alerts">
-                      {hud.player.engineDamaged && <span className="module-alert">ENGINE DAMAGED</span>}
-                      {hud.player.leftTrackDamaged && <span className="module-alert">LEFT TRACK DAMAGED</span>}
-                      {hud.player.rightTrackDamaged && <span className="module-alert">RIGHT TRACK DAMAGED</span>}
-                      {!hud.player.repairing && (
-                        <span className="module-alert is-repair-hint">{!touchMode && `[${keyLabel(keybinds.tank.repair)}] `}REPAIR FROM INSIDE (¼ SPEED)</span>
-                      )}
-                    </div>
-                  )}
-                  {!isInfantryMode && !touchMode && hud.player.alive && !winner && (
-                    <div className="vital-box">
-                      <span>[{keyLabel(keybinds.tank.smoke)}] {TANK_SPECS[hud.player.tankId].smoke === 'launcher' ? 'Smoke Grenades' : 'Exhaust Smoke'} · {smokeStatus}</span>
-                    </div>
-                  )}
-                  <div className="vital-box">
-                    <span>
-                      {isInfantryMode
-                        ? `${hud.player.infantryId === 'azusa' ? 'AZUSA' : 'KOHARU'} (${hud.player.infantryStance === 'prone' ? 'PRONE' : hud.player.infantryStance === 'crouch' ? 'CROUCHING' : 'STANDING'}) · HP ${hud.player.infantryHp}/${hud.player.infantryMaxHp}`
-                        : `HP ${hud.player.hp}/${hud.player.maxHp}`}
-                    </span>
-                    <div className="vital-bar hp"><i style={{ width: `${hpPct}%` }} /></div>
-                  </div>
-                </div>
-              )}
-            </div>
-          </div>
+        {/* Bottom-Left: Allied Squad Roster */}
+        {started && hud && (
+          <SquadRosterHud hud={hud} playerFaction={faction} />
+        )}
+
+        {/* Bottom-Center: Tank Orientation & Component Damage Diagram */}
+        {started && hud && !isInfantryMode && hud.player.alive && !winner && (
+          <TankDamageDiagram hud={hud} keybinds={keybinds} touchMode={touchMode} />
+        )}
+
+        {/* Middle-Right: Enemy Tank Hit-Cam (5s live target module status) */}
+        {started && hud?.targetDamageCam && !winner && (
+          <EnemyDamageCam cam={hud.targetDamageCam} />
+        )}
+
+        {/* Bottom-Right: Controls, Gadgets (Smoke/Repair) & Weapon Card */}
+        {started && hud && hud.player.alive && !winner && (
+          <VehicleCombatHud hud={hud} keybinds={keybinds} touchMode={touchMode} />
         )}
       </section>
     </div>

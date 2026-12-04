@@ -88,6 +88,7 @@ export interface ShotHitEvent {
   killed: boolean;
   damage: number;
   zone: ArmorZone;
+  trackSide?: 'left' | 'right';
   impactPoint: THREE.Vector3;
   isTracer: boolean;
   trackBroken?: boolean;
@@ -383,6 +384,7 @@ export function createRangeShots(scene: THREE.Scene) {
                 killed,
                 damage: dealtDamage,
                 zone: hitZone,
+                trackSide: hitTrackSide,
                 impactPoint,
                 isTracer: shot.isTracer,
                 trackBroken: trackBroken || undefined,

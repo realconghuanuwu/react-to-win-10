@@ -17,20 +17,29 @@ const RING_CIRCUMFERENCE = 2 * Math.PI * 13;
 export function DeltaForceReticle({ hud }: Props) {
   const { aim, player } = hud;
   const [hitFlash, setHitFlash] = useState(false);
+  const [hitLabelVisible, setHitLabelVisible] = useState(false);
+  const [barrelJamFlash, setBarrelJamFlash] = useState(false);
 
   useEffect(() => {
     if (aim.hitSeq <= 0) return;
     setHitFlash(true);
-    const id = window.setTimeout(() => setHitFlash(false), 260);
-    return () => window.clearTimeout(id);
+    setHitLabelVisible(true);
+    const xTimer = window.setTimeout(() => setHitFlash(false), 360);
+    const labelTimer = window.setTimeout(() => setHitLabelVisible(false), 1850);
+    return () => {
+      window.clearTimeout(xTimer);
+      window.clearTimeout(labelTimer);
+    };
   }, [aim.hitSeq]);
 
+  useEffect(() => {
+    if (player.barrelJamSeq <= 0) return;
+    setBarrelJamFlash(true);
+    const id = window.setTimeout(() => setBarrelJamFlash(false), 900);
+    return () => window.clearTimeout(id);
+  }, [player.barrelJamSeq]);
+
   if (player.mode === 'infantry') {
-    const rifleName = player.infantryId === 'azusa' ? 'AK-47' : 'M4A1';
-    const at4Reloading = player.infantryReloadLeft > 0;
-    const at4Ratio = player.infantryReloadSeconds > 0
-      ? 1 - Math.max(0, Math.min(1, player.infantryReloadLeft / player.infantryReloadSeconds))
-      : 1;
     const aimMode = player.infantryAimMode;
     return (
       <div className={`df-reticle-layer${aimMode === 'ads' ? ' is-1p is-zoomed' : ' is-3p'}`} aria-hidden="true">
@@ -76,31 +85,6 @@ export function DeltaForceReticle({ hud }: Props) {
         <span className="df-zoom-badge">
           {aimMode === 'ads' ? 'AT4 · ADS' : aimMode === 'soft' ? 'SOFT AIM' : 'NO-SCOPE'}
         </span>
-
-        <div className="df-weapon-rack">
-          <div className={`df-weapon-card${player.infantryWeapon === 'rifle' ? ' active' : ''}`}>
-            <div className="df-wc-head">
-              <span className="df-wc-key">1</span>
-              <strong>{rifleName}</strong>
-              <span className="df-wc-status ready">AUTO</span>
-            </div>
-            <div className="df-wc-bar">
-              <i style={{ width: '100%' }} />
-            </div>
-          </div>
-          <div className={`df-weapon-card${player.infantryWeapon === 'at4' ? ' active' : ''}`}>
-            <div className="df-wc-head">
-              <span className="df-wc-key">2</span>
-              <strong>AT4 ANTI-TANK</strong>
-              <span className={`df-wc-status${at4Reloading ? ' wait' : ' ready'}`}>
-                {at4Reloading ? `${player.infantryReloadLeft.toFixed(1)}s` : 'RDY'}
-              </span>
-            </div>
-            <div className="df-wc-bar">
-              <i style={{ width: `${at4Ratio * 100}%` }} />
-            </div>
-          </div>
-        </div>
       </div>
     );
   }
@@ -205,17 +189,21 @@ export function DeltaForceReticle({ hud }: Props) {
           </div>
         )}
 
-        {hitFlash && (
+        {(hitFlash || hitLabelVisible) && (
           <div className={`df-hitmarker${aim.hitKilled ? ' kill' : ''}`}>
-            <svg width="34" height="34" viewBox="0 0 34 34">
-              <line x1="6" y1="6" x2="12" y2="12" stroke="currentColor" strokeWidth="2.2" />
-              <line x1="28" y1="6" x2="22" y2="12" stroke="currentColor" strokeWidth="2.2" />
-              <line x1="6" y1="28" x2="12" y2="22" stroke="currentColor" strokeWidth="2.2" />
-              <line x1="28" y1="28" x2="22" y2="22" stroke="currentColor" strokeWidth="2.2" />
-            </svg>
-            {aim.hitTargetName && (
+            {hitFlash && (
+              <svg width="34" height="34" viewBox="0 0 34 34">
+                <line x1="6" y1="6" x2="12" y2="12" stroke="currentColor" strokeWidth="2.2" />
+                <line x1="28" y1="6" x2="22" y2="12" stroke="currentColor" strokeWidth="2.2" />
+                <line x1="6" y1="28" x2="12" y2="22" stroke="currentColor" strokeWidth="2.2" />
+                <line x1="28" y1="28" x2="22" y2="22" stroke="currentColor" strokeWidth="2.2" />
+              </svg>
+            )}
+            {hitLabelVisible && aim.hitTargetName && (
               <span className="df-hit-label">
-                {aim.hitKilled ? `VEHICLE DESTROYED · ${aim.hitTargetName}` : `HIT · ${aim.hitTargetName}`}
+                {aim.hitKilled
+                  ? `VEHICLE DESTROYED · ${aim.hitTargetName}`
+                  : `HIT · ${aim.hitTargetName}${aim.hitZone ? ` · ${aim.hitZone.toUpperCase()}` : ''}`}
               </span>
             )}
           </div>
@@ -246,35 +234,7 @@ export function DeltaForceReticle({ hud }: Props) {
         </div>
       )}
 
-      {aim.zoomed && <span className="df-zoom-badge">OPTIC · {aim.zoom}X</span>}
-
-      {/* Bottom-Right Weapon Slots & Reload / Heat Card */}
-      <div className="df-weapon-rack">
-        <div className={`df-weapon-card${aim.activeWeapon === 'cannon' ? ' active' : ''}`}>
-          <div className="df-wc-head">
-            <span className="df-wc-key">1</span>
-            <strong>MAIN CANNON</strong>
-            <span className={`df-wc-status${reloading ? ' wait' : ' ready'}`}>
-              {reloading ? `${player.reloadLeft.toFixed(1)}s` : 'RDY'}
-            </span>
-          </div>
-          <div className="df-wc-bar">
-            <i style={{ width: `${reloadRatio * 100}%` }} />
-          </div>
-        </div>
-        <div className={`df-weapon-card${aim.activeWeapon === 'coax' ? ' active' : ''}`}>
-          <div className="df-wc-head">
-            <span className="df-wc-key">2</span>
-            <strong>HULL MG</strong>
-            <span className={`df-wc-status${aim.coaxOverheated ? ' wait' : ' ready'}`}>
-              {aim.coaxOverheated ? 'OVERHEAT' : '∞'}
-            </span>
-          </div>
-          <div className="df-wc-bar heat">
-            <i style={{ width: `${aim.coaxHeat * 100}%` }} />
-          </div>
-        </div>
-      </div>
+      {barrelJamFlash && <span className="df-barrel-jam-alert">GUN BARREL DAMAGED — REPAIR</span>}
     </div>
   );
 }

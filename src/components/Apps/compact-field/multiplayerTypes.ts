@@ -108,6 +108,19 @@ export interface SlotReplacedPacket {
   notice?: { text: string; faction: Faction };
 }
 
+export type ChatChannel = 'team' | 'all' | 'system';
+
+export interface ChatMessagePacket {
+  type: 'chat_message';
+  id: number;
+  channel: ChatChannel;
+  sender: string;
+  senderFaction: Faction;
+  senderPeerId: string | null;
+  text: string;
+  timestamp: number;
+}
+
 export interface MatchResetPacket {
   type: 'match_reset';
   round: number;

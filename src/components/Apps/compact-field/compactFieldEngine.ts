@@ -29,7 +29,7 @@ import { COAX_MUZZLE_SPEED, createRangeShots, predictNearbyPlantImpact } from '.
 import { createRenderBudget, hasCoarsePointer, renderPixelRatio, TOUCH_PIXEL_RATIO } from './renderBudget';
 import { defaultGraphicsQuality, GRAPHICS_PRESETS, type GraphicsQuality } from './graphicsQuality';
 import { createTankSound } from './sound';
-import { RESPAWN_SECONDS, TANK_SPECS, TankActor, type ArmorZone, type TankId } from './tankActor';
+import { RESPAWN_SECONDS, TANK_SPECS, TankActor, type ArmorZone, type TankClass, type TankId } from './tankActor';
 import { createTankWrecks } from './tankWrecks';
 import { buildBattlefield } from './terrain';
 import { getTerrainHeight, isInFactionSafezone, MAP_HALF, type Faction, type ObstacleCollider } from './worldMap';
@@ -72,6 +72,7 @@ export interface ScoreboardEntry {
   id: string;
   name: string;
   faction: Faction;
+  tankClass: TankClass;
   isPlayer: boolean;
   isHuman: boolean;
   alive: boolean;
@@ -79,6 +80,23 @@ export interface ScoreboardEntry {
   deaths: number;
   assists: number;
   peerId: string | null;
+}
+
+export interface SquadMemberHud {
+  id: string;
+  name: string;
+  isPlayer: boolean;
+  isHuman: boolean;
+  alive: boolean;
+  hp: number;
+  maxHp: number;
+  mode: 'tank' | 'infantry';
+  tankId: TankId;
+  infantryId: InfantryId;
+  engineDamaged: boolean;
+  tracked: boolean;
+  turretDamaged: boolean;
+  barrelDamaged: boolean;
 }
 
 export interface DamagePopup {
@@ -110,15 +128,42 @@ export interface AimHudState {
   hitSeq: number;
   hitKilled: boolean;
   hitTargetName: string | null;
+  hitZone: ArmorZone | null;
+}
+
+export interface TargetDamageCamHud {
+  seq: number;
+  tankId: TankId;
+  name: string;
+  alive: boolean;
+  hp: number;
+  maxHp: number;
+  hullYaw: number;
+  turretYaw: number;
+  damage: number;
+  zone: ArmorZone;
+  trackSide: 'left' | 'right' | null;
+  killed: boolean;
+  engineDamaged: boolean;
+  leftTrackDamaged: boolean;
+  rightTrackDamaged: boolean;
+  turretDamaged: boolean;
+  barrelDamaged: boolean;
+  leftTrackWear: number;
+  rightTrackWear: number;
+  remainingSeconds: number;
+  durationSeconds: number;
 }
 
 export interface MatchHudSnapshot {
   fps: number;
   packetLoss: number;
+  matchElapsedSeconds: number;
   domination: DominationSnapshot;
   aim: AimHudState;
   player: {
     mode: 'infantry' | 'tank';
+    driverName: string;
     infantryId: InfantryId;
     infantryHp: number;
     infantryMaxHp: number;
@@ -152,11 +197,21 @@ export interface MatchHudSnapshot {
     tracked: boolean;
     leftTrackDamaged: boolean;
     rightTrackDamaged: boolean;
+    turretDamaged: boolean;
+    barrelDamaged: boolean;
+    leftTrackWear: number;
+    rightTrackWear: number;
+    lastHitZone: ArmorZone | null;
+    lastHitTrackSide: 'left' | 'right' | null;
+    lastHitSeq: number;
+    barrelJamSeq: number;
     repairing: boolean;
     repairProgress: number;
     repairRemaining: number;
     repairLabel: string;
   };
+  squad: SquadMemberHud[];
+  targetDamageCam: TargetDamageCamHud | null;
   units: MinimapUnit[];
   killfeed: KillfeedEntry[];
   scoreboard: ScoreboardEntry[];
@@ -383,6 +438,17 @@ export function createCompactField({
   let hitSeq = 0;
   let hitKilled = false;
   let hitTargetName: string | null = null;
+  let hitZone: ArmorZone | null = null;
+
+  const DAMAGE_POPUP_DURATION = 2.2;
+  const TARGET_CAM_DURATION = 5.0;
+  let targetCamTankId: string | null = null;
+  let targetCamSeq = 0;
+  let targetCamRemaining = 0;
+  let targetCamLastDamage = 0;
+  let targetCamLastZone: ArmorZone = 'side';
+  let targetCamLastTrackSide: 'left' | 'right' | null = null;
+  let targetCamKilled = false;
 
   let currentSpeedKmh = 0;
   let fuelLevel = 0.88;
@@ -396,6 +462,12 @@ export function createCompactField({
   let repairSpeedMode: 'inside' | 'outside' | null = null;
   let debugEnemyMode: DebugEnemyMode = mapMode === 'debug' ? 'idle' : 'ai';
   let debugElapsed = 0;
+  let matchElapsedSeconds = 0;
+  let lastHitZone: ArmorZone | null = null;
+  let lastHitTrackSide: 'left' | 'right' | null = null;
+  let lastHitSeq = 0;
+  let barrelJamSeq = 0;
+  let lastBarrelJamNotifyAt = 0;
   let hudTimer = 0;
   let currentFps = 60;
   let fpsFrames = 0;
@@ -569,7 +641,8 @@ export function createCompactField({
   }
 
   function tankNeedsRepair(tank: TankActor): boolean {
-    return tank.engineDamaged || tank.leftTrackDamaged || tank.rightTrackDamaged || tank.hp < tank.spec.maxHp;
+    return tank.engineDamaged || tank.leftTrackDamaged || tank.rightTrackDamaged
+      || tank.turretDamaged || tank.barrelDamaged || tank.hp < tank.spec.maxHp;
   }
 
   function findNearbyRepairableTank(inf: InfantryActor): TankActor | null {
@@ -908,9 +981,70 @@ export function createCompactField({
       });
     }
 
+    const trackWear = player.getTrackWear();
+    const squad: SquadMemberHud[] = tanks
+      .filter((t) => t.faction === myFaction)
+      .map((t) => {
+        const slot = findSlotByTankId(t.id);
+        const ownerInf = infantryList.find((inf) => inf.assignedTankId === t.id || inf.inVehicleId === t.id);
+        const isMe = t.isPlayer;
+        const inVehicle = isMe ? inTank : (ownerInf ? ownerInf.inVehicleId !== null : true);
+        const unitAlive = isMe ? myAlive : (ownerInf ? ownerInf.alive : t.alive);
+        const unitHp = inVehicle ? t.hp : (ownerInf?.hp ?? 0);
+        const unitMaxHp = inVehicle ? t.spec.maxHp : (ownerInf?.spec.maxHp ?? 100);
+        return {
+          id: t.id,
+          name: t.name,
+          isPlayer: isMe,
+          isHuman: slot ? slot.controller === 'human' : isMe,
+          alive: unitAlive,
+          hp: unitHp,
+          maxHp: unitMaxHp,
+          mode: (inVehicle ? 'tank' : 'infantry') as 'tank' | 'infantry',
+          tankId: t.spec.id,
+          infantryId: ownerInf?.spec.id ?? (myFaction === 'soviet' ? 'azusa' : 'koharu'),
+          engineDamaged: t.engineDamaged,
+          tracked: t.tracked,
+          turretDamaged: t.turretDamaged,
+          barrelDamaged: t.barrelDamaged,
+        };
+      })
+      .sort((a, b) => Number(a.isPlayer) - Number(b.isPlayer));
+
+    const targetCamVictim = targetCamRemaining > 0 && targetCamTankId
+      ? tanks.find((t) => t.id === targetCamTankId) ?? null
+      : null;
+    const targetCamWear = targetCamVictim ? targetCamVictim.getTrackWear() : { left: 0, right: 0 };
+    const targetDamageCam: TargetDamageCamHud | null = targetCamVictim
+      ? {
+          seq: targetCamSeq,
+          tankId: targetCamVictim.spec.id,
+          name: targetCamVictim.name,
+          alive: targetCamVictim.alive,
+          hp: targetCamVictim.hp,
+          maxHp: targetCamVictim.spec.maxHp,
+          hullYaw: targetCamVictim.pose.yaw,
+          turretYaw: targetCamVictim.getTurretWorldYaw(),
+          damage: targetCamLastDamage,
+          zone: targetCamLastZone,
+          trackSide: targetCamLastTrackSide,
+          killed: targetCamKilled || !targetCamVictim.alive,
+          engineDamaged: targetCamVictim.engineDamaged,
+          leftTrackDamaged: targetCamVictim.leftTrackDamaged,
+          rightTrackDamaged: targetCamVictim.rightTrackDamaged,
+          turretDamaged: targetCamVictim.turretDamaged,
+          barrelDamaged: targetCamVictim.barrelDamaged,
+          leftTrackWear: targetCamWear.left,
+          rightTrackWear: targetCamWear.right,
+          remainingSeconds: targetCamRemaining,
+          durationSeconds: TARGET_CAM_DURATION,
+        }
+      : null;
+
     onMatchUpdate({
       fps: currentFps,
       packetLoss: getPacketLossPct(),
+      matchElapsedSeconds,
       domination: domination.snapshot(),
       aim: {
         viewMode,
@@ -930,9 +1064,11 @@ export function createCompactField({
         hitSeq,
         hitKilled,
         hitTargetName,
+        hitZone,
       },
       player: {
         mode: inTank ? 'tank' : 'infantry',
+        driverName: player.name,
         infantryId: myInf?.spec.id ?? (myFaction === 'soviet' ? 'azusa' : 'koharu'),
         infantryHp: myInf?.hp ?? 100,
         infantryMaxHp: myInf?.spec.maxHp ?? 100,
@@ -970,11 +1106,21 @@ export function createCompactField({
         tracked: player.tracked,
         leftTrackDamaged: player.leftTrackDamaged,
         rightTrackDamaged: player.rightTrackDamaged,
+        turretDamaged: player.turretDamaged,
+        barrelDamaged: player.barrelDamaged,
+        leftTrackWear: trackWear.left,
+        rightTrackWear: trackWear.right,
+        lastHitZone,
+        lastHitTrackSide,
+        lastHitSeq,
+        barrelJamSeq,
         repairing: repairTotal > 0,
         repairProgress: repairTotal > 0 ? Math.max(0, Math.min(1, 1 - repairRemaining / repairTotal)) : 0,
         repairRemaining,
         repairLabel,
       },
+      squad,
+      targetDamageCam,
       units: hudUnits,
       killfeed: [...killfeed],
       scoreboard: tanks.map((t) => {
@@ -983,6 +1129,7 @@ export function createCompactField({
           id: t.id,
           name: t.name,
           faction: t.faction,
+          tankClass: t.spec.tankClass,
           isPlayer: t.isPlayer,
           isHuman: slot ? slot.controller === 'human' : t.isPlayer,
           alive: t.alive,
@@ -1010,6 +1157,11 @@ export function createCompactField({
     wrecks.reset();
     smoke.reset();
     aimTargetDriver = null;
+    matchElapsedSeconds = 0;
+    lastHitZone = null;
+    lastHitTrackSide = null;
+    targetCamTankId = null;
+    targetCamRemaining = 0;
     domination.reset();
     battlefield?.resetTrees();
     resetAiState();
@@ -1355,6 +1507,15 @@ export function createCompactField({
   function fireCannon(): boolean {
     if (!isPlayerInTank() || !player || !player.alive || player.reloadLeft > 0 || !isActive() || document.hidden) return false;
     if (domination.winner) return false;
+    if (player.barrelDamaged) {
+      const now = performance.now();
+      if (now - lastBarrelJamNotifyAt > 450) {
+        lastBarrelJamNotifyAt = now;
+        barrelJamSeq++;
+        emitHud();
+      }
+      return false;
+    }
 
     const { origin, direction } = player.getMuzzleWorld();
     player.reloadLeft = player.spec.reloadSeconds;
@@ -1538,6 +1699,14 @@ export function createCompactField({
       duration += 3.5;
       parts.push('Right track');
     }
+    if (tank.turretDamaged) {
+      duration += 4.5;
+      parts.push('Turret');
+    }
+    if (tank.barrelDamaged) {
+      duration += 5.0;
+      parts.push('Barrel');
+    }
     if (duration === 0 && tank.hp < tank.spec.maxHp) {
       duration = 4.0;
       parts.push('Hull');
@@ -1665,6 +1834,8 @@ export function createCompactField({
         runtime.repairRemaining = Math.max(0, runtime.repairRemaining - dt);
         if (runtime.repairRemaining === 0) {
           rTarget.engineDamaged = false;
+          rTarget.turretDamaged = false;
+          rTarget.barrelDamaged = false;
           rTarget.repairTracks();
           if (rTarget.hp < rTarget.spec.maxHp) {
             rTarget.hp = Math.min(rTarget.spec.maxHp, rTarget.hp + Math.round(rTarget.spec.maxHp * 0.25));
@@ -1794,7 +1965,7 @@ export function createCompactField({
 
       if (input.fireSeq > runtime.lastFireSeq) {
         runtime.lastFireSeq = input.fireSeq;
-        if (tank.reloadLeft <= 0 && !domination.winner) {
+        if (tank.reloadLeft <= 0 && !tank.barrelDamaged && !domination.winner) {
           const { origin, direction } = tank.getMuzzleWorld();
           tank.reloadLeft = tank.spec.reloadSeconds;
           tank.triggerRecoil(1);
@@ -2072,15 +2243,22 @@ export function createCompactField({
       for (let i = activePopups.length - 1; i >= 0; i--) {
         const p = activePopups[i];
         p.age += dt;
-        p.worldPos.y += dt * 1.1;
-        if (p.age >= 1.05) {
+        p.worldPos.y += dt * 0.45;
+        if (p.age >= DAMAGE_POPUP_DURATION) {
           activePopups.splice(i, 1);
         }
+      }
+      if (targetCamRemaining > 0) {
+        targetCamRemaining = Math.max(0, targetCamRemaining - dt);
+        if (targetCamRemaining === 0) targetCamTankId = null;
       }
       battlefield.update(now * 0.001, dt, player.alive ? [player] : undefined, camera.position, zoomed,
         isAiming() ? 1 : graphics.foliageLodScale);
       renderFrame(now);
 
+      if (!winner && dt > 0) {
+        matchElapsedSeconds += dt;
+      }
       hudTimer += dt;
       if (hudTimer >= 0.05) {
         hudTimer = 0;
@@ -2091,6 +2269,7 @@ export function createCompactField({
     }
 
     if (!winner && dt > 0) {
+      matchElapsedSeconds += dt;
       coaxCooldown = Math.max(0, coaxCooldown - dt);
       coaxHeat = Math.max(0, coaxHeat - dt * (coaxOverheated ? 0.24 : 0.28));
       if (coaxOverheated && coaxHeat <= 0.25) coaxOverheated = false;
@@ -2121,6 +2300,8 @@ export function createCompactField({
             sound.playRepairTick();
             if (repairRemaining === 0) {
               rTarget.engineDamaged = false;
+              rTarget.turretDamaged = false;
+              rTarget.barrelDamaged = false;
               rTarget.repairTracks();
               if (rTarget.hp < rTarget.spec.maxHp) {
                 rTarget.hp = Math.min(rTarget.spec.maxHp, rTarget.hp + Math.round(rTarget.spec.maxHp * 0.25));
@@ -2278,7 +2459,7 @@ export function createCompactField({
         const cmd = computeAiCommand(bot, dt, domination.zones, tanks, queryCollidersWithWrecks, infantryList, smoke.blocksSight);
         bot.step(dt, cmd.throttle, cmd.steer, cmd.yawChange, cmd.nextPitch, battlefield.queryColliders, tanks);
         if (cmd.smoke) bot.deploySmoke();
-        if (cmd.fire && bot.alive && bot.reloadLeft <= 0) {
+        if (cmd.fire && bot.alive && bot.reloadLeft <= 0 && !bot.barrelDamaged) {
           const { origin, direction } = bot.getMuzzleWorld();
           bot.reloadLeft = bot.spec.reloadSeconds;
           bot.triggerRecoil(0.9);
@@ -2343,6 +2524,11 @@ export function createCompactField({
           }
           const involvedPlayer = hit.attackerId === player?.id || hit.victim.id === player?.id;
           const interruptsRepair = hit.damage > 0 || hit.trackBroken;
+          if (hit.victim.id === player?.id && (hit.damage > 0 || hit.trackBroken || hit.zone === 'tracks')) {
+            lastHitZone = hit.zone;
+            lastHitTrackSide = hit.trackSide ?? null;
+            lastHitSeq++;
+          }
           if (interruptsRepair) {
             if (repairTotal > 0 && (hit.victim.id === player?.id || hit.victim.id === repairTargetTankId)) {
               cancelRepair();
@@ -2358,10 +2544,21 @@ export function createCompactField({
           const sp = getSpatialAudio(hit.impactPoint);
           const soundDist = involvedPlayer ? 0 : sp.distance;
           const soundPan = hit.victim.id === player?.id ? 0 : sp.pan;
-          if (hit.attackerId === player?.id) {
+          const isLocalAttacker = hit.attackerId === player?.id || (localInfantry !== undefined && hit.attackerId === localInfantry.id);
+          if (isLocalAttacker) {
             hitSeq++;
             hitKilled = hit.killed;
             hitTargetName = hit.victim.name;
+            hitZone = hit.zone;
+            if (interruptsRepair || hit.zone === 'tracks') {
+              targetCamTankId = hit.victim.id;
+              targetCamSeq++;
+              targetCamRemaining = TARGET_CAM_DURATION;
+              targetCamLastDamage = hit.damage;
+              targetCamLastZone = hit.zone;
+              targetCamLastTrackSide = hit.trackSide ?? null;
+              targetCamKilled = hit.killed;
+            }
             if (interruptsRepair) {
               activePopups.push({
                 id: popupSeq++,
@@ -2432,10 +2629,14 @@ export function createCompactField({
     for (let i = activePopups.length - 1; i >= 0; i--) {
       const p = activePopups[i];
       p.age += dt;
-      p.worldPos.y += dt * 1.1;
-      if (p.age >= 1.05) {
+      p.worldPos.y += dt * 0.45;
+      if (p.age >= DAMAGE_POPUP_DURATION) {
         activePopups.splice(i, 1);
       }
+    }
+    if (targetCamRemaining > 0) {
+      targetCamRemaining = Math.max(0, targetCamRemaining - dt);
+      if (targetCamRemaining === 0) targetCamTankId = null;
     }
     battlefield.update(now * 0.001, dt, tanks, camera.position, zoomed, isAiming() ? 1 : graphics.foliageLodScale);
     renderFrame(now);
@@ -3060,17 +3261,39 @@ export function createCompactField({
       localInfantry.isRepairingVisual = true;
       emitHud();
     },
-    debugDamagePlayer(kind: 'hp' | 'engine' | 'leftTrack' | 'rightTrack' | 'kill') {
+    debugDamagePlayer(kind: 'hp' | 'engine' | 'leftTrack' | 'rightTrack' | 'turret' | 'barrel' | 'kill') {
       const targetTank = player;
       if (!targetTank || !targetTank.alive) return;
       if (kind === 'hp') {
         targetTank.applyDamage(100, 'side');
+        lastHitZone = 'side';
+        lastHitTrackSide = null;
+        lastHitSeq++;
       } else if (kind === 'engine') {
         targetTank.applyDamage(20, 'engine');
+        lastHitZone = 'engine';
+        lastHitTrackSide = null;
+        lastHitSeq++;
       } else if (kind === 'leftTrack') {
         targetTank.applyDamage(20, 'tracks', 'left');
+        lastHitZone = 'tracks';
+        lastHitTrackSide = 'left';
+        lastHitSeq++;
       } else if (kind === 'rightTrack') {
         targetTank.applyDamage(20, 'tracks', 'right');
+        lastHitZone = 'tracks';
+        lastHitTrackSide = 'right';
+        lastHitSeq++;
+      } else if (kind === 'turret') {
+        targetTank.applyDamage(35, 'turret');
+        lastHitZone = 'turret';
+        lastHitTrackSide = null;
+        lastHitSeq++;
+      } else if (kind === 'barrel') {
+        targetTank.applyDamage(25, 'barrel');
+        lastHitZone = 'barrel';
+        lastHitTrackSide = null;
+        lastHitSeq++;
       } else if (kind === 'kill') {
         const killed = targetTank.applyDamage(targetTank.hp + 999, 'side');
         if (killed) {
@@ -3095,7 +3318,11 @@ export function createCompactField({
         }
         player.hp = player.spec.maxHp;
         player.engineDamaged = false;
+        player.turretDamaged = false;
+        player.barrelDamaged = false;
         player.repairTracks();
+        lastHitZone = null;
+        lastHitTrackSide = null;
       }
       if (localInfantry) {
         if (!localInfantry.alive) {
@@ -3404,16 +3631,32 @@ export function createCompactField({
       const myActorId = localInfantry?.id ?? player?.id;
       const involvedPlayer = packet.attackerId === player?.id || packet.victimId === player?.id || packet.victimId === myActorId;
       const interruptsRepair = (!packet.isTracer && packet.damage > 0) || packet.trackBroken;
+      if (packet.victimId === player?.id && (packet.damage > 0 || packet.trackBroken || packet.zone === 'tracks')) {
+        lastHitZone = packet.zone;
+        lastHitTrackSide = null;
+        lastHitSeq++;
+      }
       if (interruptsRepair && (packet.victimId === player?.id || packet.victimId === repairTargetTankId) && repairTotal > 0) {
         cancelRepair();
       }
       const sp = getSpatialAudio(impactPoint);
       const soundDist = involvedPlayer ? 0 : sp.distance;
       const soundPan = packet.victimId === player?.id ? 0 : sp.pan;
-      if (packet.attackerId === player?.id) {
+      const isLocalAttacker = packet.attackerId === player?.id || (localInfantry !== undefined && packet.attackerId === localInfantry.id);
+      if (isLocalAttacker) {
         hitSeq++;
         hitKilled = packet.killed;
         hitTargetName = packet.victimName;
+        hitZone = packet.zone;
+        if (packet.victimKind !== 'infantry' && (interruptsRepair || packet.zone === 'tracks')) {
+          targetCamTankId = packet.victimId;
+          targetCamSeq++;
+          targetCamRemaining = TARGET_CAM_DURATION;
+          targetCamLastDamage = packet.damage;
+          targetCamLastZone = packet.zone;
+          targetCamLastTrackSide = null;
+          targetCamKilled = packet.killed;
+        }
         if (interruptsRepair) {
           activePopups.push({
             id: popupSeq++,

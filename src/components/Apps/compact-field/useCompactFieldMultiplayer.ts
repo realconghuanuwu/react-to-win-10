@@ -19,6 +19,7 @@ import {
 } from '../../../api/rtcApi';
 import { extractAxiosErrorMessage } from '../../../api/http';
 import type {
+  ChatMessagePacket,
   FullSyncPacket,
   HitEventPacket,
   MatchResetPacket,
@@ -53,6 +54,7 @@ const ICE_CONFIG: RTCConfiguration = {
 };
 
 type GameMessage =
+  | ChatMessagePacket
   | FullSyncPacket
   | HitEventPacket
   | MatchResetPacket
@@ -60,6 +62,7 @@ type GameMessage =
   | SlotReplacedPacket
   | TreeKnockPacket
   | WorldStatePacket
+  | { type: 'chat_send'; channel: 'team' | 'all'; text: string }
   | { type: 'client_input'; input: RemoteClientInput }
   | { type: 'sync_request'; team: CompactFieldTeam; username: string }
   | { type: 'match_reset' }
@@ -78,6 +81,7 @@ interface Callbacks {
   onShotFired: (packet: ShotFiredPacket) => void;
   onSlotReplaced: (packet: SlotReplacedPacket) => void;
   onTreeKnock: (packet: TreeKnockPacket) => void;
+  onChatMessage?: (packet: ChatMessagePacket) => void;
   onClientInput: (peerId: string, input: RemoteClientInput) => void;
   onClientSyncRequest: (peerId: string, username: string, team: CompactFieldTeam) => void;
   onClientLeft: (peerId: string) => void;
@@ -115,6 +119,8 @@ export function useCompactFieldMultiplayer(callbacks: Callbacks) {
   const fallbackTimersRef = useRef<Map<string, number>>(new Map());
   const lastRelaySendRef = useRef<Map<string, number>>(new Map());
   const clientMatchStartedRef = useRef(false);
+  const chatSeqRef = useRef(1);
+  const lastPeerChatAtRef = useRef<Map<string, number>>(new Map());
 
   const roomCode = room?.roomCode ?? null;
   const myPeerId = room?.peerId ?? null;
@@ -330,6 +336,46 @@ export function useCompactFieldMultiplayer(callbacks: Callbacks) {
       case 'tree_knock':
         cb.onTreeKnock(msg);
         break;
+      case 'chat_message':
+        cb.onChatMessage?.(msg);
+        break;
+      case 'chat_send': {
+        const currentRoom = roomRef.current;
+        const currentHostId = peersRef.current.find((p) => p.isHost)?.peerId ?? currentRoom?.hostPeerId ?? null;
+        if (!currentRoom || currentRoom.peerId !== currentHostId) break;
+        const now = performance.now();
+        const prev = lastPeerChatAtRef.current.get(remotePeerId) ?? -Infinity;
+        if (now - prev < 450) break;
+        const clean = typeof msg.text === 'string'
+          ? msg.text.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 140)
+          : '';
+        if (!clean) break;
+        lastPeerChatAtRef.current.set(remotePeerId, now);
+        const senderPeer = peersRef.current.find((p) => p.peerId === remotePeerId);
+        const senderFaction: CompactFieldTeam = senderPeer?.team === 'germany' ? 'germany' : 'soviet';
+        const channel = msg.channel === 'all' ? 'all' : 'team';
+        const packet: ChatMessagePacket = {
+          type: 'chat_message',
+          id: chatSeqRef.current++,
+          channel,
+          sender: senderPeer?.username ?? 'Player',
+          senderFaction,
+          senderPeerId: remotePeerId,
+          text: clean,
+          timestamp: Date.now(),
+        };
+        const hostTeam: CompactFieldTeam = peersRef.current.find((p) => p.peerId === selfPeerId)?.team ?? 'soviet';
+        if (channel === 'all' || hostTeam === senderFaction) {
+          cb.onChatMessage?.(packet);
+        }
+        const payload = JSON.stringify(packet);
+        for (const p of peersRef.current) {
+          if (p.peerId === selfPeerId) continue;
+          if (channel === 'team' && (p.team ?? 'soviet') !== senderFaction) continue;
+          sendReliableMessage(p.peerId, packet, payload);
+        }
+        break;
+      }
     }
   }
 
@@ -855,6 +901,37 @@ export function useCompactFieldMultiplayer(callbacks: Callbacks) {
     }
   }
 
+  function sendChatMessage(channel: 'team' | 'all', rawText: string): ChatMessagePacket | null {
+    const clean = rawText.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 140);
+    if (!clean || !myPeerId) return null;
+    if (isHost) {
+      const selfPeer = peersRef.current.find((p) => p.peerId === myPeerId);
+      const senderFaction: CompactFieldTeam = selfPeer?.team ?? myTeam;
+      const packet: ChatMessagePacket = {
+        type: 'chat_message',
+        id: chatSeqRef.current++,
+        channel,
+        sender: selfPeer?.username ?? 'Player',
+        senderFaction,
+        senderPeerId: myPeerId,
+        text: clean,
+        timestamp: Date.now(),
+      };
+      handlers.current.onChatMessage?.(packet);
+      const payload = JSON.stringify(packet);
+      for (const p of peersRef.current) {
+        if (p.peerId === myPeerId) continue;
+        if (channel === 'team' && (p.team ?? 'soviet') !== senderFaction) continue;
+        sendReliableMessage(p.peerId, packet, payload);
+      }
+      return packet;
+    }
+    if (hostPeerId) {
+      sendReliableMessage(hostPeerId, { type: 'chat_send', channel, text: clean });
+    }
+    return null;
+  }
+
   function requestSync() {
     if (!hostPeerId || isHost || !myPeerId) return;
     const selfPeer = peersRef.current.find((p) => p.peerId === myPeerId);
@@ -899,6 +976,7 @@ export function useCompactFieldMultiplayer(callbacks: Callbacks) {
     sendFullSyncToPeer,
     broadcastFullSync,
     sendClientInput,
+    sendChatMessage,
     resetMatch,
     requestSync,
   };

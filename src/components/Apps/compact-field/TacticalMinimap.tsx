@@ -7,9 +7,19 @@ interface Props {
   playerFaction: Faction;
   size?: number;
   expanded?: boolean;
+  shape?: 'circle' | 'square';
+  elapsedSeconds?: number;
+  mapKeyLabel?: string;
 }
 
-const DEFAULT_SIZE = 176;
+const DEFAULT_SIZE = 160;
+
+function formatTimer(totalSeconds: number) {
+  const clamped = Math.max(0, Math.floor(totalSeconds));
+  const mins = Math.floor(clamped / 60);
+  const secs = clamped % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
 
 function worldToMap(v: number, size: number) {
   return ((v + MAP_HALF) / (MAP_HALF * 2)) * size;
@@ -108,7 +118,15 @@ function buildStaticBackground(size: number): HTMLCanvasElement {
   return bg;
 }
 
-export function TacticalMinimap({ hud, playerFaction, size = DEFAULT_SIZE, expanded = false }: Props) {
+export function TacticalMinimap({
+  hud,
+  playerFaction,
+  size = DEFAULT_SIZE,
+  expanded = false,
+  shape = expanded ? 'square' : 'circle',
+  elapsedSeconds,
+  mapKeyLabel = 'M',
+}: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const bgRef = useRef<HTMLCanvasElement | null>(null);
 
@@ -213,12 +231,33 @@ export function TacticalMinimap({ hud, playerFaction, size = DEFAULT_SIZE, expan
     }
   }, [hud, playerFaction, size]);
 
+  if (shape === 'circle' && !expanded) {
+    return (
+      <div className="minimap-radar-dock" aria-label="Tactical radar minimap">
+        <div className="minimap-radar-frame" style={{ width: size, height: size }}>
+          <canvas ref={canvasRef} width={size} height={size} />
+          <div className="minimap-radar-ring" aria-hidden="true" />
+          <span className="minimap-cardinal n" aria-hidden="true">N</span>
+          <span className="minimap-cardinal e" aria-hidden="true">E</span>
+          <span className="minimap-cardinal s" aria-hidden="true">S</span>
+          <span className="minimap-cardinal w" aria-hidden="true">W</span>
+          <span className="minimap-key-badge" aria-hidden="true">{mapKeyLabel}</span>
+        </div>
+        {elapsedSeconds !== undefined && (
+          <div className="minimap-match-timer" aria-label="Match elapsed time">
+            {formatTimer(elapsedSeconds)}
+          </div>
+        )}
+      </div>
+    );
+  }
+
   return (
     <div className={`minimap-panel${expanded ? ' is-expanded' : ''}`} aria-label="10×10 tactical map">
       <canvas ref={canvasRef} width={size} height={size} />
       <div className="minimap-legend">
         <span className="dot-ally">Allies</span>
-        {!expanded && <span className="minimap-key-hint">[M] Expand</span>}
+        {!expanded && <span className="minimap-key-hint">[{mapKeyLabel}] Expand</span>}
       </div>
     </div>
   );
