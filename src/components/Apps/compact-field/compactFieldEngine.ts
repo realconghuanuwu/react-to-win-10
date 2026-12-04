@@ -1509,8 +1509,9 @@ export function createCompactField({
 
   function updateBarrelReadout() {
     if (!player) return;
-    const machineGun = isMachineGunSlot(activeWeapon);
-    const machineGunAim = machineGun ? player.getMachineGunAim(aimPoint, activeWeapon) : null;
+    const weapon = activeWeapon;
+    const machineGun = isMachineGunSlot(weapon);
+    const machineGunAim = machineGun ? player.getMachineGunAim(aimPoint, weapon) : null;
     const muzzle = machineGunAim ?? player.getMuzzleWorld();
     barrelElevationDeg = Math.round(machineGun
       ? THREE.MathUtils.radToDeg(Math.asin(muzzle.direction.y)) : player.getBarrelElevationDeg());
