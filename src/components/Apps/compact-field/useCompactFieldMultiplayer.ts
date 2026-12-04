@@ -29,6 +29,7 @@ import type {
   TreeKnockPacket,
   WorldStatePacket,
 } from './multiplayerTypes';
+import type { TankId } from './tankActor';
 
 const ICE_CONFIG: RTCConfiguration = {
   iceServers: [
@@ -64,7 +65,8 @@ type GameMessage =
   | WorldStatePacket
   | { type: 'chat_send'; channel: 'team' | 'all'; text: string }
   | { type: 'client_input'; input: RemoteClientInput }
-  | { type: 'sync_request'; team: CompactFieldTeam; username: string }
+  | { type: 'sync_request'; team: CompactFieldTeam; username: string; tankId?: TankId }
+  | { type: 'tank_select'; tankId: TankId }
   | { type: 'match_reset' }
   | { type: 'ping'; ts: number }
   | { type: 'pong'; ts: number }
@@ -73,7 +75,12 @@ type GameMessage =
 export type PeerConnectionKind = 'direct' | 'relay';
 
 interface Callbacks {
-  onHostMatchStart: (myPeerId: string, team: CompactFieldTeam, peers: RtcPeerInfo[]) => void;
+  onHostMatchStart: (
+    myPeerId: string,
+    team: CompactFieldTeam,
+    peers: RtcPeerInfo[],
+    peerTanks: ReadonlyMap<string, TankId>,
+  ) => void;
   onMatchStarted: (snapshot: FullSyncPacket, myPeerId: string, team: CompactFieldTeam) => void;
   onFullSync: (snapshot: FullSyncPacket) => void;
   onWorldState: (snapshot: WorldStatePacket) => void;
@@ -83,7 +90,7 @@ interface Callbacks {
   onTreeKnock: (packet: TreeKnockPacket) => void;
   onChatMessage?: (packet: ChatMessagePacket) => void;
   onClientInput: (peerId: string, input: RemoteClientInput) => void;
-  onClientSyncRequest: (peerId: string, username: string, team: CompactFieldTeam, prefersPuma?: boolean) => void;
+  onClientSyncRequest: (peerId: string, username: string, team: CompactFieldTeam, prefersPuma?: boolean, tankId?: TankId) => void;
   onClientLeft: (peerId: string) => void;
   onHostResetRequest: () => void;
   onPromotedToHost: (newHostPeerId: string, activePeerIds: ReadonlySet<string>) => void;
@@ -121,6 +128,8 @@ export function useCompactFieldMultiplayer(callbacks: Callbacks) {
   const clientMatchStartedRef = useRef(false);
   const chatSeqRef = useRef(1);
   const lastPeerChatAtRef = useRef<Map<string, number>>(new Map());
+  const peerTanksRef = useRef<Map<string, TankId>>(new Map());
+  const localTankIdRef = useRef<TankId>('t34');
 
   const roomCode = room?.roomCode ?? null;
   const myPeerId = room?.peerId ?? null;
@@ -275,6 +284,12 @@ export function useCompactFieldMultiplayer(callbacks: Callbacks) {
         type: 'sync_request',
         team: selfPeer?.team ?? 'soviet',
         username: selfPeer?.username ?? 'Player',
+        tankId: localTankIdRef.current,
+      });
+    } else if (selfPeerId && currentHostId && selfPeerId !== currentHostId && remotePeerId === currentHostId) {
+      sendReliableMessage(remotePeerId, {
+        type: 'tank_select',
+        tankId: localTankIdRef.current,
       });
     }
   }
@@ -296,9 +311,21 @@ export function useCompactFieldMultiplayer(callbacks: Callbacks) {
         pingsRef.current = msg.pings;
         setPings(msg.pings);
         break;
-      case 'sync_request':
-        cb.onClientSyncRequest(remotePeerId, msg.username, msg.team, peersRef.current.find((peer) => peer.peerId === remotePeerId)?.prefersPuma);
+      case 'tank_select':
+        peerTanksRef.current.set(remotePeerId, msg.tankId);
         break;
+      case 'sync_request': {
+        if (msg.tankId) peerTanksRef.current.set(remotePeerId, msg.tankId);
+        const peerPrefersPuma = peersRef.current.find((peer) => peer.peerId === remotePeerId)?.prefersPuma;
+        cb.onClientSyncRequest(
+          remotePeerId,
+          msg.username,
+          msg.team,
+          peerPrefersPuma,
+          msg.tankId ?? peerTanksRef.current.get(remotePeerId),
+        );
+        break;
+      }
       case 'client_input':
         cb.onClientInput(remotePeerId, msg.input);
         break;
@@ -618,7 +645,7 @@ export function useCompactFieldMultiplayer(callbacks: Callbacks) {
           const currentHostId = currentPeers.find((p) => p.isHost)?.peerId ?? roomRef.current?.hostPeerId;
           if (currentHostId === myPeerId) {
             setGameConnection('connected');
-            handlers.current.onHostMatchStart(myPeerId, selfPeer?.team ?? 'soviet', currentPeers);
+            handlers.current.onHostMatchStart(myPeerId, selfPeer?.team ?? 'soviet', currentPeers, peerTanksRef.current);
           } else {
             clientMatchStartedRef.current = false;
             setGameConnection('connecting');
@@ -979,6 +1006,15 @@ export function useCompactFieldMultiplayer(callbacks: Callbacks) {
     sendChatMessage,
     resetMatch,
     requestSync,
+    setLocalTankId(tankId: TankId) {
+      localTankIdRef.current = tankId;
+      const hostId = peersRef.current.find((p) => p.isHost)?.peerId ?? roomRef.current?.hostPeerId;
+      const selfId = roomRef.current?.peerId;
+      if (selfId) peerTanksRef.current.set(selfId, tankId);
+      if (hostId && selfId && hostId !== selfId) {
+        sendReliableMessage(hostId, { type: 'tank_select', tankId });
+      }
+    },
   };
 }
 

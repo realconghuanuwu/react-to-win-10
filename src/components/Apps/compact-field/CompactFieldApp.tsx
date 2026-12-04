@@ -311,6 +311,7 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
   const [isMultiplayer, setIsMultiplayer] = useState(false);
   const [debugConsoleOpen, setDebugConsoleOpen] = useState(false);
   const [debugEnemyMode, setDebugEnemyMode] = useState<DebugEnemyMode>('idle');
+  const [debugRapidFire, setDebugRapidFire] = useState(false);
   const [chatOpen, setChatOpen] = useState(false);
   const [radioOpen, setRadioOpen] = useState(false);
   const [chatChannel, setChatChannel] = useState<'team' | 'all'>('team');
@@ -339,6 +340,14 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
   const [paused, setPaused] = useState(false);
   const [showScoreboard, setShowScoreboard] = useState(false);
   const [showLargeMap, setShowLargeMap] = useState(false);
+  const [showArtilleryMap, setShowArtilleryMap] = useState(false);
+  const showArtilleryMapRef = useRef(false);
+  showArtilleryMapRef.current = showArtilleryMap;
+  const [artilleryTarget, setArtilleryTarget] = useState<{ x: number; z: number } | null>(null);
+  const artilleryTargetRef = useRef<{ x: number; z: number } | null>(null);
+  artilleryTargetRef.current = artilleryTarget;
+  const [artilleryHoldPct, setArtilleryHoldPct] = useState(0);
+  const artilleryHoldRafRef = useRef<number | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [viewMode, setViewMode] = useState<ViewMode>('3p');
   const [zoomed, setZoomed] = useState(false);
@@ -370,15 +379,20 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
     fullSync: null,
   });
 
-  const pendingSyncPeersRef = useRef<Map<string, { username: string; team: Faction; prefersPuma?: boolean }>>(new Map());
+  const pendingSyncPeersRef = useRef<Map<string, { username: string; team: Faction; prefersPuma?: boolean; tankId?: TankId }>>(new Map());
   const engineReadyRef = useRef(false);
 
-  const buildInitialSlots = (peersList: ReadonlyArray<{
-    peerId: string;
-    username: string;
-    team?: Faction;
-    prefersPuma?: boolean;
-  }>): BattleSlot[] => {
+  const buildInitialSlots = (
+    peersList: ReadonlyArray<{
+      peerId: string;
+      username: string;
+      team?: Faction;
+      prefersPuma?: boolean;
+    }>,
+    peerTanks: ReadonlyMap<string, TankId>,
+    hostPeerId: string,
+    hostTankId: TankId,
+  ): BattleSlot[] => {
     const slots: BattleSlot[] = [];
     for (const team of ['soviet', 'germany'] as const) {
       const humans = peersList.filter((peer) => (peer.team ?? 'soviet') === team);
@@ -396,9 +410,16 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
         };
       });
       for (const human of [...humans].sort((a, b) => Number(Boolean(b.prefersPuma)) - Number(Boolean(a.prefersPuma)))) {
-        const slot = (human.prefersPuma ? teamSlots.find((s) => s.specId === 'puma' && !s.peerId) : undefined)
+        const requestedTank = human.peerId === hostPeerId ? hostTankId : peerTanks.get(human.peerId);
+        const validTank = requestedTank && TANK_SPECS[requestedTank]?.faction === team
+          ? requestedTank
+          : (human.prefersPuma && team === 'germany' ? 'puma' : undefined);
+        const slot = (validTank ? teamSlots.find((s) => s.specId === validTank && !s.peerId) : undefined)
           ?? teamSlots.find((s) => !s.peerId);
-        if (slot) Object.assign(slot, { controller: 'human', peerId: human.peerId, name: human.username });
+        if (slot) {
+          if (validTank) slot.specId = validTank;
+          Object.assign(slot, { controller: 'human', peerId: human.peerId, name: human.username });
+        }
       }
       slots.push(...teamSlots);
     }
@@ -406,10 +427,10 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
   };
 
   const rtc = useCompactFieldMultiplayer({
-    onHostMatchStart: (myPeerId, myFaction, peersList) => {
+    onHostMatchStart: (myPeerId, myFaction, peersList, peerTanks) => {
       pendingSyncPeersRef.current.clear();
       engineReadyRef.current = false;
-      const initialSlots = buildInitialSlots(peersList);
+      const initialSlots = buildInitialSlots(peersList, peerTanks, myPeerId, selectedTankId);
       mpSessionRef.current = {
         networkRole: 'host',
         peerId: myPeerId,
@@ -419,6 +440,7 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
       setFaction(myFaction);
       setMapMode('domination');
       setDebugEnemyMode('ai');
+      setDebugRapidFire(false);
       setDebugConsoleOpen(false);
       debugConsoleOpenRef.current = false;
       setIsMultiplayer(true);
@@ -442,6 +464,7 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
       setFaction(myFaction);
       setMapMode('domination');
       setDebugEnemyMode('ai');
+      setDebugRapidFire(false);
       setDebugConsoleOpen(false);
       debugConsoleOpenRef.current = false;
       setIsMultiplayer(true);
@@ -499,12 +522,12 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
     onClientInput: (peerId, input) => {
       game.current?.applyClientInput(peerId, input);
     },
-    onClientSyncRequest: (peerId, username, team, prefersPuma) => {
+    onClientSyncRequest: (peerId, username, team, prefersPuma, tankId) => {
       if (!engineReadyRef.current || !game.current) {
-        pendingSyncPeersRef.current.set(peerId, { username, team, prefersPuma });
+        pendingSyncPeersRef.current.set(peerId, { username, team, prefersPuma, tankId });
         return;
       }
-      const res = game.current.replaceAiSlotWithPlayer(peerId, username, team, prefersPuma);
+      const res = game.current.replaceAiSlotWithPlayer(peerId, username, team, prefersPuma, tankId);
       if (res) {
         rtcRef.current.sendFullSyncToPeer(peerId, res.fullSync);
         rtcRef.current.broadcastReliable({ type: 'slot_replaced', slots: res.fullSync.slots });
@@ -767,7 +790,7 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
             rtcRef.current.requestSync();
           } else if (mp.networkRole === 'host' && game.current) {
             for (const [peerId, info] of pendingSyncPeersRef.current.entries()) {
-              game.current.replaceAiSlotWithPlayer(peerId, info.username, info.team, info.prefersPuma);
+              game.current.replaceAiSlotWithPlayer(peerId, info.username, info.team, info.prefersPuma, info.tankId);
             }
             pendingSyncPeersRef.current.clear();
             rtcRef.current.broadcastFullSync(game.current.exportFullSync());
@@ -826,6 +849,41 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
         }
         return;
       }
+      if (showArtilleryMapRef.current) {
+        const step = 14;
+        const clamp = (v: number) => Math.max(-270, Math.min(270, v));
+        if (event.code === 'ArrowUp') {
+          event.preventDefault();
+          setArtilleryTarget((prev) => ({ x: prev?.x ?? 0, z: clamp((prev?.z ?? 0) - step) }));
+          return;
+        }
+        if (event.code === 'ArrowDown') {
+          event.preventDefault();
+          setArtilleryTarget((prev) => ({ x: prev?.x ?? 0, z: clamp((prev?.z ?? 0) + step) }));
+          return;
+        }
+        if (event.code === 'ArrowLeft') {
+          event.preventDefault();
+          setArtilleryTarget((prev) => ({ x: clamp((prev?.x ?? 0) - step), z: prev?.z ?? 0 }));
+          return;
+        }
+        if (event.code === 'ArrowRight') {
+          event.preventDefault();
+          setArtilleryTarget((prev) => ({ x: clamp((prev?.x ?? 0) + step), z: prev?.z ?? 0 }));
+          return;
+        }
+        if (event.code === 'Enter') {
+          event.preventDefault();
+          if (!event.repeat) {
+            const target = artilleryTargetRef.current ?? { x: 0, z: 0 };
+            if (game.current?.callArtilleryStrike(target.x, target.z)) {
+              setArtilleryTarget(null);
+              setShowArtilleryMap(false);
+            }
+          }
+          return;
+        }
+      }
       if (code === bindings.shared.chat) {
         event.preventDefault();
         if (!event.repeat) setChatInputOpen(true);
@@ -844,7 +902,29 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
       }
       if (code === bindings.shared.map) {
         event.preventDefault();
-        if (!event.repeat) setShowLargeMap((prev) => !prev);
+        if (!event.repeat) {
+          setShowArtilleryMap(false);
+          setShowLargeMap((prev) => !prev);
+        }
+        return;
+      }
+      if (code === bindings.shared.artillery) {
+        event.preventDefault();
+        if (!event.repeat) {
+          setShowLargeMap(false);
+          setShowArtilleryMap((prev) => {
+            const next = !prev;
+            showArtilleryMapRef.current = next;
+            if (next) {
+              setArtilleryTarget((cur) => cur ?? { x: 0, z: 0 });
+              keyboard.current.clear();
+              if (document.pointerLockElement === viewport.current) {
+                document.exitPointerLock?.();
+              }
+            }
+            return next;
+          });
+        }
         return;
       }
       const action = Object.entries(bindings[mode]).find(([, key]) => key === code)?.[0];
@@ -888,7 +968,7 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
     }, options);
     document.addEventListener('pointerlockchange', () => {
       const lockedNow = document.pointerLockElement === viewport.current;
-      if (wasLockedRef.current && !lockedNow && loaded && !debugConsoleOpenRef.current && !chatOpenRef.current) {
+      if (wasLockedRef.current && !lockedNow && loaded && !debugConsoleOpenRef.current && !chatOpenRef.current && !showArtilleryMapRef.current) {
         clearInputState();
         setPaused(true);
       }
@@ -1068,7 +1148,7 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
           onPointerDown={(event) => {
             if (!started || paused || debugConsoleOpen || chatOpen) return;
             if (event.pointerType === 'touch') {
-              if (!ready || !hud?.player.alive || winner || showLargeMap || showScoreboard || touchAim.current) return;
+              if (!ready || !hud?.player.alive || winner || showLargeMap || showArtilleryMap || showScoreboard || touchAim.current) return;
               event.currentTarget.setPointerCapture(event.pointerId);
               touchAim.current = { id: event.pointerId, x: event.clientX, y: event.clientY };
               return;
@@ -1147,7 +1227,7 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
           )}
         </div>
 
-        {/* Top-Left: Circular Tactical Minimap + Match Timer */}
+        {/* Top-Left: Circular Tactical Minimap + Match Timer + Artillery Status */}
         {started && (
           <div className="hud-top-left">
             <TacticalMinimap
@@ -1158,6 +1238,24 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
               elapsedSeconds={hud?.matchElapsedSeconds ?? 0}
               mapKeyLabel={keyLabel(keybinds.shared.map)}
             />
+            {hud && (
+              <button
+                type="button"
+                className={`artillery-hud-pill${hud.artillery.charges > 0 ? ' is-ready' : ''}`}
+                onClick={() => {
+                  setShowLargeMap(false);
+                  setShowArtilleryMap((prev) => !prev);
+                }}
+                title="Artillery strike menu"
+              >
+                <span className="artillery-hud-key">{keyLabel(keybinds.shared.artillery)}</span>
+                {hud.artillery.charges > 0 ? (
+                  <strong>ARTY READY ×{hud.artillery.charges}</strong>
+                ) : (
+                  <span>ARTY {hud.artillery.killsProgress}/{hud.artillery.killsRequired}</span>
+                )}
+              </button>
+            )}
           </div>
         )}
 
@@ -1623,9 +1721,21 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
                   error={rtc.error}
                   onBack={() => setMenuScreen('main')}
                   onListRooms={rtc.listRooms}
-                  preferredTeam={selectedTankId === 'puma' ? 'germany' : undefined}
-                  onCreateRoom={(options) => rtc.createRoom({ ...options, prefersPuma: selectedTankId === 'puma' })}
-                  onJoinRoom={(code, team) => rtc.joinRoom(code, team, selectedTankId === 'puma')}
+                  preferredTeam={faction}
+                  selectedTankId={selectedTankId}
+                  onSelectTank={(tankId) => {
+                    setSelectedTankId(tankId);
+                    setFaction(TANK_SPECS[tankId].faction);
+                    rtc.setLocalTankId(tankId);
+                  }}
+                  onCreateRoom={(options) => {
+                    rtc.setLocalTankId(selectedTankId);
+                    return rtc.createRoom({ ...options, prefersPuma: selectedTankId === 'puma' });
+                  }}
+                  onJoinRoom={(code, team) => {
+                    rtc.setLocalTankId(selectedTankId);
+                    return rtc.joinRoom(code, team, selectedTankId === 'puma');
+                  }}
                   onSwitchTeam={rtc.switchTeam}
                   onKickPlayer={rtc.kickPlayer}
                   onTransferHost={rtc.transferHost}
@@ -1874,6 +1984,7 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
                       setPaused(false);
                       setShowScoreboard(false);
                       setShowLargeMap(false);
+                      setShowArtilleryMap(false);
                       setHud(null);
                       setDebugConsole(false);
                       setMenuScreen('main');
@@ -1908,6 +2019,83 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
                 {touchMode ? <button type="button" className="touch-control" onClick={() => setShowLargeMap(false)}>Close</button> : <small>Press {keyLabel(keybinds.shared.map)} to close</small>}
               </div>
               <TacticalMinimap hud={hud} playerFaction={faction} size={460} expanded />
+            </div>
+          </div>
+        )}
+
+        {started && showArtilleryMap && !paused && hud && (
+          <div className="large-map-overlay" aria-label="Artillery strike target map">
+            <div className="large-map-card artillery-map-card">
+              <div className="large-map-header">
+                <span>
+                  ARTILLERY STRIKE
+                  {hud.artillery.charges > 0 ? ` · ${hud.artillery.charges} READY` : ` · ${hud.artillery.killsProgress}/${hud.artillery.killsRequired} KILLS`}
+                </span>
+                <button
+                  type="button"
+                  className="touch-control"
+                  onClick={() => {
+                    if (artilleryHoldRafRef.current !== null) cancelAnimationFrame(artilleryHoldRafRef.current);
+                    setArtilleryHoldPct(0);
+                    setShowArtilleryMap(false);
+                  }}
+                >
+                  Close ({keyLabel(keybinds.shared.artillery)})
+                </button>
+              </div>
+              <div className="artillery-map-layout">
+                <TacticalMinimap
+                  hud={hud}
+                  playerFaction={faction}
+                  size={440}
+                  expanded
+                  artilleryMode={hud.artillery.charges > 0}
+                  artilleryTarget={artilleryTarget}
+                  onSelectArtilleryTarget={(x, z) => setArtilleryTarget({ x, z })}
+                />
+                <aside className="artillery-side-panel">
+                  <div className="artillery-side-block">
+                    <span className="artillery-side-label">TARGET COORDINATES</span>
+                    {artilleryTarget ? (
+                      <strong className="artillery-coords">
+                        X {Math.round(artilleryTarget.x)} · Z {Math.round(artilleryTarget.z)}
+                      </strong>
+                    ) : (
+                      <p className="artillery-side-hint">Click on the map to place the X target marker.</p>
+                    )}
+                  </div>
+                  <div className="artillery-side-block">
+                    <span className="artillery-side-label">BARRAGE SPEC</span>
+                    <ul className="artillery-spec-list">
+                      <li>25 × 105mm HE shells</li>
+                      <li>Parabolic horizon trajectory</li>
+                      <li>Friendly fire: OFF</li>
+                    </ul>
+                  </div>
+                  {hud.artillery.charges > 0 ? (
+                    <button
+                      type="button"
+                      className="artillery-hold-btn"
+                      disabled={!artilleryTarget}
+                      onClick={() => {
+                        if (!artilleryTarget) return;
+                        if (game.current?.callArtilleryStrike(artilleryTarget.x, artilleryTarget.z)) {
+                          setArtilleryTarget(null);
+                          setShowArtilleryMap(false);
+                        }
+                      }}
+                    >
+                      <span className="artillery-hold-text">
+                        {artilleryTarget ? 'FIRE ARTILLERY (ENTER)' : 'USE ARROWS TO AIM X'}
+                      </span>
+                    </button>
+                  ) : (
+                    <div className="artillery-locked-box">
+                      Need {hud.artillery.killsRequired - hud.artillery.killsProgress} more kills to unlock
+                    </div>
+                  )}
+                </aside>
+              </div>
             </div>
           </div>
         )}
@@ -2199,6 +2387,30 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
                     </button>
                     <button type="button" className="is-danger" onClick={() => game.current?.debugDamagePlayer('kill')}>
                       Destroy player tank
+                    </button>
+                  </div>
+                </div>
+
+                <div className="debug-section">
+                  <span className="debug-section-title">Weapons &amp; Support</span>
+                  <div className="debug-mode-row">
+                    <button
+                      type="button"
+                      className={debugRapidFire ? 'active' : ''}
+                      onClick={() => {
+                        const next = !debugRapidFire;
+                        setDebugRapidFire(next);
+                        game.current?.debugSetRapidFire(next);
+                      }}
+                    >
+                      Rapid fire (hold LMB): {debugRapidFire ? 'ON' : 'OFF'}
+                    </button>
+                    <button
+                      type="button"
+                      className="is-accent"
+                      onClick={() => game.current?.debugGrantArtillery()}
+                    >
+                      +1 Artillery Strike
                     </button>
                   </div>
                 </div>

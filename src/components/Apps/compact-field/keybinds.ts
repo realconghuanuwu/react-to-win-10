@@ -30,6 +30,7 @@ export const KEYBIND_GROUPS = {
   },
   shared: {
     map: ['Toggle map', 'KeyM'],
+    artillery: ['Artillery strike', 'Digit0'],
     scoreboard: ['Show scoreboard (hold)', 'Tab'],
     chat: ['Open chat', 'Enter'],
     radio: ['Quick radio', 'KeyV'],

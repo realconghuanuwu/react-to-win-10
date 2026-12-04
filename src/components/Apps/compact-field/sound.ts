@@ -44,6 +44,8 @@ export function createTankSound(tankId: SoundTankId) {
     groundExplosion1: `${baseUrl}/ground_explosion_1.wav`,
     groundExplosion2: `${baseUrl}/ground_explosion_2.wav`,
     turretTurn: `${baseUrl}/turret_turn.wav`,
+    artilleryWhistle: `${baseUrl}/artillery_whistle.wav`,
+    artilleryBlast: `${baseUrl}/artillery_blast.wav`,
   };
 
   function distanceAtten(distance: number, maxRange: number): number {
@@ -298,6 +300,19 @@ export function createTankSound(tankId: SoundTankId) {
       const finalVol = 0.42 * distanceAtten(distance, 125);
       if (finalVol <= 0.015) return;
       playVariant(['groundExplosion1', 'groundExplosion2'], finalVol, 0, 0.08, pan, distance);
+    },
+
+    playArtilleryWhistle(distance = 0, pan = 0) {
+      const finalVol = 0.56 * distanceAtten(distance, 260);
+      if (finalVol <= 0.015) return;
+      playOneShot('artilleryWhistle', finalVol, 0, 0.94 + Math.random() * 0.14, pan, distance);
+    },
+
+    playArtilleryImpact(distance = 0, pan = 0) {
+      const finalVol = 0.85 * distanceAtten(distance, 280);
+      if (finalVol <= 0.015) return;
+      playOneShot('artilleryBlast', finalVol, 0, 0.92 + Math.random() * 0.16, pan, distance);
+      playVariant(['groundExplosion1', 'groundExplosion2'], finalVol * 0.52, 0.02, 0.1, pan, distance);
     },
 
     playEngineStart() {

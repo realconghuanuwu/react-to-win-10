@@ -267,6 +267,12 @@ export interface MatchHudSnapshot {
   killfeed: KillfeedEntry[];
   scoreboard: ScoreboardEntry[];
   damagePopups: DamagePopup[];
+  artillery: {
+    killsProgress: number;
+    killsRequired: number;
+    charges: number;
+    activeStrikes: Array<{ x: number; z: number; radius: number; faction: Faction }>;
+  };
 }
 
 interface FieldOptions {
@@ -502,6 +508,45 @@ export function createCompactField({
 
   const DAMAGE_POPUP_DURATION = 2.2;
   const TARGET_CAM_DURATION = 5.0;
+  const ARTILLERY_KILLS_REQUIRED = 5;
+  const ARTILLERY_BARRAGE_SHELLS = 25;
+  const ARTILLERY_BARRAGE_RADIUS = 13.5;
+  const ARTILLERY_SPLASH_RADIUS = 7.5;
+  const ARTILLERY_SHELL_DAMAGE = 260;
+  const ARTILLERY_SHELL_INTERVAL = 0.45;
+  const ARTILLERY_FLIGHT_DURATION = 1.35;
+
+  let artilleryKillProgress = 0;
+  let artilleryCharges = 0;
+  const artilleryStrikes: Array<{
+    faction: Faction;
+    callerTankId: string;
+    callerName: string;
+    targetX: number;
+    targetZ: number;
+    remainingToLaunch: number;
+    nextLaunchTimer: number;
+    ringMesh: THREE.Mesh;
+  }> = [];
+  const artilleryShells: Array<{
+    faction: Faction;
+    callerTankId: string;
+    callerName: string;
+    start: THREE.Vector3;
+    end: THREE.Vector3;
+    arcHeight: number;
+    elapsed: number;
+    duration: number;
+    whistlePlayed: boolean;
+    mesh: THREE.Group;
+  }> = [];
+  const artilleryBlasts: Array<{ mesh: THREE.Mesh; age: number; maxAge: number }> = [];
+  const artilleryShellGeo = new THREE.CylinderGeometry(0.06, 0.08, 0.55, 8);
+  artilleryShellGeo.rotateX(Math.PI / 2);
+  const artilleryShellMat = new THREE.MeshBasicMaterial({ color: '#ffb347' });
+  const artilleryTracerGeo = new THREE.SphereGeometry(0.16, 8, 8);
+  const artilleryTracerMat = new THREE.MeshBasicMaterial({ color: '#ff6a00', transparent: true, opacity: 0.9 });
+  const artilleryBlastGeo = new THREE.SphereGeometry(1, 14, 10);
   let targetCamTankId: string | null = null;
   let targetCamSeq = 0;
   let targetCamRemaining = 0;
@@ -521,6 +566,7 @@ export function createCompactField({
   let repairTargetTankId: string | null = null;
   let repairSpeedMode: 'inside' | 'outside' | null = null;
   let debugEnemyMode: DebugEnemyMode = mapMode === 'debug' ? 'idle' : 'ai';
+  let debugRapidFire = false;
   let debugElapsed = 0;
   let matchElapsedSeconds = 0;
   let lastHitZone: ArmorZone | null = null;
@@ -1355,7 +1401,242 @@ export function createCompactField({
         if (x < -10 || x > 110 || y < -10 || y > 110) return [];
         return [{ id: p.id, x, y, amount: p.amount, zone: p.zone, killed: p.killed }];
       }),
+      artillery: {
+        killsProgress: artilleryKillProgress,
+        killsRequired: ARTILLERY_KILLS_REQUIRED,
+        charges: artilleryCharges,
+        activeStrikes: artilleryStrikes.map((s) => ({
+          x: s.targetX,
+          z: s.targetZ,
+          radius: ARTILLERY_BARRAGE_RADIUS,
+          faction: s.faction,
+        })),
+      },
     });
+  }
+
+  function clearArtilleryObjects() {
+    for (const strike of artilleryStrikes) scene.remove(strike.ringMesh);
+    artilleryStrikes.length = 0;
+    for (const shell of artilleryShells) scene.remove(shell.mesh);
+    artilleryShells.length = 0;
+    for (const blast of artilleryBlasts) {
+      scene.remove(blast.mesh);
+      (blast.mesh.material as THREE.Material).dispose();
+    }
+    artilleryBlasts.length = 0;
+  }
+
+  function recordPlayerArtilleryKill(attackerId: string | undefined) {
+    if (!player || !attackerId) return;
+    const isLocalKill = attackerId === player.id || (localInfantry !== undefined && attackerId === localInfantry.id);
+    if (!isLocalKill) return;
+    artilleryKillProgress++;
+    if (artilleryKillProgress >= ARTILLERY_KILLS_REQUIRED) {
+      artilleryKillProgress -= ARTILLERY_KILLS_REQUIRED;
+      artilleryCharges++;
+      pushKillfeedNotice('ARTILLERY READY — Press [0]', player.faction);
+    }
+  }
+
+  function launchArtilleryShell(strike: (typeof artilleryStrikes)[number]) {
+    const angle = Math.random() * Math.PI * 2;
+    const r = Math.sqrt(Math.random()) * ARTILLERY_BARRAGE_RADIUS;
+    const impactX = Math.max(-MAP_HALF + 8, Math.min(MAP_HALF - 8, strike.targetX + Math.cos(angle) * r));
+    const impactZ = Math.max(-MAP_HALF + 8, Math.min(MAP_HALF - 8, strike.targetZ + Math.sin(angle) * r));
+    const impactY = getTerrainHeight(impactX, impactZ);
+
+    const horizonAngle = Math.random() * Math.PI * 2;
+    const horizonDist = MAP_HALF + 45 + Math.random() * 45;
+    const startX = Math.cos(horizonAngle) * horizonDist;
+    const startZ = Math.sin(horizonAngle) * horizonDist;
+    const startY = 8 + Math.random() * 14;
+
+    const shellGroup = new THREE.Group();
+    const body = new THREE.Mesh(artilleryShellGeo, artilleryShellMat);
+    const glow = new THREE.Mesh(artilleryTracerGeo, artilleryTracerMat);
+    glow.position.z = -0.28;
+    shellGroup.add(body, glow);
+    shellGroup.position.set(startX, startY, startZ);
+    scene.add(shellGroup);
+
+    artilleryShells.push({
+      faction: strike.faction,
+      callerTankId: strike.callerTankId,
+      callerName: strike.callerName,
+      start: new THREE.Vector3(startX, startY, startZ),
+      end: new THREE.Vector3(impactX, impactY, impactZ),
+      arcHeight: 62 + Math.random() * 24,
+      elapsed: 0,
+      duration: ARTILLERY_FLIGHT_DURATION + (Math.random() - 0.5) * 0.16,
+      whistlePlayed: false,
+      mesh: shellGroup,
+    });
+  }
+
+  function updateArtillery(dt: number) {
+    for (let i = artilleryStrikes.length - 1; i >= 0; i--) {
+      const strike = artilleryStrikes[i];
+      strike.nextLaunchTimer -= dt;
+      if (strike.nextLaunchTimer <= 0 && strike.remainingToLaunch > 0) {
+        launchArtilleryShell(strike);
+        strike.remainingToLaunch--;
+        strike.nextLaunchTimer = ARTILLERY_SHELL_INTERVAL;
+      }
+      const mat = strike.ringMesh.material as THREE.MeshBasicMaterial;
+      mat.opacity = 0.35 + 0.25 * Math.sin(performance.now() * 0.008);
+      const hasActiveShells = artilleryShells.some((sh) => sh.callerTankId === strike.callerTankId && sh.faction === strike.faction);
+      if (strike.remainingToLaunch <= 0 && !hasActiveShells) {
+        scene.remove(strike.ringMesh);
+        artilleryStrikes.splice(i, 1);
+      }
+    }
+
+    const posA = new THREE.Vector3();
+    const posB = new THREE.Vector3();
+    for (let i = artilleryShells.length - 1; i >= 0; i--) {
+      const shell = artilleryShells[i];
+      shell.elapsed += dt;
+      const u = Math.min(1, shell.elapsed / shell.duration);
+      posA.lerpVectors(shell.start, shell.end, u);
+      posA.y += 4 * shell.arcHeight * u * (1 - u);
+      shell.mesh.position.copy(posA);
+
+      const uNext = Math.min(1, u + 0.02);
+      posB.lerpVectors(shell.start, shell.end, uNext);
+      posB.y += 4 * shell.arcHeight * uNext * (1 - uNext);
+      if (posB.distanceToSquared(posA) > 1e-6) {
+        shell.mesh.lookAt(posB);
+      }
+
+      if (!shell.whistlePlayed && u >= 0.42) {
+        shell.whistlePlayed = true;
+        const sp = getSpatialAudio(shell.end);
+        sound.playArtilleryWhistle(sp.distance, sp.pan);
+      }
+
+      if (u >= 1) {
+        scene.remove(shell.mesh);
+        artilleryShells.splice(i, 1);
+
+        craters?.spawn(shell.end, 1.55);
+        const sp = getSpatialAudio(shell.end);
+        sound.playArtilleryImpact(sp.distance, sp.pan);
+
+        const blastMat = new THREE.MeshBasicMaterial({
+          color: '#ff8a2b',
+          transparent: true,
+          opacity: 0.85,
+          depthWrite: false,
+        });
+        const blastMesh = new THREE.Mesh(artilleryBlastGeo, blastMat);
+        blastMesh.position.copy(shell.end);
+        blastMesh.scale.setScalar(1.2);
+        scene.add(blastMesh);
+        artilleryBlasts.push({ mesh: blastMesh, age: 0, maxAge: 0.45 });
+
+        const callerTank = tanks.find((t) => t.id === shell.callerTankId);
+        // Friendly fire disabled: only damage enemy team
+        for (const t of tanks) {
+          if (!t.alive || t.faction === shell.faction) continue;
+          const dist = Math.hypot(t.pose.x - shell.end.x, t.pose.z - shell.end.z);
+          if (dist > ARTILLERY_SPLASH_RADIUS) continue;
+          const falloff = Math.max(0.28, 1 - dist / ARTILLERY_SPLASH_RADIUS);
+          const dmg = Math.round(ARTILLERY_SHELL_DAMAGE * falloff);
+          const killed = t.applyDamage(dmg, 'turret');
+
+          if (callerTank) {
+            let contributors = damageContributors.get(t.id);
+            if (!contributors) {
+              contributors = new Set();
+              damageContributors.set(t.id, contributors);
+            }
+            contributors.add(callerTank);
+            if (callerTank.id === player?.id) {
+              playerDamageDealt += dmg;
+              activePopups.push({
+                id: popupSeq++,
+                worldPos: new THREE.Vector3(t.pose.x, getTerrainHeight(t.pose.x, t.pose.z) + 1.2, t.pose.z),
+                amount: dmg,
+                zone: 'turret',
+                killed,
+                age: 0,
+              });
+              if (activePopups.length > 8) activePopups.shift();
+            }
+          }
+
+          if (killed) {
+            if (callerTank) callerTank.kills++;
+            t.deaths++;
+            const contributors = damageContributors.get(t.id);
+            if (contributors) {
+              for (const helper of contributors) {
+                if (helper !== callerTank) helper.assists++;
+              }
+              damageContributors.delete(t.id);
+            }
+            wrecks.spawn(t);
+            if (t.occupiedBy) {
+              const driver = infantryList.find((inf) => inf.id === t.occupiedBy || inf.inVehicleId === t.id);
+              if (driver) {
+                driver.alive = false;
+                driver.inVehicleId = null;
+                driver.respawnTimer = RESPAWN_SECONDS;
+                driver.deaths++;
+                driver.root.visible = false;
+              }
+            }
+            const hasHumanOwner = infantryList.some((inf) => inf.assignedTankId === t.id);
+            t.occupiedBy = hasHumanOwner ? null : 'ai';
+
+            killfeed.unshift({
+              id: killSeq++,
+              killer: `${shell.callerName} [ARTY]`,
+              victim: t.name,
+              killerFaction: shell.faction,
+            });
+            if (killfeed.length > 4) killfeed.pop();
+
+            const tsp = getSpatialAudio(new THREE.Vector3(t.pose.x, getTerrainHeight(t.pose.x, t.pose.z), t.pose.z));
+            sound.playExplosion(0.72, t.id === player?.id ? 0 : tsp.distance, tsp.pan);
+          }
+        }
+
+        for (const inf of infantryList) {
+          if (!inf.alive || inf.inVehicleId !== null || inf.faction === shell.faction) continue;
+          const dist = Math.hypot(inf.pose.x - shell.end.x, inf.pose.z - shell.end.z);
+          if (dist > ARTILLERY_SPLASH_RADIUS) continue;
+          const falloff = Math.max(0.35, 1 - dist / ARTILLERY_SPLASH_RADIUS);
+          const dmg = Math.round(ARTILLERY_SHELL_DAMAGE * falloff);
+          const killed = inf.applyDamage(dmg);
+          if (killed) {
+            if (callerTank) callerTank.kills++;
+            inf.deaths++;
+            killfeed.unshift({
+              id: killSeq++,
+              killer: `${shell.callerName} [ARTY]`,
+              victim: inf.name,
+              killerFaction: shell.faction,
+            });
+            if (killfeed.length > 4) killfeed.pop();
+          }
+        }
+      }
+    }
+
+    for (let i = artilleryBlasts.length - 1; i >= 0; i--) {
+      const b = artilleryBlasts[i];
+      b.age += dt;
+      const p = Math.min(1, b.age / b.maxAge);
+      b.mesh.scale.setScalar(1.2 + p * 5.2);
+      (b.mesh.material as THREE.MeshBasicMaterial).opacity = 0.85 * (1 - p);
+      if (p >= 1) {
+        scene.remove(b.mesh);
+        (b.mesh.material as THREE.Material).dispose();
+        artilleryBlasts.splice(i, 1);
+      }
+    }
   }
 
   function resetMatch() {
@@ -1363,6 +1644,9 @@ export function createCompactField({
     stop();
     shots.reset();
     craters?.reset();
+    clearArtilleryObjects();
+    artilleryKillProgress = 0;
+    artilleryCharges = 0;
     wrecks.reset();
     smoke.reset();
     aimTargetDriver = null;
@@ -1735,7 +2019,7 @@ export function createCompactField({
       }
       return false;
     }
-    if (player.ammoCount <= 0) {
+    if (!debugRapidFire && player.ammoCount <= 0) {
       const now = performance.now();
       if (now - lastAmmoEmptyNotifyAt > 450) {
         lastAmmoEmptyNotifyAt = now;
@@ -1746,10 +2030,10 @@ export function createCompactField({
     }
 
     const { origin, direction } = player.getMuzzleWorld();
-    if (!player.consumeShell()) return false;
+    if (!debugRapidFire && !player.consumeShell()) return false;
     const shellType = player.shellType;
     const ballistics = getShellBallistics(player.spec, shellType);
-    player.reloadLeft = player.spec.reloadSeconds;
+    player.reloadLeft = debugRapidFire ? 0.14 : player.spec.reloadSeconds;
     player.triggerRecoil(1);
     recoilShake = 1.0;
     recoilPitchKick = 0.016;
@@ -2651,6 +2935,9 @@ export function createCompactField({
             : 0;
           sound.updateTurret(turretTurnRatio);
 
+          if (inputActive && fireHeld && activeWeapon === 'cannon' && debugRapidFire) {
+            fireCannon();
+          }
           if (inputActive && fireHeld && isMachineGunSlot(activeWeapon)) {
             if (!fireCoax() && coaxOverheated) {
               sound.setCoaxFiring(false);
@@ -2665,7 +2952,7 @@ export function createCompactField({
             : 0;
           sound.updateEngine(engineOn ? Math.max(0.05, moveRatio) : 0);
 
-          if (prevReloadLeft > 0 && player.reloadLeft === 0) {
+          if (!debugRapidFire && prevReloadLeft > 0 && player.reloadLeft === 0) {
             sound.playReload();
           }
           prevReloadLeft = player.reloadLeft;
@@ -2791,6 +3078,7 @@ export function createCompactField({
           }
           if (hit.killed) {
             if (attacker) attacker.kills++;
+            recordPlayerArtilleryKill(attacker?.id);
             hit.victim.deaths++;
             const contributors = damageContributors.get(hit.victim.id);
             if (contributors) {
@@ -2910,6 +3198,7 @@ export function createCompactField({
           const attacker = tanks.find((t) => t.id === infHit.attackerId);
           if (infHit.killed) {
             if (attacker) attacker.kills++;
+            recordPlayerArtilleryKill(attacker?.id);
 
             killfeed.unshift({
               id: killSeq++,
@@ -2943,6 +3232,7 @@ export function createCompactField({
 
     wrecks.update(dt);
     smoke.update(dt, tanks, true, camera);
+    updateArtillery(dt);
     for (let i = activePopups.length - 1; i >= 0; i--) {
       const p = activePopups[i];
       p.age += dt;
@@ -3768,6 +4058,17 @@ export function createCompactField({
     debugSetEnemyMode(mode: DebugEnemyMode) {
       debugEnemyMode = mode;
     },
+    debugSetRapidFire(enabled: boolean) {
+      debugRapidFire = enabled;
+      if (enabled && player) {
+        player.reloadLeft = Math.min(player.reloadLeft, 0.14);
+      }
+    },
+    debugGrantArtillery() {
+      artilleryCharges++;
+      if (player) pushKillfeedNotice('ARTILLERY READY — Press [0]', player.faction);
+      emitHud();
+    },
     debugRespawnEnemies() {
       wrecks.reset();
       for (const t of tanks) {
@@ -3836,13 +4137,16 @@ export function createCompactField({
       }
       emitHud();
     },
-    replaceAiSlotWithPlayer(peerId: string, name: string, team: Faction, prefersPuma = false): { slot: BattleSlot; fullSync: FullSyncPacket } | null {
+    replaceAiSlotWithPlayer(peerId: string, name: string, team: Faction, prefersPuma = false, preferredTankId?: TankId): { slot: BattleSlot; fullSync: FullSyncPacket } | null {
       const existing = slots.find((s) => s.peerId === peerId);
       if (existing) {
         return { slot: existing, fullSync: exportFullSync() };
       }
       const openSlots = slots.filter((s) => s.faction === team && s.controller === 'ai');
-      const targetSlot = (prefersPuma ? openSlots.find((s) => s.specId === 'puma') : undefined) ?? openSlots[0];
+      const wantedSpec = preferredTankId && TANK_SPECS[preferredTankId]?.faction === team
+        ? preferredTankId
+        : (prefersPuma ? 'puma' : undefined);
+      const targetSlot = (wantedSpec ? openSlots.find((s) => s.specId === wantedSpec) : undefined) ?? openSlots[0];
       if (!targetSlot) return null;
 
       targetSlot.controller = 'human';
@@ -4168,10 +4472,48 @@ export function createCompactField({
       resetMatch();
       return exportFullSync(networkRound);
     },
+    callArtilleryStrike(targetX: number, targetZ: number): boolean {
+      if (!player || artilleryCharges <= 0) return false;
+      artilleryCharges--;
+      const clampedX = Math.max(-MAP_HALF + 10, Math.min(MAP_HALF - 10, targetX));
+      const clampedZ = Math.max(-MAP_HALF + 10, Math.min(MAP_HALF - 10, targetZ));
+      const ringGeo = new THREE.RingGeometry(ARTILLERY_BARRAGE_RADIUS - 0.35, ARTILLERY_BARRAGE_RADIUS, 48);
+      ringGeo.rotateX(-Math.PI / 2);
+      const ringMat = new THREE.MeshBasicMaterial({
+        color: '#f5821f',
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.55,
+        depthWrite: false,
+      });
+      const ringMesh = new THREE.Mesh(ringGeo, ringMat);
+      ringMesh.position.set(clampedX, getTerrainHeight(clampedX, clampedZ) + 0.14, clampedZ);
+      scene.add(ringMesh);
+
+      artilleryStrikes.push({
+        faction: player.faction,
+        callerTankId: player.id,
+        callerName: player.name,
+        targetX: clampedX,
+        targetZ: clampedZ,
+        remainingToLaunch: ARTILLERY_BARRAGE_SHELLS,
+        nextLaunchTimer: 0.1,
+        ringMesh,
+      });
+      pushKillfeedNotice('ARTILLERY BARRAGE INBOUND', player.faction);
+      emitHud();
+      return true;
+    },
     dispose() {
       controller.abort();
       observer.disconnect();
       renderer.setAnimationLoop(null);
+      clearArtilleryObjects();
+      artilleryShellGeo.dispose();
+      artilleryShellMat.dispose();
+      artilleryTracerGeo.dispose();
+      artilleryTracerMat.dispose();
+      artilleryBlastGeo.dispose();
       for (const t of tanks) t.dispose();
       for (const inf of infantryList) inf.mixer.stopAllAction();
       battlefield?.dispose();

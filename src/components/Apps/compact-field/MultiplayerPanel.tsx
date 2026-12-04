@@ -10,6 +10,7 @@ import {
   type RtcRoomVisibility,
 } from '../../../api/rtcApi';
 import type { PeerConnectionKind } from './useCompactFieldMultiplayer';
+import { TANK_SPECS, type TankId } from './tankActor';
 
 interface MultiplayerPanelProps {
   roomCode: string | null;
@@ -20,6 +21,8 @@ interface MultiplayerPanelProps {
   isHost: boolean;
   myTeam: CompactFieldTeam;
   preferredTeam?: CompactFieldTeam;
+  selectedTankId: TankId;
+  onSelectTank: (tankId: TankId) => void;
   peers: RtcPeerInfo[];
   connectedMap: Record<string, boolean>;
   pings: Record<string, number>;
@@ -42,6 +45,36 @@ interface MultiplayerPanelProps {
 }
 
 const MAX_TEAM_PLAYERS = 6;
+const ALL_TANKS = Object.values(TANK_SPECS);
+
+function TeamTankPicker({
+  team,
+  selectedTankId,
+  onSelectTank,
+}: {
+  team: CompactFieldTeam;
+  selectedTankId: TankId;
+  onSelectTank: (tankId: TankId) => void;
+}) {
+  const teamTanks = ALL_TANKS.filter((spec) => spec.faction === team);
+  return (
+    <div className="mp-field">
+      <span>Choose your tank ({team === 'soviet' ? 'Soviet' : 'Germany'})</span>
+      <div className="mp-toggle-row" style={{ flexWrap: 'wrap' }}>
+        {teamTanks.map((spec) => (
+          <button
+            key={spec.id}
+            type="button"
+            className={selectedTankId === spec.id ? 'active' : ''}
+            onClick={() => onSelectTank(spec.id)}
+          >
+            {spec.label}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
 
 export function MultiplayerPanel({
   roomCode,
@@ -52,6 +85,8 @@ export function MultiplayerPanel({
   isHost,
   myTeam,
   preferredTeam,
+  selectedTankId,
+  onSelectTank,
   peers,
   connectedMap,
   pings,
@@ -79,6 +114,16 @@ export function MultiplayerPanel({
   const [lookupError, setLookupError] = useState<string | null>(null);
   const [lookingUp, setLookingUp] = useState(false);
   const [copied, setCopied] = useState(false);
+
+  const ensureTankForTeam = useCallback(
+    (team: CompactFieldTeam) => {
+      if (TANK_SPECS[selectedTankId]?.faction !== team) {
+        const first = ALL_TANKS.find((spec) => spec.faction === team);
+        if (first) onSelectTank(first.id);
+      }
+    },
+    [selectedTankId, onSelectTank],
+  );
 
   const refreshRooms = useCallback(async () => {
     setLoadingRooms(true);
@@ -172,8 +217,8 @@ export function MultiplayerPanel({
 
         <div className="mp-teams-grid">
           {([
-            { id: 'soviet' as const, label: 'SOVIET · T-34-57', list: sovietPeers, botPrefix: 'T-34-57 Bot' },
-            { id: 'germany' as const, label: 'GERMANY · TIGER I', list: germanyPeers, botPrefix: 'Tiger I Bot' },
+            { id: 'soviet' as const, label: 'SOVIET', list: sovietPeers, botPrefix: 'Soviet Bot' },
+            { id: 'germany' as const, label: 'GERMANY', list: germanyPeers, botPrefix: 'Germany Bot' },
           ]).map((team) => {
             const canSwitchHere = roomStatus === 'lobby' && myTeam !== team.id && team.list.length < MAX_TEAM_PLAYERS;
             return (
@@ -243,7 +288,10 @@ export function MultiplayerPanel({
                   <button
                     type="button"
                     className="mp-switch-team-btn"
-                    onClick={() => void onSwitchTeam(team.id)}
+                    onClick={() => {
+                      ensureTankForTeam(team.id);
+                      void onSwitchTeam(team.id);
+                    }}
                   >
                     Switch to {team.id === 'soviet' ? 'Soviet' : 'Germany'}
                   </button>
@@ -252,6 +300,10 @@ export function MultiplayerPanel({
             );
           })}
         </div>
+
+        {roomStatus === 'lobby' && (
+          <TeamTankPicker team={myTeam} selectedTankId={selectedTankId} onSelectTank={onSelectTank} />
+        )}
 
         <div className="briefing-actions">
           <button
@@ -308,12 +360,12 @@ export function MultiplayerPanel({
             {([
               {
                 id: 'soviet' as const,
-                title: 'SOVIET · T-34-57',
+                title: 'SOVIET',
                 humans: pendingJoinRoom.teamCounts?.soviet ?? 0,
               },
               {
                 id: 'germany' as const,
-                title: 'GERMANY · TIGER I',
+                title: 'GERMANY',
                 humans: pendingJoinRoom.teamCounts?.germany ?? 0,
               },
             ]).map((t) => {
@@ -325,7 +377,10 @@ export function MultiplayerPanel({
                   type="button"
                   disabled={full}
                   className={`faction-card ${t.id}${selectedJoinTeam === t.id ? ' selected' : ''}`}
-                  onClick={() => setSelectedJoinTeam(t.id)}
+                  onClick={() => {
+                    setSelectedJoinTeam(t.id);
+                    ensureTankForTeam(t.id);
+                  }}
                 >
                   <span className="fc-tag">{t.title}</span>
                   <strong>{t.humans}/6 players · {aiSlots} AI</strong>
@@ -334,6 +389,7 @@ export function MultiplayerPanel({
               );
             })}
           </div>
+          <TeamTankPicker team={selectedJoinTeam} selectedTankId={selectedTankId} onSelectTank={onSelectTank} />
           <div className="briefing-actions">
             <button
               type="button"
@@ -478,19 +534,27 @@ export function MultiplayerPanel({
               <button
                 type="button"
                 className={`soviet${newTeam === 'soviet' ? ' active' : ''}`}
-                onClick={() => setNewTeam('soviet')}
+                onClick={() => {
+                  setNewTeam('soviet');
+                  ensureTankForTeam('soviet');
+                }}
               >
-                Soviet · T-34-57
+                Soviet
               </button>
               <button
                 type="button"
                 className={`germany${newTeam === 'germany' ? ' active' : ''}`}
-                onClick={() => setNewTeam('germany')}
+                onClick={() => {
+                  setNewTeam('germany');
+                  ensureTankForTeam('germany');
+                }}
               >
-                Germany · Tiger I
+                Germany
               </button>
             </div>
           </div>
+
+          <TeamTankPicker team={newTeam} selectedTankId={selectedTankId} onSelectTank={onSelectTank} />
 
           <button
             type="button"

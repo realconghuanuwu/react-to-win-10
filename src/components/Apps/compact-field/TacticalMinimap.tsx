@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { MatchHudSnapshot } from './compactFieldEngine';
 import { AMMO_CRATES, BASE_SAFEZONES, CAPTURE_ZONES, COMPOUND_BUILDINGS, DIRT_HALF_WIDTH, DIRT_SEGMENTS, FARMLAND_RECTS, getRoadCenterX, MAP_HALF, type Faction } from './worldMap';
 
@@ -10,7 +10,12 @@ interface Props {
   shape?: 'circle' | 'square';
   elapsedSeconds?: number;
   mapKeyLabel?: string;
+  artilleryMode?: boolean;
+  artilleryTarget?: { x: number; z: number } | null;
+  onSelectArtilleryTarget?: (worldX: number, worldZ: number) => void;
 }
+
+const ARTILLERY_BARRAGE_RADIUS = 13.5;
 
 const DEFAULT_SIZE = 160;
 
@@ -23,6 +28,10 @@ function formatTimer(totalSeconds: number) {
 
 function worldToMap(v: number, size: number) {
   return ((v + MAP_HALF) / (MAP_HALF * 2)) * size;
+}
+
+function mapToWorld(px: number, size: number) {
+  return (px / size) * (MAP_HALF * 2) - MAP_HALF;
 }
 
 function buildStaticBackground(size: number): HTMLCanvasElement {
@@ -126,9 +135,23 @@ export function TacticalMinimap({
   shape = expanded ? 'square' : 'circle',
   elapsedSeconds,
   mapKeyLabel = 'M',
+  artilleryMode = false,
+  artilleryTarget = null,
+  onSelectArtilleryTarget,
 }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const bgRef = useRef<HTMLCanvasElement | null>(null);
+  const [hoverPos, setHoverPos] = useState<{ x: number; z: number } | null>(null);
+
+  const getPointerWorld = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const px = Math.max(0, Math.min(size, ((e.clientX - rect.left) / rect.width) * size));
+    const py = Math.max(0, Math.min(size, ((e.clientY - rect.top) / rect.height) * size));
+    return {
+      x: Math.max(-MAP_HALF + 10, Math.min(MAP_HALF - 10, mapToWorld(px, size))),
+      z: Math.max(-MAP_HALF + 10, Math.min(MAP_HALF - 10, mapToWorld(py, size))),
+    };
+  };
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -244,7 +267,66 @@ export function TacticalMinimap({
         }
       }
     }
-  }, [hud, playerFaction, size]);
+
+    // Active artillery strike zones
+    if (hud?.artillery.activeStrikes.length) {
+      for (const strike of hud.artillery.activeStrikes) {
+        const sx = worldToMap(strike.x, size);
+        const sy = worldToMap(strike.z, size);
+        const sr = (strike.radius / (MAP_HALF * 2)) * size;
+        ctx.fillStyle = 'rgba(245, 130, 31, 0.22)';
+        ctx.beginPath();
+        ctx.arc(sx, sy, sr, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#ff9d3b';
+        ctx.lineWidth = Math.max(1.5, 2 * scale);
+        ctx.setLineDash([4 * scale, 3 * scale]);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+    }
+
+    // Interactive artillery target preview & selected X marker
+    if (artilleryMode) {
+      const tr = (ARTILLERY_BARRAGE_RADIUS / (MAP_HALF * 2)) * size;
+      if (hoverPos) {
+        const hx = worldToMap(hoverPos.x, size);
+        const hy = worldToMap(hoverPos.z, size);
+        ctx.strokeStyle = 'rgba(245, 130, 31, 0.5)';
+        ctx.lineWidth = 1.5;
+        ctx.setLineDash([4, 4]);
+        ctx.beginPath();
+        ctx.arc(hx, hy, tr, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      if (artilleryTarget) {
+        const tx = worldToMap(artilleryTarget.x, size);
+        const ty = worldToMap(artilleryTarget.z, size);
+
+        ctx.fillStyle = 'rgba(245, 130, 31, 0.22)';
+        ctx.beginPath();
+        ctx.arc(tx, ty, tr, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.strokeStyle = '#f5821f';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(tx, ty, tr, 0, Math.PI * 2);
+        ctx.stroke();
+
+        // Bold X marker
+        ctx.strokeStyle = '#ffd166';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(tx - 7, ty - 7);
+        ctx.lineTo(tx + 7, ty + 7);
+        ctx.moveTo(tx + 7, ty - 7);
+        ctx.lineTo(tx - 7, ty + 7);
+        ctx.stroke();
+      }
+    }
+  }, [hud, playerFaction, size, artilleryMode, artilleryTarget, hoverPos]);
 
   if (shape === 'circle' && !expanded) {
     return (
@@ -268,11 +350,31 @@ export function TacticalMinimap({
   }
 
   return (
-    <div className={`minimap-panel${expanded ? ' is-expanded' : ''}`} aria-label="10×10 tactical map">
-      <canvas ref={canvasRef} width={size} height={size} />
+    <div className={`minimap-panel${expanded ? ' is-expanded' : ''}${artilleryMode ? ' is-artillery' : ''}`} aria-label={artilleryMode ? 'Artillery target map' : '10×10 tactical map'}>
+      <canvas
+        ref={canvasRef}
+        width={size}
+        height={size}
+        onClick={(e) => {
+          if (!artilleryMode) return;
+          const world = getPointerWorld(e);
+          onSelectArtilleryTarget?.(world.x, world.z);
+        }}
+        onMouseMove={(e) => {
+          if (!artilleryMode) return;
+          setHoverPos(getPointerWorld(e));
+        }}
+        onMouseLeave={() => {
+          if (artilleryMode) setHoverPos(null);
+        }}
+      />
       <div className="minimap-legend">
         <span className="dot-ally">Allies</span>
-        {!expanded && <span className="minimap-key-hint">[{mapKeyLabel}] Expand</span>}
+        {artilleryMode ? (
+          <span className="minimap-key-hint">Arrows / Click: Move X · Enter: Fire</span>
+        ) : (
+          !expanded && <span className="minimap-key-hint">[{mapKeyLabel}] Expand</span>
+        )}
       </div>
     </div>
   );

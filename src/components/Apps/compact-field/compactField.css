@@ -2761,6 +2761,131 @@
   .large-map-header small, .scoreboard-header small {
     font: 500 11px/1 var(--mono); color: var(--quiet); letter-spacing: 0.02em;
   }
+  .artillery-hud-pill {
+    margin-top: 6px;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 4px 9px;
+    background: rgba(13, 16, 20, 0.78);
+    border: 1px solid var(--line);
+    border-radius: 4px;
+    color: var(--quiet);
+    font: 600 11px/1 var(--mono);
+    pointer-events: auto;
+  }
+  .artillery-hud-pill.is-ready {
+    border-color: var(--cta);
+    background: rgba(245, 130, 31, 0.18);
+    color: #ffd166;
+    box-shadow: 0 0 12px rgba(245, 130, 31, 0.25);
+  }
+  .artillery-hud-key {
+    padding: 2px 5px;
+    border: 1px solid var(--line-strong);
+    border-radius: 3px;
+    background: rgba(255, 255, 255, 0.08);
+    color: var(--ink);
+    font: 700 10px/1 var(--mono);
+  }
+  .artillery-map-actions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .artillery-map-card {
+    width: min(740px, 100%);
+  }
+  .artillery-map-layout {
+    display: grid;
+    grid-template-columns: auto minmax(200px, 1fr);
+    gap: 14px;
+    align-items: stretch;
+  }
+  .artillery-side-panel {
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 12px;
+    background: rgba(12, 15, 19, 0.78);
+    border: 1px solid var(--line);
+    border-radius: 5px;
+  }
+  .artillery-side-block {
+    display: grid;
+    gap: 6px;
+  }
+  .artillery-side-label {
+    font: 700 11px/1 var(--mono);
+    letter-spacing: 0.08em;
+    color: var(--quiet);
+  }
+  .artillery-coords {
+    font: 700 15px/1.2 var(--mono);
+    color: #ffd166;
+  }
+  .artillery-side-hint {
+    margin: 0;
+    font: 500 12px/1.4 var(--sans, system-ui);
+    color: var(--quiet);
+  }
+  .artillery-spec-list {
+    margin: 0;
+    padding-left: 16px;
+    display: grid;
+    gap: 4px;
+    font: 500 12px/1.3 var(--mono);
+    color: var(--ink);
+  }
+  .artillery-hold-btn {
+    position: relative;
+    overflow: hidden;
+    min-height: 46px;
+    padding: 10px 14px;
+    border: 1px solid var(--cta);
+    border-radius: 5px;
+    background: rgba(245, 130, 31, 0.18);
+    color: #ffd166;
+    font: 700 14px/1 var(--display);
+    letter-spacing: 0.06em;
+    cursor: pointer;
+    user-select: none;
+  }
+  .artillery-hold-btn:disabled {
+    opacity: 0.45;
+    border-color: var(--line);
+    background: rgba(25, 31, 38, 0.6);
+    color: var(--quiet);
+    cursor: not-allowed;
+  }
+  .artillery-hold-fill {
+    position: absolute;
+    inset: 0 auto 0 0;
+    background: linear-gradient(90deg, rgba(245, 130, 31, 0.55), rgba(255, 209, 102, 0.7));
+    transition: width 0.03s linear;
+  }
+  .artillery-hold-text {
+    position: relative;
+    z-index: 1;
+  }
+  .artillery-locked-box {
+    padding: 10px 12px;
+    border: 1px solid var(--line);
+    border-radius: 5px;
+    background: rgba(25, 31, 38, 0.6);
+    color: var(--quiet);
+    font: 600 12px/1.3 var(--mono);
+    text-align: center;
+  }
+  @container (max-width: 680px) {
+    .artillery-map-layout {
+      grid-template-columns: 1fr;
+    }
+  }
+  .minimap-panel.is-artillery canvas {
+    cursor: crosshair;
+  }
   .scoreboard-teams { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
   .scoreboard-team { border: 1px solid var(--line); border-radius: var(--radius); background: rgba(12, 15, 19, 0.72); overflow: hidden; }
   .scoreboard-team-title {
