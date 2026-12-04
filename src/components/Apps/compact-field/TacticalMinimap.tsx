@@ -13,9 +13,73 @@ interface Props {
   artilleryMode?: boolean;
   artilleryTarget?: { x: number; z: number } | null;
   onSelectArtilleryTarget?: (worldX: number, worldZ: number) => void;
+  bomberMode?: boolean;
+  bomberTarget?: { x: number; z: number; angle: number } | null;
+  onSelectBomberTarget?: (worldX: number, worldZ: number) => void;
+  onRotateBomberAngle?: (deltaRad: number) => void;
 }
 
 const ARTILLERY_BARRAGE_RADIUS = 13.5;
+const BOMBER_LINE_LENGTH = 112;
+const BOMBER_LINE_WIDTH = 16;
+
+function drawCarpetCorridor(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  angle: number,
+  lenPx: number,
+  widPx: number,
+  scale: number,
+  ghost = false,
+) {
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate(angle);
+  const halfL = lenPx * 0.5;
+  const halfW = widPx * 0.5;
+
+  ctx.fillStyle = ghost ? 'rgba(255, 77, 42, 0.10)' : 'rgba(255, 77, 42, 0.24)';
+  ctx.fillRect(-halfL, -halfW, lenPx, widPx);
+
+  ctx.strokeStyle = ghost ? 'rgba(255, 110, 70, 0.45)' : '#ff5e36';
+  ctx.lineWidth = Math.max(1.2, 1.6 * scale);
+  ctx.setLineDash([5 * scale, 3 * scale]);
+  ctx.strokeRect(-halfL, -halfW, lenPx, widPx);
+  ctx.setLineDash([]);
+
+  // Center carpet line + directional chevrons
+  ctx.strokeStyle = ghost ? 'rgba(255, 209, 102, 0.5)' : '#ffd166';
+  ctx.lineWidth = Math.max(1.4, 2 * scale);
+  ctx.beginPath();
+  ctx.moveTo(-halfL, 0);
+  ctx.lineTo(halfL, 0);
+  ctx.stroke();
+
+  const chevCount = 4;
+  const chevSize = Math.max(3, 4.5 * scale);
+  for (let i = 0; i < chevCount; i++) {
+    const x = -halfL + ((i + 0.65) / chevCount) * lenPx;
+    ctx.beginPath();
+    ctx.moveTo(x - chevSize, -chevSize * 0.85);
+    ctx.lineTo(x + chevSize * 0.5, 0);
+    ctx.lineTo(x - chevSize, chevSize * 0.85);
+    ctx.stroke();
+  }
+
+  // Center X anchor
+  if (!ghost) {
+    const xSz = Math.max(3.5, 5 * scale);
+    ctx.lineWidth = Math.max(1.8, 2.4 * scale);
+    ctx.beginPath();
+    ctx.moveTo(-xSz, -xSz);
+    ctx.lineTo(xSz, xSz);
+    ctx.moveTo(xSz, -xSz);
+    ctx.lineTo(-xSz, xSz);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
 
 const DEFAULT_SIZE = 160;
 
@@ -138,6 +202,10 @@ export function TacticalMinimap({
   artilleryMode = false,
   artilleryTarget = null,
   onSelectArtilleryTarget,
+  bomberMode = false,
+  bomberTarget = null,
+  onSelectBomberTarget,
+  onRotateBomberAngle,
 }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const bgRef = useRef<HTMLCanvasElement | null>(null);
@@ -286,6 +354,43 @@ export function TacticalMinimap({
       }
     }
 
+    // Active Tu-2 carpet bombing runs
+    if (hud?.bomber.activeRuns.length) {
+      for (const run of hud.bomber.activeRuns) {
+        const rx = worldToMap(run.x, size);
+        const ry = worldToMap(run.z, size);
+        const lenPx = (run.length / (MAP_HALF * 2)) * size;
+        const widPx = (run.width / (MAP_HALF * 2)) * size;
+        drawCarpetCorridor(ctx, rx, ry, run.angle, lenPx, widPx, scale, false);
+
+        const px = worldToMap(run.planeX, size);
+        const py = worldToMap(run.planeZ, size);
+        if (px >= -12 && px <= size + 12 && py >= -12 && py <= size + 12) {
+          ctx.save();
+          ctx.translate(px, py);
+          ctx.rotate(run.angle);
+          const s = Math.max(4.5, 6.5 * scale);
+          ctx.fillStyle = run.faction === playerFaction ? '#ffd166' : '#ff4d2a';
+          ctx.strokeStyle = '#141814';
+          ctx.lineWidth = Math.max(1, 1.2 * scale);
+          ctx.beginPath();
+          ctx.moveTo(s * 1.25, 0);
+          ctx.lineTo(-s * 0.4, -s * 1.15);
+          ctx.lineTo(-s * 0.75, -s * 1.15);
+          ctx.lineTo(-s * 0.45, -s * 0.22);
+          ctx.lineTo(-s * 1.1, -s * 0.45);
+          ctx.lineTo(-s * 1.1, s * 0.45);
+          ctx.lineTo(-s * 0.45, s * 0.22);
+          ctx.lineTo(-s * 0.75, s * 1.15);
+          ctx.lineTo(-s * 0.4, s * 1.15);
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+    }
+
     // Interactive artillery target preview & selected X marker
     if (artilleryMode) {
       const tr = (ARTILLERY_BARRAGE_RADIUS / (MAP_HALF * 2)) * size;
@@ -326,7 +431,20 @@ export function TacticalMinimap({
         ctx.stroke();
       }
     }
-  }, [hud, playerFaction, size, artilleryMode, artilleryTarget, hoverPos]);
+
+    // Interactive Tu-2 carpet bombing line target
+    if (bomberMode) {
+      const lenPx = (BOMBER_LINE_LENGTH / (MAP_HALF * 2)) * size;
+      const widPx = (BOMBER_LINE_WIDTH / (MAP_HALF * 2)) * size;
+      const curAngle = bomberTarget?.angle ?? 0;
+      if (hoverPos) {
+        drawCarpetCorridor(ctx, worldToMap(hoverPos.x, size), worldToMap(hoverPos.z, size), curAngle, lenPx, widPx, scale, true);
+      }
+      if (bomberTarget) {
+        drawCarpetCorridor(ctx, worldToMap(bomberTarget.x, size), worldToMap(bomberTarget.z, size), curAngle, lenPx, widPx, scale, false);
+      }
+    }
+  }, [hud, playerFaction, size, artilleryMode, artilleryTarget, bomberMode, bomberTarget, hoverPos]);
 
   if (shape === 'circle' && !expanded) {
     return (
@@ -349,28 +467,40 @@ export function TacticalMinimap({
     );
   }
 
+  const interactiveTargeting = artilleryMode || bomberMode;
   return (
-    <div className={`minimap-panel${expanded ? ' is-expanded' : ''}${artilleryMode ? ' is-artillery' : ''}`} aria-label={artilleryMode ? 'Artillery target map' : '10×10 tactical map'}>
+    <div
+      className={`minimap-panel${expanded ? ' is-expanded' : ''}${interactiveTargeting ? ' is-artillery' : ''}`}
+      aria-label={bomberMode ? 'Carpet bomber target map' : artilleryMode ? 'Artillery target map' : '10×10 tactical map'}
+    >
       <canvas
         ref={canvasRef}
         width={size}
         height={size}
         onClick={(e) => {
-          if (!artilleryMode) return;
+          if (!interactiveTargeting) return;
           const world = getPointerWorld(e);
-          onSelectArtilleryTarget?.(world.x, world.z);
+          if (bomberMode) onSelectBomberTarget?.(world.x, world.z);
+          else onSelectArtilleryTarget?.(world.x, world.z);
+        }}
+        onWheel={(e) => {
+          if (!bomberMode || !onRotateBomberAngle) return;
+          e.preventDefault();
+          onRotateBomberAngle(e.deltaY > 0 ? Math.PI / 12 : -Math.PI / 12);
         }}
         onMouseMove={(e) => {
-          if (!artilleryMode) return;
+          if (!interactiveTargeting) return;
           setHoverPos(getPointerWorld(e));
         }}
         onMouseLeave={() => {
-          if (artilleryMode) setHoverPos(null);
+          if (interactiveTargeting) setHoverPos(null);
         }}
       />
       <div className="minimap-legend">
         <span className="dot-ally">Allies</span>
-        {artilleryMode ? (
+        {bomberMode ? (
+          <span className="minimap-key-hint">Arrows/Click: Move · Q/E/Wheel: Rotate · Enter: Fire</span>
+        ) : artilleryMode ? (
           <span className="minimap-key-hint">Arrows / Click: Move X · Enter: Fire</span>
         ) : (
           !expanded && <span className="minimap-key-hint">[{mapKeyLabel}] Expand</span>

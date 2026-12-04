@@ -2761,8 +2761,14 @@
   .large-map-header small, .scoreboard-header small {
     font: 500 11px/1 var(--mono); color: var(--quiet); letter-spacing: 0.02em;
   }
-  .artillery-hud-pill {
+  .support-hud-strip {
     margin-top: 6px;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+  }
+  .artillery-hud-pill {
     display: inline-flex;
     align-items: center;
     gap: 7px;
@@ -2779,6 +2785,33 @@
     background: rgba(245, 130, 31, 0.18);
     color: #ffd166;
     box-shadow: 0 0 12px rgba(245, 130, 31, 0.25);
+  }
+  .artillery-hud-pill.is-bomber.is-ready {
+    border-color: #ff5e36;
+    background: rgba(255, 77, 42, 0.22);
+    color: #ffd9cc;
+    box-shadow: 0 0 14px rgba(255, 77, 42, 0.3);
+  }
+  .bomber-rotate-row {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 6px;
+    margin-top: 4px;
+  }
+  .bomber-rotate-row button {
+    padding: 5px 8px;
+    border: 1px solid var(--line-strong);
+    border-radius: 4px;
+    background: rgba(25, 31, 38, 0.8);
+    color: var(--ink);
+    font: 600 11px/1 var(--mono);
+  }
+  .bomber-rotate-row button:hover {
+    border-color: var(--cta);
+  }
+  .artillery-hold-btn.is-bomber {
+    border-color: #ff5e36;
+    background: rgba(255, 77, 42, 0.22);
   }
   .artillery-hud-key {
     padding: 2px 5px;
@@ -3004,7 +3037,7 @@
 
   /* Debug Console (Docked cleanly below top-left circular minimap & timer) */
   .debug-console-dock {
-    position: absolute; top: 204px; left: 14px; z-index: 20;
+    position: absolute; top: 256px; left: 14px; z-index: 20;
   }
   .debug-toggle-pill {
     padding: 5px 10px;

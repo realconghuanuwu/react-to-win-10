@@ -273,6 +273,23 @@ export interface MatchHudSnapshot {
     charges: number;
     activeStrikes: Array<{ x: number; z: number; radius: number; faction: Faction }>;
   };
+  bomber: {
+    killsProgress: number;
+    killsRequired: number;
+    charges: number;
+    lineLength: number;
+    lineWidth: number;
+    activeRuns: Array<{
+      x: number;
+      z: number;
+      angle: number;
+      length: number;
+      width: number;
+      planeX: number;
+      planeZ: number;
+      faction: Faction;
+    }>;
+  };
 }
 
 interface FieldOptions {
@@ -516,8 +533,22 @@ export function createCompactField({
   const ARTILLERY_SHELL_INTERVAL = 0.45;
   const ARTILLERY_FLIGHT_DURATION = 1.35;
 
+  const BOMBER_KILLS_REQUIRED = 10;
+  const BOMBER_BOMB_COUNT = 20;
+  const BOMBER_LINE_LENGTH = 112;
+  const BOMBER_LINE_WIDTH = 16;
+  const BOMBER_SPLASH_RADIUS = 10.5;
+  const BOMBER_BOMB_DAMAGE = ARTILLERY_SHELL_DAMAGE * 2;
+  const BOMBER_ALTITUDE = 38;
+  const BOMBER_SPEED = 78;
+  const BOMBER_BOMB_FALL_TIME = 1.45;
+  const BOMBER_FORWARD_LEAD = 26;
+
   let artilleryKillProgress = 0;
   let artilleryCharges = 0;
+  let bomberKillProgress = 0;
+  let bomberCharges = 0;
+  let bomberTemplate: THREE.Object3D | null = null;
   const artilleryStrikes: Array<{
     faction: Faction;
     callerTankId: string;
@@ -540,7 +571,40 @@ export function createCompactField({
     whistlePlayed: boolean;
     mesh: THREE.Group;
   }> = [];
-  const artilleryBlasts: Array<{ mesh: THREE.Mesh; age: number; maxAge: number }> = [];
+  const artilleryBlasts: Array<{ mesh: THREE.Mesh; age: number; maxAge: number; maxScale?: number }> = [];
+  const bomberRuns: Array<{
+    faction: Faction;
+    callerTankId: string;
+    callerName: string;
+    targetX: number;
+    targetZ: number;
+    angle: number;
+    dirX: number;
+    dirZ: number;
+    perpX: number;
+    perpZ: number;
+    baseY: number;
+    planeS: number;
+    flybyPlayed: boolean;
+    planeMesh: THREE.Group;
+    stripMesh: THREE.Mesh;
+    scheduledBombs: Array<{ releaseS: number; impactX: number; impactZ: number; lat: number }>;
+  }> = [];
+  const fallingBombs: Array<{
+    faction: Faction;
+    callerTankId: string;
+    callerName: string;
+    start: THREE.Vector3;
+    end: THREE.Vector3;
+    elapsed: number;
+    duration: number;
+    whistlePlayed: boolean;
+    mesh: THREE.Group;
+  }> = [];
+  const aerialBombBodyGeo = new THREE.CapsuleGeometry(0.16, 0.52, 6, 10);
+  aerialBombBodyGeo.rotateX(Math.PI / 2);
+  const aerialBombFinGeo = new THREE.BoxGeometry(0.42, 0.04, 0.24);
+  const aerialBombMat = new THREE.MeshStandardMaterial({ color: '#2b3138', roughness: 0.55, metalness: 0.45 });
   const artilleryShellGeo = new THREE.CylinderGeometry(0.06, 0.08, 0.55, 8);
   artilleryShellGeo.rotateX(Math.PI / 2);
   const artilleryShellMat = new THREE.MeshBasicMaterial({ color: '#ffb347' });
@@ -1412,14 +1476,44 @@ export function createCompactField({
           faction: s.faction,
         })),
       },
+      bomber: {
+        killsProgress: bomberKillProgress,
+        killsRequired: BOMBER_KILLS_REQUIRED,
+        charges: bomberCharges,
+        lineLength: BOMBER_LINE_LENGTH,
+        lineWidth: BOMBER_LINE_WIDTH,
+        activeRuns: bomberRuns.map((r) => ({
+          x: r.targetX,
+          z: r.targetZ,
+          angle: r.angle,
+          length: BOMBER_LINE_LENGTH,
+          width: BOMBER_LINE_WIDTH,
+          planeX: r.targetX + r.dirX * r.planeS,
+          planeZ: r.targetZ + r.dirZ * r.planeS,
+          faction: r.faction,
+        })),
+      },
     });
   }
 
   function clearArtilleryObjects() {
-    for (const strike of artilleryStrikes) scene.remove(strike.ringMesh);
+    for (const strike of artilleryStrikes) {
+      scene.remove(strike.ringMesh);
+      strike.ringMesh.geometry.dispose();
+      (strike.ringMesh.material as THREE.Material).dispose();
+    }
     artilleryStrikes.length = 0;
     for (const shell of artilleryShells) scene.remove(shell.mesh);
     artilleryShells.length = 0;
+    for (const run of bomberRuns) {
+      scene.remove(run.planeMesh);
+      scene.remove(run.stripMesh);
+      run.stripMesh.geometry.dispose();
+      (run.stripMesh.material as THREE.Material).dispose();
+    }
+    bomberRuns.length = 0;
+    for (const bomb of fallingBombs) scene.remove(bomb.mesh);
+    fallingBombs.length = 0;
     for (const blast of artilleryBlasts) {
       scene.remove(blast.mesh);
       (blast.mesh.material as THREE.Material).dispose();
@@ -1436,6 +1530,109 @@ export function createCompactField({
       artilleryKillProgress -= ARTILLERY_KILLS_REQUIRED;
       artilleryCharges++;
       pushKillfeedNotice('ARTILLERY READY — Press [0]', player.faction);
+    }
+    bomberKillProgress++;
+    if (bomberKillProgress >= BOMBER_KILLS_REQUIRED) {
+      bomberKillProgress -= BOMBER_KILLS_REQUIRED;
+      bomberCharges++;
+      pushKillfeedNotice('TU-2 BOMBER READY — Press [9]', player.faction);
+    }
+  }
+
+  function applySupportSplashDamage(
+    impactPos: THREE.Vector3,
+    splashRadius: number,
+    baseDamage: number,
+    strikeFaction: Faction,
+    callerTankId: string,
+    callerName: string,
+    weaponTag: string,
+  ) {
+    const callerTank = tanks.find((t) => t.id === callerTankId);
+    for (const t of tanks) {
+      if (!t.alive || t.faction === strikeFaction) continue;
+      const dist = Math.hypot(t.pose.x - impactPos.x, t.pose.z - impactPos.z);
+      if (dist > splashRadius) continue;
+      const falloff = Math.max(0.32, 1 - dist / splashRadius);
+      const dmg = Math.round(baseDamage * falloff);
+      const killed = t.applyDamage(dmg, 'turret');
+
+      if (callerTank) {
+        let contributors = damageContributors.get(t.id);
+        if (!contributors) {
+          contributors = new Set();
+          damageContributors.set(t.id, contributors);
+        }
+        contributors.add(callerTank);
+        if (callerTank.id === player?.id) {
+          playerDamageDealt += dmg;
+          activePopups.push({
+            id: popupSeq++,
+            worldPos: new THREE.Vector3(t.pose.x, getTerrainHeight(t.pose.x, t.pose.z) + 1.2, t.pose.z),
+            amount: dmg,
+            zone: 'turret',
+            killed,
+            age: 0,
+          });
+          if (activePopups.length > 8) activePopups.shift();
+        }
+      }
+
+      if (killed) {
+        if (callerTank) callerTank.kills++;
+        t.deaths++;
+        const contributors = damageContributors.get(t.id);
+        if (contributors) {
+          for (const helper of contributors) {
+            if (helper !== callerTank) helper.assists++;
+          }
+          damageContributors.delete(t.id);
+        }
+        wrecks.spawn(t);
+        if (t.occupiedBy) {
+          const driver = infantryList.find((inf) => inf.id === t.occupiedBy || inf.inVehicleId === t.id);
+          if (driver) {
+            driver.alive = false;
+            driver.inVehicleId = null;
+            driver.respawnTimer = RESPAWN_SECONDS;
+            driver.deaths++;
+            driver.root.visible = false;
+          }
+        }
+        const hasHumanOwner = infantryList.some((inf) => inf.assignedTankId === t.id);
+        t.occupiedBy = hasHumanOwner ? null : 'ai';
+
+        killfeed.unshift({
+          id: killSeq++,
+          killer: `${callerName} [${weaponTag}]`,
+          victim: t.name,
+          killerFaction: strikeFaction,
+        });
+        if (killfeed.length > 4) killfeed.pop();
+
+        const tsp = getSpatialAudio(new THREE.Vector3(t.pose.x, getTerrainHeight(t.pose.x, t.pose.z), t.pose.z));
+        sound.playExplosion(0.76, t.id === player?.id ? 0 : tsp.distance, tsp.pan);
+      }
+    }
+
+    for (const inf of infantryList) {
+      if (!inf.alive || inf.inVehicleId !== null || inf.faction === strikeFaction) continue;
+      const dist = Math.hypot(inf.pose.x - impactPos.x, inf.pose.z - impactPos.z);
+      if (dist > splashRadius) continue;
+      const falloff = Math.max(0.35, 1 - dist / splashRadius);
+      const dmg = Math.round(baseDamage * falloff);
+      const killed = inf.applyDamage(dmg);
+      if (killed) {
+        if (callerTank) callerTank.kills++;
+        inf.deaths++;
+        killfeed.unshift({
+          id: killSeq++,
+          killer: `${callerName} [${weaponTag}]`,
+          victim: inf.name,
+          killerFaction: strikeFaction,
+        });
+        if (killfeed.length > 4) killfeed.pop();
+      }
     }
   }
 
@@ -1533,95 +1730,131 @@ export function createCompactField({
         blastMesh.position.copy(shell.end);
         blastMesh.scale.setScalar(1.2);
         scene.add(blastMesh);
-        artilleryBlasts.push({ mesh: blastMesh, age: 0, maxAge: 0.45 });
+        artilleryBlasts.push({ mesh: blastMesh, age: 0, maxAge: 0.45, maxScale: 6.4 });
 
-        const callerTank = tanks.find((t) => t.id === shell.callerTankId);
-        // Friendly fire disabled: only damage enemy team
-        for (const t of tanks) {
-          if (!t.alive || t.faction === shell.faction) continue;
-          const dist = Math.hypot(t.pose.x - shell.end.x, t.pose.z - shell.end.z);
-          if (dist > ARTILLERY_SPLASH_RADIUS) continue;
-          const falloff = Math.max(0.28, 1 - dist / ARTILLERY_SPLASH_RADIUS);
-          const dmg = Math.round(ARTILLERY_SHELL_DAMAGE * falloff);
-          const killed = t.applyDamage(dmg, 'turret');
+        applySupportSplashDamage(
+          shell.end,
+          ARTILLERY_SPLASH_RADIUS,
+          ARTILLERY_SHELL_DAMAGE,
+          shell.faction,
+          shell.callerTankId,
+          shell.callerName,
+          'ARTY',
+        );
+      }
+    }
 
-          if (callerTank) {
-            let contributors = damageContributors.get(t.id);
-            if (!contributors) {
-              contributors = new Set();
-              damageContributors.set(t.id, contributors);
-            }
-            contributors.add(callerTank);
-            if (callerTank.id === player?.id) {
-              playerDamageDealt += dmg;
-              activePopups.push({
-                id: popupSeq++,
-                worldPos: new THREE.Vector3(t.pose.x, getTerrainHeight(t.pose.x, t.pose.z) + 1.2, t.pose.z),
-                amount: dmg,
-                zone: 'turret',
-                killed,
-                age: 0,
-              });
-              if (activePopups.length > 8) activePopups.shift();
-            }
-          }
+    // Update Tu-2 carpet bombing runs & falling bombs
+    for (let i = bomberRuns.length - 1; i >= 0; i--) {
+      const run = bomberRuns[i];
+      run.planeS += BOMBER_SPEED * dt;
+      const px = run.targetX + run.dirX * run.planeS;
+      const pz = run.targetZ + run.dirZ * run.planeS;
+      const py = run.baseY + BOMBER_ALTITUDE;
+      run.planeMesh.position.set(px, py, pz);
+      run.planeMesh.rotation.set(0, Math.atan2(run.dirX, run.dirZ), 0);
 
-          if (killed) {
-            if (callerTank) callerTank.kills++;
-            t.deaths++;
-            const contributors = damageContributors.get(t.id);
-            if (contributors) {
-              for (const helper of contributors) {
-                if (helper !== callerTank) helper.assists++;
-              }
-              damageContributors.delete(t.id);
-            }
-            wrecks.spawn(t);
-            if (t.occupiedBy) {
-              const driver = infantryList.find((inf) => inf.id === t.occupiedBy || inf.inVehicleId === t.id);
-              if (driver) {
-                driver.alive = false;
-                driver.inVehicleId = null;
-                driver.respawnTimer = RESPAWN_SECONDS;
-                driver.deaths++;
-                driver.root.visible = false;
-              }
-            }
-            const hasHumanOwner = infantryList.some((inf) => inf.assignedTankId === t.id);
-            t.occupiedBy = hasHumanOwner ? null : 'ai';
+      if (!run.flybyPlayed && run.planeS >= -190) {
+        run.flybyPlayed = true;
+        const sp = getSpatialAudio(new THREE.Vector3(run.targetX, py * 0.35, run.targetZ));
+        sound.playBomberFlyby(sp.distance, sp.pan);
+      }
 
-            killfeed.unshift({
-              id: killSeq++,
-              killer: `${shell.callerName} [ARTY]`,
-              victim: t.name,
-              killerFaction: shell.faction,
-            });
-            if (killfeed.length > 4) killfeed.pop();
+      while (run.scheduledBombs.length > 0 && run.planeS >= run.scheduledBombs[0].releaseS) {
+        const bDef = run.scheduledBombs.shift()!;
+        const startX = px + run.perpX * (bDef.lat * 0.2);
+        const startZ = pz + run.perpZ * (bDef.lat * 0.2);
+        const startY = py - 0.65;
+        const endY = getTerrainHeight(bDef.impactX, bDef.impactZ);
 
-            const tsp = getSpatialAudio(new THREE.Vector3(t.pose.x, getTerrainHeight(t.pose.x, t.pose.z), t.pose.z));
-            sound.playExplosion(0.72, t.id === player?.id ? 0 : tsp.distance, tsp.pan);
-          }
-        }
+        const bombGroup = new THREE.Group();
+        const body = new THREE.Mesh(aerialBombBodyGeo, aerialBombMat);
+        const fin1 = new THREE.Mesh(aerialBombFinGeo, aerialBombMat);
+        fin1.position.z = -0.3;
+        const fin2 = new THREE.Mesh(aerialBombFinGeo, aerialBombMat);
+        fin2.position.z = -0.3;
+        fin2.rotation.z = Math.PI / 2;
+        bombGroup.add(body, fin1, fin2);
+        bombGroup.position.set(startX, startY, startZ);
+        scene.add(bombGroup);
 
-        for (const inf of infantryList) {
-          if (!inf.alive || inf.inVehicleId !== null || inf.faction === shell.faction) continue;
-          const dist = Math.hypot(inf.pose.x - shell.end.x, inf.pose.z - shell.end.z);
-          if (dist > ARTILLERY_SPLASH_RADIUS) continue;
-          const falloff = Math.max(0.35, 1 - dist / ARTILLERY_SPLASH_RADIUS);
-          const dmg = Math.round(ARTILLERY_SHELL_DAMAGE * falloff);
-          const killed = inf.applyDamage(dmg);
-          if (killed) {
-            if (callerTank) callerTank.kills++;
-            inf.deaths++;
-            killfeed.unshift({
-              id: killSeq++,
-              killer: `${shell.callerName} [ARTY]`,
-              victim: inf.name,
-              killerFaction: shell.faction,
-            });
-            if (killfeed.length > 4) killfeed.pop();
-          }
-        }
+        fallingBombs.push({
+          faction: run.faction,
+          callerTankId: run.callerTankId,
+          callerName: run.callerName,
+          start: new THREE.Vector3(startX, startY, startZ),
+          end: new THREE.Vector3(bDef.impactX, endY, bDef.impactZ),
+          elapsed: 0,
+          duration: BOMBER_BOMB_FALL_TIME,
+          whistlePlayed: false,
+          mesh: bombGroup,
+        });
+      }
+
+      const stripMat = run.stripMesh.material as THREE.MeshBasicMaterial;
+      stripMat.opacity = 0.16 + 0.12 * Math.sin(performance.now() * 0.009);
+
+      if (run.planeS > MAP_HALF + 200 && run.scheduledBombs.length === 0) {
+        scene.remove(run.planeMesh);
+        scene.remove(run.stripMesh);
+        run.stripMesh.geometry.dispose();
+        stripMat.dispose();
+        bomberRuns.splice(i, 1);
+      }
+    }
+
+    for (let i = fallingBombs.length - 1; i >= 0; i--) {
+      const bomb = fallingBombs[i];
+      bomb.elapsed += dt;
+      const u = Math.min(1, bomb.elapsed / bomb.duration);
+      posA.x = THREE.MathUtils.lerp(bomb.start.x, bomb.end.x, u);
+      posA.z = THREE.MathUtils.lerp(bomb.start.z, bomb.end.z, u);
+      posA.y = bomb.start.y + (bomb.end.y - bomb.start.y) * (u * u);
+      bomb.mesh.position.copy(posA);
+
+      const uNext = Math.min(1, u + 0.03);
+      posB.x = THREE.MathUtils.lerp(bomb.start.x, bomb.end.x, uNext);
+      posB.z = THREE.MathUtils.lerp(bomb.start.z, bomb.end.z, uNext);
+      posB.y = bomb.start.y + (bomb.end.y - bomb.start.y) * (uNext * uNext);
+      if (posB.distanceToSquared(posA) > 1e-6) {
+        bomb.mesh.lookAt(posB);
+      }
+
+      if (!bomb.whistlePlayed && u >= 0.36) {
+        bomb.whistlePlayed = true;
+        const sp = getSpatialAudio(bomb.end);
+        sound.playArtilleryWhistle(sp.distance, sp.pan);
+      }
+
+      if (u >= 1) {
+        scene.remove(bomb.mesh);
+        fallingBombs.splice(i, 1);
+
+        craters?.spawn(bomb.end, 2.15);
+        const sp = getSpatialAudio(bomb.end);
+        sound.playBombImpact(sp.distance, sp.pan);
+
+        const blastMat = new THREE.MeshBasicMaterial({
+          color: '#ff5e1a',
+          transparent: true,
+          opacity: 0.9,
+          depthWrite: false,
+        });
+        const blastMesh = new THREE.Mesh(artilleryBlastGeo, blastMat);
+        blastMesh.position.copy(bomb.end);
+        blastMesh.scale.setScalar(2.0);
+        scene.add(blastMesh);
+        artilleryBlasts.push({ mesh: blastMesh, age: 0, maxAge: 0.62, maxScale: 10.5 });
+
+        applySupportSplashDamage(
+          bomb.end,
+          BOMBER_SPLASH_RADIUS,
+          BOMBER_BOMB_DAMAGE,
+          bomb.faction,
+          bomb.callerTankId,
+          bomb.callerName,
+          'TU-2',
+        );
       }
     }
 
@@ -1629,8 +1862,9 @@ export function createCompactField({
       const b = artilleryBlasts[i];
       b.age += dt;
       const p = Math.min(1, b.age / b.maxAge);
-      b.mesh.scale.setScalar(1.2 + p * 5.2);
-      (b.mesh.material as THREE.MeshBasicMaterial).opacity = 0.85 * (1 - p);
+      const peak = b.maxScale ?? 6.4;
+      b.mesh.scale.setScalar(1.2 + p * (peak - 1.2));
+      (b.mesh.material as THREE.MeshBasicMaterial).opacity = 0.88 * (1 - p);
       if (p >= 1) {
         scene.remove(b.mesh);
         (b.mesh.material as THREE.Material).dispose();
@@ -1647,6 +1881,8 @@ export function createCompactField({
     clearArtilleryObjects();
     artilleryKillProgress = 0;
     artilleryCharges = 0;
+    bomberKillProgress = 0;
+    bomberCharges = 0;
     wrecks.reset();
     smoke.reset();
     aimTargetDriver = null;
@@ -3302,7 +3538,7 @@ export function createCompactField({
     });
     updateRoadAnisotropy();
 
-    const totalModels = INFANTRY_ENABLED ? 14 : 9;
+    const totalModels = INFANTRY_ENABLED ? 15 : 10;
     onLoadProgress?.(28, `Loading vehicles & buildings (0/${totalModels})...`);
     await nextFrame();
     if (controller.signal.aborted) return;
@@ -3318,7 +3554,7 @@ export function createCompactField({
       return gltf;
     };
 
-    const [t34Gltf, is2Gltf, bt7Gltf, kv2Gltf, pz4hGltf, tigerGltf, pumaGltf, ruralGltf, ammoCrateGltf] = await Promise.all([
+    const [t34Gltf, is2Gltf, bt7Gltf, kv2Gltf, pz4hGltf, tigerGltf, pumaGltf, ruralGltf, ammoCrateGltf, tu2Gltf] = await Promise.all([
       trackLoad(`${base}${TANK_SPECS.t34.url}`),
       trackLoad(`${base}${TANK_SPECS.is2.url}`),
       trackLoad(`${base}${TANK_SPECS.bt7.url}`),
@@ -3328,7 +3564,26 @@ export function createCompactField({
       trackLoad(`${base}${TANK_SPECS.puma.url}`),
       trackLoad(`${base}assets/compact-field/rural-buildings.glb`),
       trackLoad(`${base}assets/compact-field/ammo-crate.glb`),
+      trackLoad(`${base}assets/compact-field/tu2.glb`),
     ]);
+    {
+      const innerNode = tu2Gltf.scene.getObjectByName('tu2.WRL.cleaner.materialmerger.gles')
+        ?? tu2Gltf.scene.children[0]?.children[0]
+        ?? tu2Gltf.scene;
+      const rawTu2 = innerNode.clone(true);
+      rawTu2.position.set(0, 0, 0);
+      rawTu2.rotation.set(0, 0, 0);
+      rawTu2.quaternion.identity();
+      rawTu2.scale.set(1, 1, 1);
+      rawTu2.matrixAutoUpdate = true;
+      rawTu2.updateMatrix();
+      rawTu2.traverse((obj) => {
+        if (obj instanceof THREE.Mesh) {
+          obj.castShadow = true;
+        }
+      });
+      bomberTemplate = rawTu2;
+    }
     if (INFANTRY_ENABLED) {
       const [azusaGltf, koharuGltf, ak47Gltf, m4a1Gltf, at4Gltf] = await Promise.all([
         trackLoad(`${base}${INFANTRY_SPECS.azusa.url}`),
@@ -4069,6 +4324,11 @@ export function createCompactField({
       if (player) pushKillfeedNotice('ARTILLERY READY — Press [0]', player.faction);
       emitHud();
     },
+    debugGrantBomber() {
+      bomberCharges++;
+      if (player) pushKillfeedNotice('TU-2 BOMBER READY — Press [9]', player.faction);
+      emitHud();
+    },
     debugRespawnEnemies() {
       wrecks.reset();
       for (const t of tanks) {
@@ -4504,6 +4764,80 @@ export function createCompactField({
       emitHud();
       return true;
     },
+    callBomberStrike(targetX: number, targetZ: number, angle = 0): boolean {
+      if (!player || bomberCharges <= 0) return false;
+      bomberCharges--;
+      const clampedX = Math.max(-MAP_HALF + 20, Math.min(MAP_HALF - 20, targetX));
+      const clampedZ = Math.max(-MAP_HALF + 20, Math.min(MAP_HALF - 20, targetZ));
+      const dirX = Math.cos(angle);
+      const dirZ = Math.sin(angle);
+      const perpX = -dirZ;
+      const perpZ = dirX;
+      const baseY = getTerrainHeight(clampedX, clampedZ);
+
+      const planeGroup = new THREE.Group();
+      if (bomberTemplate) {
+        const planeClone = bomberTemplate.clone(true);
+        planeClone.scale.setScalar(0.5);
+        planeGroup.add(planeClone);
+      }
+      const startS = -(MAP_HALF + 160);
+      planeGroup.position.set(clampedX + dirX * startS, baseY + BOMBER_ALTITUDE, clampedZ + dirZ * startS);
+      planeGroup.rotation.set(0, Math.atan2(dirX, dirZ), 0);
+      scene.add(planeGroup);
+
+      const stripGeo = new THREE.PlaneGeometry(BOMBER_LINE_WIDTH, BOMBER_LINE_LENGTH);
+      stripGeo.rotateX(-Math.PI / 2);
+      const stripMat = new THREE.MeshBasicMaterial({
+        color: '#ff4d2a',
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.24,
+        depthWrite: false,
+      });
+      const stripMesh = new THREE.Mesh(stripGeo, stripMat);
+      stripMesh.position.set(clampedX, baseY + 0.16, clampedZ);
+      stripMesh.rotation.y = Math.atan2(dirX, dirZ);
+      scene.add(stripMesh);
+
+      const scheduledBombs: Array<{ releaseS: number; impactX: number; impactZ: number; lat: number }> = [];
+      for (let k = 0; k < BOMBER_BOMB_COUNT; k++) {
+        const frac = BOMBER_BOMB_COUNT > 1 ? k / (BOMBER_BOMB_COUNT - 1) : 0.5;
+        const impactS = -BOMBER_LINE_LENGTH * 0.5 + frac * BOMBER_LINE_LENGTH + (Math.random() - 0.5) * 2.5;
+        const lat = (k % 2 === 0 ? -1 : 1) * (1.6 + Math.random() * 2.8);
+        const ix = Math.max(-MAP_HALF + 6, Math.min(MAP_HALF - 6, clampedX + dirX * impactS + perpX * lat));
+        const iz = Math.max(-MAP_HALF + 6, Math.min(MAP_HALF - 6, clampedZ + dirZ * impactS + perpZ * lat));
+        scheduledBombs.push({
+          releaseS: impactS - BOMBER_FORWARD_LEAD,
+          impactX: ix,
+          impactZ: iz,
+          lat,
+        });
+      }
+      scheduledBombs.sort((a, b) => a.releaseS - b.releaseS);
+
+      bomberRuns.push({
+        faction: player.faction,
+        callerTankId: player.id,
+        callerName: player.name,
+        targetX: clampedX,
+        targetZ: clampedZ,
+        angle,
+        dirX,
+        dirZ,
+        perpX,
+        perpZ,
+        baseY,
+        planeS: startS,
+        flybyPlayed: false,
+        planeMesh: planeGroup,
+        stripMesh,
+        scheduledBombs,
+      });
+      pushKillfeedNotice('TU-2 CARPET BOMBER INBOUND!', player.faction);
+      emitHud();
+      return true;
+    },
     dispose() {
       controller.abort();
       observer.disconnect();
@@ -4514,6 +4848,9 @@ export function createCompactField({
       artilleryTracerGeo.dispose();
       artilleryTracerMat.dispose();
       artilleryBlastGeo.dispose();
+      aerialBombBodyGeo.dispose();
+      aerialBombFinGeo.dispose();
+      aerialBombMat.dispose();
       for (const t of tanks) t.dispose();
       for (const inf of infantryList) inf.mixer.stopAllAction();
       battlefield?.dispose();

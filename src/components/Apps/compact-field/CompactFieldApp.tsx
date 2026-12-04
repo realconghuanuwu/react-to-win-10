@@ -348,6 +348,13 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
   artilleryTargetRef.current = artilleryTarget;
   const [artilleryHoldPct, setArtilleryHoldPct] = useState(0);
   const artilleryHoldRafRef = useRef<number | null>(null);
+
+  const [showBomberMap, setShowBomberMap] = useState(false);
+  const showBomberMapRef = useRef(false);
+  showBomberMapRef.current = showBomberMap;
+  const [bomberTarget, setBomberTarget] = useState<{ x: number; z: number; angle: number } | null>(null);
+  const bomberTargetRef = useRef<{ x: number; z: number; angle: number } | null>(null);
+  bomberTargetRef.current = bomberTarget;
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [viewMode, setViewMode] = useState<ViewMode>('3p');
   const [zoomed, setZoomed] = useState(false);
@@ -884,6 +891,52 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
           return;
         }
       }
+      if (showBomberMapRef.current) {
+        const step = 14;
+        const clamp = (v: number) => Math.max(-260, Math.min(260, v));
+        if (event.code === 'ArrowUp') {
+          event.preventDefault();
+          setBomberTarget((prev) => ({ x: prev?.x ?? 0, z: clamp((prev?.z ?? 0) - step), angle: prev?.angle ?? 0 }));
+          return;
+        }
+        if (event.code === 'ArrowDown') {
+          event.preventDefault();
+          setBomberTarget((prev) => ({ x: prev?.x ?? 0, z: clamp((prev?.z ?? 0) + step), angle: prev?.angle ?? 0 }));
+          return;
+        }
+        if (event.code === 'ArrowLeft') {
+          event.preventDefault();
+          setBomberTarget((prev) => ({ x: clamp((prev?.x ?? 0) - step), z: prev?.z ?? 0, angle: prev?.angle ?? 0 }));
+          return;
+        }
+        if (event.code === 'ArrowRight') {
+          event.preventDefault();
+          setBomberTarget((prev) => ({ x: clamp((prev?.x ?? 0) + step), z: prev?.z ?? 0, angle: prev?.angle ?? 0 }));
+          return;
+        }
+        if (event.code === 'KeyQ') {
+          event.preventDefault();
+          setBomberTarget((prev) => ({ x: prev?.x ?? 0, z: prev?.z ?? 0, angle: (prev?.angle ?? 0) - Math.PI / 12 }));
+          return;
+        }
+        if (event.code === 'KeyE') {
+          event.preventDefault();
+          setBomberTarget((prev) => ({ x: prev?.x ?? 0, z: prev?.z ?? 0, angle: (prev?.angle ?? 0) + Math.PI / 12 }));
+          return;
+        }
+        if (event.code === 'Enter') {
+          event.preventDefault();
+          if (!event.repeat) {
+            const target = bomberTargetRef.current ?? { x: 0, z: 0, angle: 0 };
+            if (game.current?.callBomberStrike(target.x, target.z, target.angle)) {
+              setBomberTarget(null);
+              showBomberMapRef.current = false;
+              setShowBomberMap(false);
+            }
+          }
+          return;
+        }
+      }
       if (code === bindings.shared.chat) {
         event.preventDefault();
         if (!event.repeat) setChatInputOpen(true);
@@ -903,8 +956,32 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
       if (code === bindings.shared.map) {
         event.preventDefault();
         if (!event.repeat) {
+          showArtilleryMapRef.current = false;
           setShowArtilleryMap(false);
+          showBomberMapRef.current = false;
+          setShowBomberMap(false);
           setShowLargeMap((prev) => !prev);
+        }
+        return;
+      }
+      if (code === bindings.shared.bomber) {
+        event.preventDefault();
+        if (!event.repeat) {
+          setShowLargeMap(false);
+          showArtilleryMapRef.current = false;
+          setShowArtilleryMap(false);
+          setShowBomberMap((prev) => {
+            const next = !prev;
+            showBomberMapRef.current = next;
+            if (next) {
+              setBomberTarget((cur) => cur ?? { x: 0, z: 0, angle: faction === 'soviet' ? 0 : Math.PI });
+              keyboard.current.clear();
+              if (document.pointerLockElement === viewport.current) {
+                document.exitPointerLock?.();
+              }
+            }
+            return next;
+          });
         }
         return;
       }
@@ -912,6 +989,8 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
         event.preventDefault();
         if (!event.repeat) {
           setShowLargeMap(false);
+          showBomberMapRef.current = false;
+          setShowBomberMap(false);
           setShowArtilleryMap((prev) => {
             const next = !prev;
             showArtilleryMapRef.current = next;
@@ -968,7 +1047,7 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
     }, options);
     document.addEventListener('pointerlockchange', () => {
       const lockedNow = document.pointerLockElement === viewport.current;
-      if (wasLockedRef.current && !lockedNow && loaded && !debugConsoleOpenRef.current && !chatOpenRef.current && !showArtilleryMapRef.current) {
+      if (wasLockedRef.current && !lockedNow && loaded && !debugConsoleOpenRef.current && !chatOpenRef.current && !showArtilleryMapRef.current && !showBomberMapRef.current) {
         clearInputState();
         setPaused(true);
       }
@@ -1148,7 +1227,7 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
           onPointerDown={(event) => {
             if (!started || paused || debugConsoleOpen || chatOpen) return;
             if (event.pointerType === 'touch') {
-              if (!ready || !hud?.player.alive || winner || showLargeMap || showArtilleryMap || showScoreboard || touchAim.current) return;
+              if (!ready || !hud?.player.alive || winner || showLargeMap || showArtilleryMap || showBomberMap || showScoreboard || touchAim.current) return;
               event.currentTarget.setPointerCapture(event.pointerId);
               touchAim.current = { id: event.pointerId, x: event.clientX, y: event.clientY };
               return;
@@ -1239,22 +1318,54 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
               mapKeyLabel={keyLabel(keybinds.shared.map)}
             />
             {hud && (
-              <button
-                type="button"
-                className={`artillery-hud-pill${hud.artillery.charges > 0 ? ' is-ready' : ''}`}
-                onClick={() => {
-                  setShowLargeMap(false);
-                  setShowArtilleryMap((prev) => !prev);
-                }}
-                title="Artillery strike menu"
-              >
-                <span className="artillery-hud-key">{keyLabel(keybinds.shared.artillery)}</span>
-                {hud.artillery.charges > 0 ? (
-                  <strong>ARTY READY ×{hud.artillery.charges}</strong>
-                ) : (
-                  <span>ARTY {hud.artillery.killsProgress}/{hud.artillery.killsRequired}</span>
-                )}
-              </button>
+              <div className="support-hud-strip">
+                <button
+                  type="button"
+                  className={`artillery-hud-pill${hud.artillery.charges > 0 ? ' is-ready' : ''}`}
+                  onClick={() => {
+                    setShowLargeMap(false);
+                    showBomberMapRef.current = false;
+                    setShowBomberMap(false);
+                    setShowArtilleryMap((prev) => {
+                      const next = !prev;
+                      showArtilleryMapRef.current = next;
+                      if (next) setArtilleryTarget((cur) => cur ?? { x: 0, z: 0 });
+                      return next;
+                    });
+                  }}
+                  title="Artillery strike menu"
+                >
+                  <span className="artillery-hud-key">{keyLabel(keybinds.shared.artillery)}</span>
+                  {hud.artillery.charges > 0 ? (
+                    <strong>ARTY READY ×{hud.artillery.charges}</strong>
+                  ) : (
+                    <span>ARTY {hud.artillery.killsProgress}/{hud.artillery.killsRequired}</span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  className={`artillery-hud-pill is-bomber${hud.bomber.charges > 0 ? ' is-ready' : ''}`}
+                  onClick={() => {
+                    setShowLargeMap(false);
+                    showArtilleryMapRef.current = false;
+                    setShowArtilleryMap(false);
+                    setShowBomberMap((prev) => {
+                      const next = !prev;
+                      showBomberMapRef.current = next;
+                      if (next) setBomberTarget((cur) => cur ?? { x: 0, z: 0, angle: faction === 'soviet' ? 0 : Math.PI });
+                      return next;
+                    });
+                  }}
+                  title="Tu-2 carpet bomber menu"
+                >
+                  <span className="artillery-hud-key">{keyLabel(keybinds.shared.bomber)}</span>
+                  {hud.bomber.charges > 0 ? (
+                    <strong>BOMBER READY ×{hud.bomber.charges}</strong>
+                  ) : (
+                    <span>BOMBER {hud.bomber.killsProgress}/{hud.bomber.killsRequired}</span>
+                  )}
+                </button>
+              </div>
             )}
           </div>
         )}
@@ -1984,7 +2095,10 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
                       setPaused(false);
                       setShowScoreboard(false);
                       setShowLargeMap(false);
+                      showArtilleryMapRef.current = false;
                       setShowArtilleryMap(false);
+                      showBomberMapRef.current = false;
+                      setShowBomberMap(false);
                       setHud(null);
                       setDebugConsole(false);
                       setMenuScreen('main');
@@ -2019,6 +2133,121 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
                 {touchMode ? <button type="button" className="touch-control" onClick={() => setShowLargeMap(false)}>Close</button> : <small>Press {keyLabel(keybinds.shared.map)} to close</small>}
               </div>
               <TacticalMinimap hud={hud} playerFaction={faction} size={460} expanded />
+            </div>
+          </div>
+        )}
+
+        {started && showBomberMap && !paused && hud && (
+          <div className="large-map-overlay" aria-label="Carpet bomber target map">
+            <div className="large-map-card artillery-map-card">
+              <div className="large-map-header">
+                <span>
+                  TU-2 CARPET BOMBER
+                  {hud.bomber.charges > 0 ? ` · ${hud.bomber.charges} READY` : ` · ${hud.bomber.killsProgress}/${hud.bomber.killsRequired} KILLS`}
+                </span>
+                <button
+                  type="button"
+                  className="touch-control"
+                  onClick={() => {
+                    showBomberMapRef.current = false;
+                    setShowBomberMap(false);
+                  }}
+                >
+                  Close ({keyLabel(keybinds.shared.bomber)})
+                </button>
+              </div>
+              <div className="artillery-map-layout">
+                <TacticalMinimap
+                  hud={hud}
+                  playerFaction={faction}
+                  size={440}
+                  expanded
+                  bomberMode={hud.bomber.charges > 0}
+                  bomberTarget={bomberTarget}
+                  onSelectBomberTarget={(x, z) =>
+                    setBomberTarget((prev) => ({ x, z, angle: prev?.angle ?? (faction === 'soviet' ? 0 : Math.PI) }))
+                  }
+                  onRotateBomberAngle={(delta) =>
+                    setBomberTarget((prev) => ({
+                      x: prev?.x ?? 0,
+                      z: prev?.z ?? 0,
+                      angle: (prev?.angle ?? 0) + delta,
+                    }))
+                  }
+                />
+                <aside className="artillery-side-panel">
+                  <div className="artillery-side-block">
+                    <span className="artillery-side-label">CARPET CORRIDOR</span>
+                    {bomberTarget ? (
+                      <>
+                        <strong className="artillery-coords">
+                          X {Math.round(bomberTarget.x)} · Z {Math.round(bomberTarget.z)} · {Math.round((((bomberTarget.angle * 180) / Math.PI) % 360 + 360) % 360)}°
+                        </strong>
+                        <div className="bomber-rotate-row">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setBomberTarget((prev) => ({
+                                x: prev?.x ?? 0,
+                                z: prev?.z ?? 0,
+                                angle: (prev?.angle ?? 0) - Math.PI / 12,
+                              }))
+                            }
+                          >
+                            [Q] -15°
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setBomberTarget((prev) => ({
+                                x: prev?.x ?? 0,
+                                z: prev?.z ?? 0,
+                                angle: (prev?.angle ?? 0) + Math.PI / 12,
+                              }))
+                            }
+                          >
+                            [E] +15°
+                          </button>
+                        </div>
+                      </>
+                    ) : (
+                      <p className="artillery-side-hint">Click map or use Arrows to position the carpet line, Q/E to rotate.</p>
+                    )}
+                  </div>
+                  <div className="artillery-side-block">
+                    <span className="artillery-side-label">AIRSTRIKE SPEC</span>
+                    <ul className="artillery-spec-list">
+                      <li>Tupolev Tu-2 Twin-Engine Bomber</li>
+                      <li>20 × Heavy Bombs (520 DMG = 2× Arty)</li>
+                      <li>Linear carpet bombing run</li>
+                      <li>Friendly fire: OFF</li>
+                    </ul>
+                  </div>
+                  {hud.bomber.charges > 0 ? (
+                    <button
+                      type="button"
+                      className="artillery-hold-btn is-bomber"
+                      disabled={!bomberTarget}
+                      onClick={() => {
+                        if (!bomberTarget) return;
+                        if (game.current?.callBomberStrike(bomberTarget.x, bomberTarget.z, bomberTarget.angle)) {
+                          setBomberTarget(null);
+                          showBomberMapRef.current = false;
+                          setShowBomberMap(false);
+                        }
+                      }}
+                    >
+                      <span className="artillery-hold-text">
+                        {bomberTarget ? 'CALL TU-2 BOMBER (ENTER)' : 'POSITION CARPET LINE'}
+                      </span>
+                    </button>
+                  ) : (
+                    <div className="artillery-locked-box">
+                      Need {hud.bomber.killsRequired - hud.bomber.killsProgress} more kills to unlock
+                    </div>
+                  )}
+                </aside>
+              </div>
             </div>
           </div>
         )}
@@ -2411,6 +2640,13 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
                       onClick={() => game.current?.debugGrantArtillery()}
                     >
                       +1 Artillery Strike
+                    </button>
+                    <button
+                      type="button"
+                      className="is-accent"
+                      onClick={() => game.current?.debugGrantBomber()}
+                    >
+                      +1 Tu-2 Bomber
                     </button>
                   </div>
                 </div>

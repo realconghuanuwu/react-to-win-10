@@ -30,6 +30,7 @@ export const KEYBIND_GROUPS = {
   },
   shared: {
     map: ['Toggle map', 'KeyM'],
+    bomber: ['Carpet bomber (Tu-2)', 'Digit9'],
     artillery: ['Artillery strike', 'Digit0'],
     scoreboard: ['Show scoreboard (hold)', 'Tab'],
     chat: ['Open chat', 'Enter'],
