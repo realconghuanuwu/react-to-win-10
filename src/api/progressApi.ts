@@ -68,7 +68,7 @@ export interface CompactFieldMatchRecord {
   playedAt: number;
   mode: 'single' | 'multiplayer';
   faction: 'soviet' | 'germany';
-  tankId: 't34' | 'is2' | 'pz4h' | 'tiger1' | 'puma';
+  tankId: 't34' | 'is2' | 'bt7' | 'kv2' | 'pz4h' | 'tiger1' | 'puma';
   result: 'victory' | 'defeat';
   kills: number;
   deaths: number;
