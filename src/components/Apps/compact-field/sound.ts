@@ -2,7 +2,7 @@ import { useDesktopStore } from '../../../store/useDesktopStore';
 import { getDesktopAppVolume } from '../../../utils/desktopAppVolume';
 import { useCompactFieldAudioSettings } from './audioSettings';
 
-export type SoundTankId = 't34' | 'is2' | 'bt7' | 'pz4h' | 'tiger1' | 'puma';
+export type SoundTankId = 't34' | 'is2' | 'bt7' | 'kv2' | 'pz4h' | 'tiger1' | 'puma';
 
 export function createTankSound(tankId: SoundTankId) {
   let ctx: AudioContext | null = null;
@@ -249,11 +249,11 @@ export function createTankSound(tankId: SoundTankId) {
     },
 
     playFire(shooterTankId: SoundTankId = tankId, distance = 0, pan = 0) {
-      const baseVol = distance <= 0.1 ? (shooterTankId === 'is2' ? 0.60 : 0.52) : 0.58;
+      const baseVol = distance <= 0.1 ? (shooterTankId === 'is2' || shooterTankId === 'kv2' ? 0.62 : 0.52) : 0.58;
       const vol = baseVol * distanceAtten(distance, 145);
       if (vol <= 0.015) return;
       const key = shooterTankId === 't34' || shooterTankId === 'bt7' ? 'shotT34' : 'shotTiger1';
-      const baseRate = shooterTankId === 'is2' ? 0.80 : shooterTankId === 'bt7' ? 1.16 : shooterTankId === 'pz4h' ? 1.08 : 1.0;
+      const baseRate = shooterTankId === 'kv2' ? 0.72 : shooterTankId === 'is2' ? 0.80 : shooterTankId === 'bt7' ? 1.16 : shooterTankId === 'pz4h' ? 1.08 : 1.0;
       playOneShot(key, vol, 0, baseRate * (distance > 0 ? 0.96 + Math.random() * 0.08 : 1), pan, distance);
     },
 

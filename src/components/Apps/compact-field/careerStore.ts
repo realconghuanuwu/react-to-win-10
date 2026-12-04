@@ -18,7 +18,7 @@ const MAX_LOCAL_HISTORY = 120;
 export interface MatchCompletionInput {
   mode: 'single' | 'multiplayer';
   faction: 'soviet' | 'germany';
-  tankId: 't34' | 'is2' | 'bt7' | 'pz4h' | 'tiger1' | 'puma';
+  tankId: 't34' | 'is2' | 'bt7' | 'kv2' | 'pz4h' | 'tiger1' | 'puma';
   result: 'victory' | 'defeat';
   kills: number;
   deaths: number;
@@ -112,7 +112,7 @@ export function computeCareerSummaryFromMatches(matches: ReadonlyArray<CompactFi
     assists += m.assists;
     totalDamage += m.damageDealt;
     peakRating = Math.max(peakRating, m.ratingAfter);
-    if (m.tankId === 't34' || m.tankId === 'is2' || m.tankId === 'bt7') t34Matches++;
+    if (m.tankId === 't34' || m.tankId === 'is2' || m.tankId === 'bt7' || m.tankId === 'kv2') t34Matches++;
     else tiger1Matches++;
   }
 

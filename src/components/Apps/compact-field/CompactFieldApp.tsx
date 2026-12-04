@@ -88,6 +88,23 @@ const TANK_CLASS_LABELS: Record<TankClass, string> = {
   heavy: 'Heavy Tank',
 };
 
+function TankFlagIcon({ faction }: { faction: Faction }) {
+  return faction === 'soviet' ? (
+    <svg viewBox="0 0 38 26" width="38" height="26">
+      <rect width="38" height="26" fill="#9c2420" />
+      <polygon points="10,4.5 11.4,8.6 15.7,8.6 12.2,11.1 13.5,15.2 10,12.7 6.5,15.2 7.8,11.1 4.3,8.6 8.6,8.6" fill="#f5c542" />
+    </svg>
+  ) : (
+    <svg viewBox="0 0 38 26" width="38" height="26">
+      <rect width="38" height="26" fill="#232830" />
+      <rect y="9" width="38" height="8" fill="#a8322a" />
+      <rect x="15" width="8" height="26" fill="#a8322a" />
+      <rect x="17" y="2" width="4" height="22" fill="#eef2f6" />
+      <rect x="7" y="11" width="24" height="4" fill="#eef2f6" />
+    </svg>
+  );
+}
+
 const FACTION_CARDS: ReadonlyArray<{
   id: Faction;
   title: string;
@@ -150,6 +167,22 @@ const FACTION_CARDS: ReadonlyArray<{
       speedLabel: '37.0 km/h',
       reload: 32,
       reloadLabel: '20.0s',
+    },
+  },
+  {
+    id: 'soviet',
+    title: 'SOVIET',
+    tankId: 'kv2',
+    gun: '152 mm M-10T',
+    stats: {
+      firepower: 100,
+      hp: 100,
+      hpLabel: '1320',
+      dmgLabel: '580',
+      speed: 55,
+      speedLabel: '34.0 km/h',
+      reload: 18,
+      reloadLabel: '33.0s',
     },
   },
   {
@@ -291,10 +324,13 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
   const keybindsRef = useRef(keybinds);
   const [faction, setFaction] = useState<Faction>('soviet');
   const [selectedTankId, setSelectedTankId] = useState<TankId>('t34');
+  const [tankSelectorOpen, setTankSelectorOpen] = useState(false);
+  const [tankNationFilter, setTankNationFilter] = useState<'all' | Faction>('all');
   const [tankPaints, setTankPaints] = useState<Record<TankId, TankPaint>>(() => ({
     t34: loadTankPaint('t34'),
     is2: loadTankPaint('is2'),
     bt7: loadTankPaint('bt7'),
+    kv2: loadTankPaint('kv2'),
     pz4h: loadTankPaint('pz4h'),
     puma: loadTankPaint('puma'),
     tiger1: loadTankPaint('tiger1'),
@@ -1471,41 +1507,94 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
               </div>
             </details>
 
-            {/* Bottom Horizontal Tank Carousel */}
-            <div className="hangar-carousel" role="group" aria-label="Select a tank">
-              {FACTION_CARDS.map((card) => (
+            {/* Bottom Collapsible Tank Selector */}
+            <div className={`hangar-tank-dock${tankSelectorOpen ? ' is-open' : ''}`}>
+              {tankSelectorOpen ? (
+                <section className="hangar-carousel" aria-label="Select a tank">
+                  <div className="hangar-carousel-head">
+                    <div className="hangar-nation-tabs" role="tablist" aria-label="Filter tanks by nation">
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={tankNationFilter === 'all'}
+                        className={`hangar-nation-tab${tankNationFilter === 'all' ? ' active' : ''}`}
+                        onClick={() => setTankNationFilter('all')}
+                      >
+                        All <span>{FACTION_CARDS.length}</span>
+                      </button>
+                      {Array.from(new Map(FACTION_CARDS.map((card) => [card.id, card.title])).entries()).map(([nationId, nationTitle]) => {
+                        const count = FACTION_CARDS.filter((c) => c.id === nationId).length;
+                        return (
+                          <button
+                            key={nationId}
+                            type="button"
+                            role="tab"
+                            aria-selected={tankNationFilter === nationId}
+                            className={`hangar-nation-tab${tankNationFilter === nationId ? ' active' : ''}`}
+                            onClick={() => setTankNationFilter(nationId)}
+                          >
+                            {nationTitle} <span>{count}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <button
+                      type="button"
+                      className="hangar-tank-toggle is-close"
+                      aria-expanded="true"
+                      aria-label="Hide tank selector"
+                      onClick={() => setTankSelectorOpen(false)}
+                    >
+                      <span>Hide</span>
+                      <svg className="hangar-tank-arrow" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        <path d="m6 9 6 6 6-6" />
+                      </svg>
+                    </button>
+                  </div>
+                  <div className="hangar-carousel-grid" role="group" aria-label="Tank list">
+                    {FACTION_CARDS.filter((card) => tankNationFilter === 'all' || card.id === tankNationFilter).map((card) => {
+                      const spec = TANK_SPECS[card.tankId];
+                      return (
+                        <button
+                          key={card.tankId}
+                          type="button"
+                          className={`hangar-tank-card${selectedTankId === card.tankId ? ' selected' : ''}`}
+                          aria-pressed={selectedTankId === card.tankId}
+                          onClick={() => {
+                            setSelectedTankId(card.tankId);
+                            setFaction(card.id);
+                          }}
+                        >
+                          <div className="hangar-tank-flag" aria-hidden="true">
+                            <TankFlagIcon faction={card.id} />
+                          </div>
+                          <div className="hangar-tank-meta">
+                            <strong>{spec.label}</strong>
+                            <span>{TANK_CLASS_LABELS[spec.tankClass].replace(' Tank', '')} · {card.stats.hpLabel} HP</span>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </section>
+              ) : (
                 <button
-                  key={card.tankId}
                   type="button"
-                  className={`hangar-tank-card${selectedTankId === card.tankId ? ' selected' : ''}`}
-                  aria-pressed={selectedTankId === card.tankId}
-                  onClick={() => {
-                    setSelectedTankId(card.tankId);
-                    setFaction(card.id);
-                  }}
+                  className="hangar-tank-toggle"
+                  aria-expanded="false"
+                  aria-label="Show tank selector"
+                  onClick={() => setTankSelectorOpen(true)}
                 >
-                  <div className="hangar-tank-flag" aria-hidden="true">
-                    {card.id === 'soviet' ? (
-                      <svg viewBox="0 0 38 26" width="38" height="26">
-                        <rect width="38" height="26" fill="#9c2420" />
-                        <polygon points="10,4.5 11.4,8.6 15.7,8.6 12.2,11.1 13.5,15.2 10,12.7 6.5,15.2 7.8,11.1 4.3,8.6 8.6,8.6" fill="#f5c542" />
-                      </svg>
-                    ) : (
-                      <svg viewBox="0 0 38 26" width="38" height="26">
-                        <rect width="38" height="26" fill="#232830" />
-                        <rect y="9" width="38" height="8" fill="#a8322a" />
-                        <rect x="15" width="8" height="26" fill="#a8322a" />
-                        <rect x="17" y="2" width="4" height="22" fill="#eef2f6" />
-                        <rect x="7" y="11" width="24" height="4" fill="#eef2f6" />
-                      </svg>
-                    )}
-                  </div>
-                  <div className="hangar-tank-meta">
-                    <strong>{TANK_SPECS[card.tankId].label}</strong>
-                    <span>{card.stats.hpLabel} HP</span>
-                  </div>
+                  <span className="hangar-tank-flag is-mini" aria-hidden="true">
+                    <TankFlagIcon faction={activeFactionCard.id} />
+                  </span>
+                  <strong className="hangar-tank-toggle-name">{activeTank.label}</strong>
+                  <span className="hangar-tank-toggle-count">{FACTION_CARDS.length} tanks</span>
+                  <svg className="hangar-tank-arrow" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="m18 15-6-6-6 6" />
+                  </svg>
                 </button>
-              ))}
+              )}
             </div>
 
             {/* Multiplayer Modal Drawer */}

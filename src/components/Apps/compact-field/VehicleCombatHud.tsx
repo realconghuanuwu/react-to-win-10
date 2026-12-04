@@ -21,6 +21,10 @@ const SHELL_NAMES = {
     ap: '122mm BR-471 AP Shell',
     he: '122mm OF-471 HE Shell',
   },
+  kv2: {
+    ap: '152mm PB-35 AP Shell',
+    he: '152mm OF-530 HE Shell',
+  },
   bt7: {
     ap: '45mm BR-240 AP Shell',
     he: '45mm O-240 HE Shell',
@@ -39,6 +43,7 @@ const TANK_ROLE_NAMES = {
   puma: 'Sd.Kfz.234/2 Puma Light Tank',
   t34: 'T-34-57 Medium Tank',
   is2: 'IS-2 (1944) Heavy Tank',
+  kv2: 'KV-2 Heavy Tank',
   bt7: 'BT-7 Light Tank',
   pz4h: 'Panzer IV H Medium Tank',
   tiger1: 'Tiger I Heavy Tank',

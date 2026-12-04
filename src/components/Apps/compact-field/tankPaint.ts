@@ -35,6 +35,7 @@ export function isPaintedArmor(name: string) {
     name === 'T-34 | Green paint' ||
     name === 'IS-2 | Green paint' ||
     name === 'BT-7 | Green paint' ||
+    name === 'KV-2 | Green paint' ||
     name === 'Panzer IV | Olive paint' ||
     name === 'Tiger I | Olive paint' ||
     name === 'Puma | Solid olive green'

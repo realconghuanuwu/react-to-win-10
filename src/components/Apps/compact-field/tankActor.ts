@@ -13,7 +13,7 @@ import {
 import { TankSmokeState, type TankSmokeSnapshot } from './smokeScreen';
 import { fabricAlbedo, isFabricPaint, isPaintedArmor, TANK_PAINTS, TANK_PAINT_VARYING, type TankPaint } from './tankPaint';
 
-export type TankId = 't34' | 'is2' | 'bt7' | 'pz4h' | 'tiger1' | 'puma';
+export type TankId = 't34' | 'is2' | 'bt7' | 'kv2' | 'pz4h' | 'tiger1' | 'puma';
 export type TankClass = 'light' | 'medium' | 'heavy';
 export type TankSmoke = 'exhaust' | 'launcher';
 export type ShellType = 'ap' | 'he';
@@ -110,6 +110,7 @@ const HULL_MG_MUZZLES = {
   t34: [-0.85, 0.444, -0.1675],
   is2: [-0.86, 0.74, -0.09],
   bt7: [-0.75, 0.444, -0.1675],
+  kv2: [-1.068, 0.4551, 0.1510],
   pz4h: [-0.72, 0.515, -0.175],
   tiger1: [-0.89034, 0.551314, -0.184265],
   puma: [-0.566, 0.67133, -0.088],
@@ -204,6 +205,37 @@ export const TANK_SPECS: Record<TankId, TankSpec> = {
     machineGunArc: HULL_MG_ARC,
     machineGunLabel: '7.62mm DT-28 Coaxial',
     machineGunShortLabel: 'COAX',
+  },
+  kv2: {
+    id: 'kv2',
+    faction: 'soviet',
+    label: 'KV-2',
+    tankClass: 'heavy',
+    smoke: 'exhaust',
+    url: 'assets/compact-field/kv2-articulated.glb',
+    scale: 1,
+    maxHp: 1320,
+    damage: 580,
+    hitRadius: 1.04,
+    drive: {
+      topSpeed: 34.0 / 3.6 / WORLD_SCALE,
+      reverseSpeed: 6.2 / 3.6 / WORLD_SCALE,
+      turnSpeed: THREE.MathUtils.degToRad(24),
+      halfTrackWidth: 0.44,
+      accelDamp: 2.0,
+      brakeDamp: 7.5,
+    },
+    turretTurnSpeed: THREE.MathUtils.degToRad(6),
+    barrelElevationSpeed: THREE.MathUtils.degToRad(3),
+    minPitchDeg: -5,
+    maxPitchDeg: 12,
+    reloadSeconds: 33.0,
+    muzzleSpeed: 530 / 10,
+    machineGunArc: HULL_MG_ARC,
+    machineGunLabel: '7.62mm DT-28 Bow MG',
+    machineGunShortLabel: 'BOW MG',
+    rearMachineGunArc: HULL_MG_ARC,
+    rearMachineGunLabel: '7.62mm DT-28 Rear Turret MG',
   },
   pz4h: {
     id: 'pz4h',
@@ -300,7 +332,8 @@ export const TANK_SPECS: Record<TankId, TankSpec> = {
 
 export function getBattleTankId(faction: Faction, index: number): TankId {
   if (faction === 'soviet') {
-    if (index < 2) return 'is2';
+    if (index === 0) return 'is2';
+    if (index === 1) return 'kv2';
     return index < 4 ? 't34' : 'bt7';
   }
   if (index < 2) return 'tiger1';
@@ -669,7 +702,7 @@ export class TankActor {
 
     const isT34 = spec.id === 't34';
     const isLight = spec.tankClass === 'light';
-    const isIs2 = spec.id === 'is2';
+    const isIs2 = spec.id === 'is2' || spec.id === 'kv2';
     // Local forward is -X, rear is +X, left/right are ±Z
     this.hitboxes.push(
       // Thick front glacis (IS-2 1944 & T-34 sloped armor deflect more frontal damage)

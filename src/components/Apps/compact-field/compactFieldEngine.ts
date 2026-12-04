@@ -3012,7 +3012,7 @@ export function createCompactField({
     });
     updateRoadAnisotropy();
 
-    const totalModels = INFANTRY_ENABLED ? 13 : 8;
+    const totalModels = INFANTRY_ENABLED ? 14 : 9;
     onLoadProgress?.(28, `Loading vehicles & buildings (0/${totalModels})...`);
     await nextFrame();
     if (controller.signal.aborted) return;
@@ -3028,10 +3028,11 @@ export function createCompactField({
       return gltf;
     };
 
-    const [t34Gltf, is2Gltf, bt7Gltf, pz4hGltf, tigerGltf, pumaGltf, ruralGltf, ammoCrateGltf] = await Promise.all([
+    const [t34Gltf, is2Gltf, bt7Gltf, kv2Gltf, pz4hGltf, tigerGltf, pumaGltf, ruralGltf, ammoCrateGltf] = await Promise.all([
       trackLoad(`${base}${TANK_SPECS.t34.url}`),
       trackLoad(`${base}${TANK_SPECS.is2.url}`),
       trackLoad(`${base}${TANK_SPECS.bt7.url}`),
+      trackLoad(`${base}${TANK_SPECS.kv2.url}`),
       trackLoad(`${base}${TANK_SPECS.pz4h.url}`),
       trackLoad(`${base}${TANK_SPECS.tiger1.url}`),
       trackLoad(`${base}${TANK_SPECS.puma.url}`),
@@ -3057,7 +3058,7 @@ export function createCompactField({
     await nextFrame();
     if (controller.signal.aborted) return;
 
-    const templates: Record<TankId, GLTF> = { t34: t34Gltf, is2: is2Gltf, bt7: bt7Gltf, pz4h: pz4hGltf, tiger1: tigerGltf, puma: pumaGltf };
+    const templates: Record<TankId, GLTF> = { t34: t34Gltf, is2: is2Gltf, bt7: bt7Gltf, kv2: kv2Gltf, pz4h: pz4hGltf, tiger1: tigerGltf, puma: pumaGltf };
     wrecks.setTemplates(templates);
 
     if (mapMode === 'debug') {
@@ -3123,7 +3124,7 @@ export function createCompactField({
         const isSovietPlayer = faction === 'soviet' && i === 0;
         const sovietSpecId: TankId = isSovietPlayer
           ? playerTankId
-          : (i === 1 ? 'is2' : i === 3 ? 'bt7' : 't34');
+          : (i === 1 ? 'kv2' : i === 2 ? 'is2' : i === 3 ? 'bt7' : 't34');
         const sovietSpec = TANK_SPECS[sovietSpecId];
         const sovietActor = new TankActor(
           `soviet-${i}`,

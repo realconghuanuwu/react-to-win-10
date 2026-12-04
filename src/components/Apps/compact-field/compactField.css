@@ -376,29 +376,143 @@
     .hangar-paint-panel { left: auto; right: 0; transform: none; }
   }
 
-  /* Bottom Horizontal Tank Carousel */
-  .hangar-carousel {
+  /* Bottom Collapsible Tank Selector */
+  .hangar-tank-dock {
     position: absolute;
     left: 50%;
     bottom: 14px;
     transform: translateX(-50%);
     z-index: 8;
     display: flex;
-    align-items: stretch;
-    gap: 10px;
-    padding: 6px;
-    background: rgba(13, 16, 20, 0.72);
-    border: 1px solid var(--line);
+    justify-content: center;
+    max-width: calc(100cqw - 24px);
+    pointer-events: none;
+  }
+  .hangar-tank-dock.is-open {
+    width: min(760px, calc(100cqw - 24px));
+    z-index: 10;
+  }
+  @container (min-width: 920px) {
+    .hangar-tank-dock.is-open {
+      width: min(760px, calc(100cqw - 380px));
+    }
+  }
+  .hangar-tank-toggle {
+    pointer-events: auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 9px;
+    min-height: 38px;
+    padding: 6px 13px;
+    background: rgba(13, 16, 20, 0.8);
+    border: 1px solid var(--line-strong);
     border-radius: 6px;
     backdrop-filter: blur(12px);
-    pointer-events: auto;
+    color: var(--ink);
+    transition: border-color 0.14s ease, background 0.14s ease, transform 0.14s ease;
   }
-  .hangar-tank-card {
-    width: 152px;
-    padding: 9px 12px;
+  .hangar-tank-toggle:hover {
+    background: rgba(25, 31, 38, 0.92);
+    border-color: var(--cta);
+  }
+  .hangar-tank-toggle.is-close {
+    min-height: 28px;
+    padding: 4px 10px;
+    font: 600 12px/1 var(--display);
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    color: var(--quiet);
+    background: rgba(25, 31, 38, 0.72);
+    border-color: var(--line);
+    border-radius: 4px;
+  }
+  .hangar-tank-toggle.is-close:hover {
+    color: var(--ink);
+    border-color: var(--line-strong);
+  }
+  .hangar-tank-toggle-name {
+    font: 700 16px/1 var(--display);
+    letter-spacing: 0.04em;
+    color: var(--ink);
+  }
+  .hangar-tank-toggle-count {
+    font: 500 11px/1 var(--mono);
+    color: var(--quiet);
+    padding-inline-start: 6px;
+    border-left: 1px solid var(--line);
+  }
+  .hangar-tank-arrow {
+    color: var(--cta);
+    flex: 0 0 auto;
+  }
+  .hangar-carousel {
+    pointer-events: auto;
+    width: 100%;
+    display: grid;
+    gap: 8px;
+    padding: 8px;
+    background: rgba(13, 16, 20, 0.84);
+    border: 1px solid var(--line-strong);
+    border-radius: 6px;
+    backdrop-filter: blur(14px);
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+  }
+  .hangar-carousel-head {
     display: flex;
     align-items: center;
-    gap: 11px;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .hangar-nation-tabs {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex-wrap: wrap;
+  }
+  .hangar-nation-tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 9px;
+    border: 1px solid var(--line);
+    border-radius: 4px;
+    background: rgba(25, 31, 38, 0.6);
+    color: var(--quiet);
+    font: 600 12px/1.1 var(--display);
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease;
+  }
+  .hangar-nation-tab span {
+    font: 500 10px/1 var(--mono);
+    opacity: 0.8;
+  }
+  .hangar-nation-tab:hover {
+    color: var(--ink);
+    border-color: var(--line-strong);
+  }
+  .hangar-nation-tab.active {
+    color: var(--ink);
+    border-color: var(--cta);
+    background: rgba(245, 130, 31, 0.16);
+  }
+  .hangar-carousel-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(148px, 1fr));
+    gap: 7px;
+    max-height: min(210px, 34cqh);
+    overflow-y: auto;
+    padding-right: 2px;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(255, 255, 255, 0.2) transparent;
+  }
+  .hangar-tank-card {
+    width: 100%;
+    padding: 8px 10px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
     text-align: left;
     background: rgba(25, 31, 38, 0.72);
     border: 1px solid var(--line);
@@ -408,7 +522,7 @@
   .hangar-tank-card:hover {
     background: rgba(34, 42, 52, 0.88);
     border-color: var(--line-strong);
-    transform: translateY(-2px);
+    transform: translateY(-1px);
   }
   .hangar-tank-card.selected {
     background: rgba(245, 130, 31, 0.14);
@@ -416,12 +530,21 @@
     box-shadow: 0 0 0 1px rgba(245, 130, 31, 0.28);
   }
   .hangar-tank-flag {
-    width: 38px;
-    height: 26px;
+    width: 34px;
+    height: 23px;
     border-radius: 3px;
     overflow: hidden;
     flex: 0 0 auto;
     border: 1px solid rgba(255, 255, 255, 0.18);
+  }
+  .hangar-tank-flag svg {
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
+  .hangar-tank-flag.is-mini {
+    width: 24px;
+    height: 16px;
   }
   .hangar-tank-meta {
     display: grid;
@@ -429,14 +552,20 @@
     min-width: 0;
   }
   .hangar-tank-meta strong {
-    font: 700 17px/1 var(--display);
+    font: 700 15px/1.05 var(--display);
     letter-spacing: 0.04em;
     color: var(--ink);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .hangar-tank-meta span {
-    display: none;
-    font: 500 11px/1.1 var(--mono);
+    display: block;
+    font: 500 10.5px/1.1 var(--mono);
     color: var(--quiet);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   /* Hangar Modal / Drawer for Multiplayer & Settings */
@@ -2977,7 +3106,7 @@
     .hangar-topbar { grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
     .hangar-brand { display: none; }
     .hangar-battle-group { display: grid; justify-items: start; }
-    .hangar-tank-card { width: min(152px, calc((100cqw - 32px) / 2)); padding: 7px 9px; }
+    .hangar-tank-card { padding: 7px 9px; }
     .hangar-battle-btn { min-width: 120px; padding: 0 18px; font-size: 18px; }
     .battle-topbar-row { gap: 5px; padding: 4px 6px; }
     .topbar-team { gap: 3px; }
