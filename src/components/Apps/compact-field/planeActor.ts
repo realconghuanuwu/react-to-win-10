@@ -9,6 +9,7 @@ import {
   type Faction,
   type ObstacleCollider,
 } from './worldMap';
+import type { PlaneNetSnapshot } from './multiplayerTypes';
 
 export type PlaneId = 'bf109k4' | 'la11';
 export type PlaneWeaponSlot = 'mg' | 'cannon';
@@ -333,7 +334,12 @@ export class PlaneActor {
   readonly faction: Faction;
   readonly isPlayer: boolean;
   readonly spawnIndex: number;
+  peerId: string | null = null;
   readonly root: THREE.Group;
+
+  private readonly netTargetPos = new THREE.Vector3();
+  private readonly netTargetQuat = new THREE.Quaternion();
+  private hasNetTarget = false;
 
   driverName: string;
   alive = false;
@@ -597,6 +603,91 @@ export class PlaneActor {
   }
 
   stepEffects(dt: number) {
+    this.updateSmokePuffs(dt);
+  }
+
+  exportSnapshot(): PlaneNetSnapshot {
+    return {
+      id: this.id,
+      specId: this.spec.id,
+      faction: this.faction,
+      driverName: this.driverName,
+      peerId: this.peerId,
+      alive: this.alive,
+      hp: this.hp,
+      x: Number(this.position.x.toFixed(2)),
+      y: Number(this.position.y.toFixed(2)),
+      z: Number(this.position.z.toFixed(2)),
+      qx: Number(this.quaternion.x.toFixed(4)),
+      qy: Number(this.quaternion.y.toFixed(4)),
+      qz: Number(this.quaternion.z.toFixed(4)),
+      qw: Number(this.quaternion.w.toFixed(4)),
+      vx: Number(this.velocity.x.toFixed(2)),
+      vy: Number(this.velocity.y.toFixed(2)),
+      vz: Number(this.velocity.z.toFixed(2)),
+      speed: Number(this.speed.toFixed(2)),
+      throttle: Number(this.throttle.toFixed(2)),
+      kills: this.kills,
+      deaths: this.deaths,
+    };
+  }
+
+  applyNetworkSnapshot(snap: PlaneNetSnapshot, snapImmediate = false) {
+    this.driverName = snap.driverName;
+    this.peerId = snap.peerId;
+    this.hp = snap.hp;
+    this.kills = snap.kills;
+    this.deaths = snap.deaths;
+    this.speed = snap.speed;
+    this.throttle = snap.throttle;
+    this.velocity.set(snap.vx, snap.vy, snap.vz);
+    this.netTargetPos.set(snap.x, snap.y, snap.z);
+    this.netTargetQuat.set(snap.qx, snap.qy, snap.qz, snap.qw).normalize();
+
+    if (!snap.alive) {
+      if (this.alive) this.deactivate();
+      this.hasNetTarget = false;
+      return;
+    }
+
+    const justSpawned = !this.alive || !this.hasNetTarget || snapImmediate
+      || this.position.distanceToSquared(this.netTargetPos) > 1600;
+    this.alive = true;
+    this.root.visible = true;
+    this.hasNetTarget = true;
+    if (justSpawned) {
+      this.position.copy(this.netTargetPos);
+      this.quaternion.copy(this.netTargetQuat);
+      this.root.position.copy(this.position);
+      this.root.quaternion.copy(this.quaternion);
+      this.root.updateMatrixWorld(true);
+      this.trailInitialized = false;
+      this.resetTrailsAndSmoke();
+    }
+  }
+
+  stepRemoteVisual(dt: number) {
+    if (!this.alive) {
+      this.updateSmokePuffs(dt);
+      return;
+    }
+    this.mgCooldown = Math.max(0, this.mgCooldown - dt);
+    this.cannonCooldown = Math.max(0, this.cannonCooldown - dt);
+    if (this.hasNetTarget) {
+      this.netTargetPos.addScaledVector(this.velocity, dt);
+      const posBlend = 1 - Math.exp(-14 * dt);
+      const rotBlend = 1 - Math.exp(-16 * dt);
+      this.position.lerp(this.netTargetPos, posBlend);
+      this.quaternion.slerp(this.netTargetQuat, rotBlend);
+    }
+    this.root.position.copy(this.position);
+    this.root.quaternion.copy(this.quaternion);
+    this.root.updateMatrixWorld(true);
+
+    if (this.propellerNode) {
+      this.propellerNode.rotation.z += (18 + this.throttle * 42) * dt;
+    }
+    this.updateWingtipTrails(dt);
     this.updateSmokePuffs(dt);
   }
 

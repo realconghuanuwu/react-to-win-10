@@ -21,6 +21,7 @@ import type {
   FullSyncPacket,
   HitEventPacket,
   NetworkRole,
+  PlaneNetSnapshot,
   RemoteClientInput,
   ShotFiredPacket,
   TreeKnockPacket,
@@ -647,6 +648,9 @@ export function createCompactField({
   const planes: PlaneActor[] = [];
   let playerPlane: PlaneActor | null = null;
   const aiPlanesByFaction: Record<Faction, PlaneActor[]> = { soviet: [], germany: [] };
+  const remoteHumanPlanes = new Map<string, PlaneActor>();
+  const remotePlaneSpawnSeqs = new Map<string, number>();
+  let clientPlaneSpawnSeq = 0;
   let playerInPlane = false;
 
   function getAirQuota(): number {
@@ -680,10 +684,92 @@ export function createCompactField({
 
   function countActiveFactionPlanes(fac: Faction): number {
     let total = playerInPlane && playerPlane?.faction === fac ? 1 : 0;
+    for (const rp of remoteHumanPlanes.values()) {
+      if (rp.faction === fac && rp.alive) total += 1;
+    }
     for (const pl of aiPlanesByFaction[fac]) {
       if (pl.alive || pl.respawnTimer > 0) total += 1;
     }
     return total;
+  }
+
+  function enforceAirQuotaForFaction(fac: Faction) {
+    const quota = getAirQuota();
+    let humanCount = playerInPlane && playerPlane?.faction === fac ? 1 : 0;
+    for (const rp of remoteHumanPlanes.values()) {
+      if (rp.faction === fac && rp.alive) humanCount += 1;
+    }
+    const allowedAi = Math.max(0, quota - humanCount);
+    const factionAi = aiPlanesByFaction[fac];
+    let activeAi = factionAi.filter((p) => p.alive || p.respawnTimer > 0).length;
+    for (let i = factionAi.length - 1; i >= 0 && activeAi > allowedAi; i--) {
+      const candidate = factionAi[i];
+      if (candidate.alive || candidate.respawnTimer > 0) {
+        candidate.deactivate();
+        activeAi -= 1;
+      }
+    }
+    if (countActiveFactionPlanes(fac) >= quota) {
+      aiPlaneTakeoverTimers[fac] = -1;
+    }
+  }
+
+  function syncPlanesFromSnapshots(snapshots: PlaneNetSnapshot[] | undefined, snapImmediate: boolean) {
+    if (!snapshots) return;
+    const seenIds = new Set<string>();
+    for (const snap of snapshots) {
+      seenIds.add(snap.id);
+      if (localPeerId && snap.peerId === localPeerId) {
+        // Local client's own plane: host is authoritative for HP / kills / deaths / shot-down state
+        if (playerPlane) {
+          playerPlane.kills = snap.kills;
+          playerPlane.deaths = snap.deaths;
+          if (playerPlane.alive) {
+            playerPlane.hp = snap.hp;
+            if (!snap.alive) {
+              shots.spawnExplosion(playerPlane.position);
+              const pTpl = planeTemplates[playerPlane.spec.id];
+              if (pTpl) {
+                wrecks.spawnPlaneWreck(
+                  pTpl.scene,
+                  playerPlane.position,
+                  playerPlane.quaternion,
+                  playerPlane.velocity,
+                  playerPlane.spec.scale,
+                  1.0,
+                );
+              }
+              sound.playExplosion(0.85, 0, 0);
+              sound.setPlaneGunFiring(null);
+              sound.updatePlaneEngine(false, 0, 0);
+              playerPlane.kill();
+              playerDeathElapsed = 0;
+              planeRespawnTimer = PLANE_RESPAWN_SECONDS;
+            }
+          }
+        }
+        continue;
+      }
+
+      let actor = planes.find((p) => p.id === snap.id && p !== playerPlane);
+      if (!actor) {
+        const tpl = planeTemplates[snap.specId];
+        if (!tpl) continue;
+        actor = new PlaneActor(snap.id, PLANE_SPECS[snap.specId], tpl, snap.driverName, false, 1);
+        actor.peerId = snap.peerId;
+        actor.attachToScene(scene);
+        planes.push(actor);
+        syncMarkerVisibility();
+      }
+      actor.applyNetworkSnapshot(snap, snapImmediate);
+    }
+    // Deactivate any remote planes that vanished from host snapshot
+    for (const pl of planes) {
+      if (pl === playerPlane) continue;
+      if (!seenIds.has(pl.id) && pl.alive) {
+        pl.deactivate();
+      }
+    }
   }
   let planeRespawnTimer = 0;
   let playerDeathElapsed = 0;
@@ -1001,9 +1087,11 @@ export function createCompactField({
         true,
         player.spawnIndex,
       );
+      playerPlane.peerId = localPeerId;
       playerPlane.attachToScene(scene);
       planes.push(playerPlane);
     }
+    playerPlane.peerId = localPeerId;
     // Deactivate player's ground tank while airborne
     player.alive = false;
     player.root.visible = false;
@@ -1014,21 +1102,12 @@ export function createCompactField({
     playerDeathElapsed = 0;
     nextSpawnVehicle = planeId;
     // Player claimed 1 air slot on this faction: keep total faction planes within quota
-    const airQuota = getAirQuota();
-    const maxAiForFaction = Math.max(0, airQuota - 1);
-    const factionAiPlanes = aiPlanesByFaction[spec.faction];
-    let activeAiCount = factionAiPlanes.filter((p) => p.alive || p.respawnTimer > 0).length;
-    for (let i = factionAiPlanes.length - 1; i >= 0 && activeAiCount > maxAiForFaction; i--) {
-      const candidate = factionAiPlanes[i];
-      if (candidate.alive || candidate.respawnTimer > 0) {
-        candidate.deactivate();
-        activeAiCount -= 1;
-      }
-    }
-    if (countActiveFactionPlanes(spec.faction) >= airQuota) {
-      aiPlaneTakeoverTimers[spec.faction] = -1;
+    if (networkRole !== 'client') {
+      enforceAirQuotaForFaction(spec.faction);
     }
     playerPlane.spawnMidAir(0);
+    clientPlaneSpawnSeq += 1;
+    if (networkRole === 'client') flushClientInput(true);
     // Align camera aim with spawn heading: Germany spawns East flying West (-X => aimYaw=0); Soviet West flying East (+X => aimYaw=PI)
     targetAimYaw = aimYaw = spec.faction === 'germany' ? 0 : Math.PI;
     targetAimPitch = aimPitch = -0.04;
@@ -1402,6 +1481,7 @@ export function createCompactField({
       slots: slots.map((s) => ({ ...s })),
       tanks: tanks.map((t) => t.exportSnapshot()),
       infantry: infantryList.map((inf) => inf.exportSnapshot()),
+      planes: planes.map((p) => p.exportSnapshot()),
       domination: domination.snapshot(),
       killfeed: [...killfeed],
       knockedPlants: battlefield?.getKnockedPlantKeys() ?? [],
@@ -2818,6 +2898,26 @@ export function createCompactField({
       sprint: mySprint,
       camYaw: Number(aimYaw.toFixed(4)),
       engineOn,
+      planeState: playerInPlane && playerPlane
+        ? {
+            active: playerPlane.alive,
+            planeId: playerPlane.spec.id,
+            x: Number(playerPlane.position.x.toFixed(2)),
+            y: Number(playerPlane.position.y.toFixed(2)),
+            z: Number(playerPlane.position.z.toFixed(2)),
+            qx: Number(playerPlane.quaternion.x.toFixed(4)),
+            qy: Number(playerPlane.quaternion.y.toFixed(4)),
+            qz: Number(playerPlane.quaternion.z.toFixed(4)),
+            qw: Number(playerPlane.quaternion.w.toFixed(4)),
+            vx: Number(playerPlane.velocity.x.toFixed(2)),
+            vy: Number(playerPlane.velocity.y.toFixed(2)),
+            vz: Number(playerPlane.velocity.z.toFixed(2)),
+            speed: Number(playerPlane.speed.toFixed(2)),
+            throttle: Number(playerPlane.throttle.toFixed(2)),
+            firingSlot: inputActive && fireHeld && !winner && playerPlane.alive ? playerPlane.activeWeapon : null,
+            spawnSeq: clientPlaneSpawnSeq,
+          }
+        : undefined,
     });
   }
 
@@ -3484,11 +3584,109 @@ export function createCompactField({
         const yawDelta = Math.atan2(Math.sin(targetAimYaw - aimYaw), Math.cos(targetAimYaw - aimYaw));
         aimYaw = Math.atan2(Math.sin(aimYaw + yawDelta * aimFactor), Math.cos(aimYaw + yawDelta * aimFactor));
         aimPitch = THREE.MathUtils.lerp(aimPitch, targetAimPitch, aimFactor);
+        if (freeLookActive) {
+          const flYawDelta = Math.atan2(Math.sin(targetFreeLookYaw - freeLookYaw), Math.cos(targetFreeLookYaw - freeLookYaw));
+          freeLookYaw = Math.atan2(Math.sin(freeLookYaw + flYawDelta * aimFactor), Math.cos(freeLookYaw + flYawDelta * aimFactor));
+          freeLookPitch = THREE.MathUtils.lerp(freeLookPitch, targetFreeLookPitch, aimFactor);
+        } else {
+          freeLookYaw = targetFreeLookYaw = aimYaw;
+          freeLookPitch = targetFreeLookPitch = aimPitch;
+        }
 
         const clientAlive = INFANTRY_ENABLED
           ? Boolean(localInfantry && localInfantry.alive)
           : player.isPlayer && player.alive;
-        if (clientAlive && !winner) {
+        if (playerInPlane && playerPlane && !winner) {
+          for (const t of tanks) t.stepRemoteVisual(dt, false);
+          for (const inf of infantryList) inf.stepRemoteVisual(dt);
+          if (playerPlane.alive) {
+            const throttleDelta = inputActive ? Number(isPressed('KeyW')) - Number(isPressed('KeyS')) : 0;
+            const manualRoll = inputActive ? Number(isPressed('KeyD')) - Number(isPressed('KeyA')) : 0;
+            const wep = inputActive && isPressed('KeyW') && (isPressed('ShiftLeft') || isPressed('ShiftRight') || playerPlane.throttle >= 0.99);
+            getLookDir(lookDirVec);
+            const crashed = playerPlane.step(
+              dt,
+              { aimDir: lookDirVec, throttleDelta, manualRoll, wep },
+              battlefield.queryColliders(playerPlane.position.x, playerPlane.position.z, 24),
+            );
+            if (crashed) {
+              shots.spawnExplosion(playerPlane.position);
+              craters?.spawn(playerPlane.position, 1.15);
+              const pTpl = planeTemplates[playerPlane.spec.id];
+              if (pTpl) {
+                wrecks.spawnPlaneWreck(
+                  pTpl.scene,
+                  playerPlane.position,
+                  playerPlane.quaternion,
+                  playerPlane.velocity,
+                  playerPlane.spec.scale,
+                  1.0,
+                );
+              }
+              sound.playExplosion(0.85, 0, 0);
+              sound.setPlaneGunFiring(null);
+              sound.updatePlaneEngine(false, 0, 0);
+              playerDeathElapsed = 0;
+              planeRespawnTimer = PLANE_RESPAWN_SECONDS;
+              flushClientInput(true);
+            } else {
+              if (playerPlane.lastScrapeDamage > 0) {
+                sound.playHit(0.26, true, 0, 0);
+                recoilShake = Math.min(0.24, recoilShake + 0.09);
+              }
+              currentSpeedKmh = playerPlane.getSpeedKmh();
+              const spdNorm = playerPlane.getSpeedKmh() / playerPlane.spec.wepSpeedKmh;
+              sound.updatePlaneEngine(true, playerPlane.throttle, spdNorm);
+              if (inputActive && fireHeld) {
+                const fired = playerPlane.tryFire();
+                if (fired) {
+                  shots.fire(
+                    fired.origin,
+                    fired.direction,
+                    fired.muzzleSpeed,
+                    playerPlane.id,
+                    playerPlane.faction,
+                    fired.isAutocannon ? fired.damageGround : fired.damageAir,
+                    fired.isTracer,
+                    true,
+                    fired.isAutocannon ? 'he' : 'ap',
+                    fired.shooterVelocity,
+                    fired.isAutocannon,
+                    fired.isAutocannon ? 0.18 : 0,
+                  );
+                  recoilShake = Math.min(0.35, recoilShake + (fired.isAutocannon ? 0.12 : 0.04));
+                }
+                const firingOk = playerPlane.activeWeapon === 'mg'
+                  ? !playerPlane.mgOverheated
+                  : (!playerPlane.cannonOverheated && playerPlane.cannonReloadLeft <= 0 && playerPlane.cannonAmmo > 0);
+                sound.setPlaneGunFiring(firingOk ? playerPlane.activeWeapon : null);
+              } else {
+                sound.setPlaneGunFiring(null);
+              }
+              updateFov();
+              frameCamera(1 - Math.exp(-14 * dt), dt);
+              camera.updateMatrixWorld();
+              evaluatePlaneAim();
+            }
+          } else {
+            fireHeld = false;
+            sound.setPlaneGunFiring(null);
+            sound.updatePlaneEngine(false, 0, 0);
+            currentSpeedKmh = 0;
+            playerDeathElapsed += dt;
+            planeRespawnTimer = getPlayerRespawnRemaining(nextSpawnVehicle);
+            if (planeRespawnTimer <= 0) {
+              if (isPlaneId(nextSpawnVehicle)) {
+                activatePlayerAsPlane(nextSpawnVehicle);
+              } else {
+                activatePlayerAsTank(nextSpawnVehicle);
+                flushClientInput(true);
+              }
+            }
+            frameCamera(1 - Math.exp(-8 * dt), dt);
+            camera.updateMatrixWorld();
+          }
+        } else if (clientAlive && !winner) {
           const moveFwd = inputActive ? Number(isPressed('KeyW')) - Number(isPressed('KeyS')) : 0;
           const moveStrafe = inputActive ? Number(isPressed('KeyD')) - Number(isPressed('KeyA')) : 0;
           if ((moveFwd !== 0 || moveStrafe !== 0) && repairTotal > 0) {
@@ -3639,6 +3837,10 @@ export function createCompactField({
           camera.updateMatrixWorld();
         }
 
+        for (const pl of planes) {
+          if (pl !== playerPlane) pl.stepRemoteVisual(dt);
+        }
+
         shots.update(
           dt,
           tanks,
@@ -3657,6 +3859,8 @@ export function createCompactField({
           },
           battlefield.testSoftObstacleSegment,
           infantryList,
+          undefined,
+          planes,
         );
 
         clientInputTimer += dt;
@@ -3782,6 +3986,26 @@ export function createCompactField({
                   fired.isAutocannon,
                   fired.isAutocannon ? 0.18 : 0,
                 );
+                if (networkRole === 'host') {
+                  onHostShotFired?.({
+                    type: 'shot_fired',
+                    tankId: playerPlane.id,
+                    faction: playerPlane.faction,
+                    specId: player.spec.id,
+                    ox: fired.origin.x,
+                    oy: fired.origin.y,
+                    oz: fired.origin.z,
+                    dx: fired.direction.x,
+                    dy: fired.direction.y,
+                    dz: fired.direction.z,
+                    muzzleSpeed: fired.muzzleSpeed,
+                    damage: fired.isAutocannon ? fired.damageGround : fired.damageAir,
+                    isTracer: fired.isTracer,
+                    isAutocannon: fired.isAutocannon,
+                    planeWeapon: playerPlane.activeWeapon,
+                    shellType: fired.isAutocannon ? 'he' : 'ap',
+                  });
+                }
                 recoilShake = Math.min(0.35, recoilShake + (fired.isAutocannon ? 0.12 : 0.04));
               }
               const firingOk = playerPlane.activeWeapon === 'mg'
@@ -3990,6 +4214,134 @@ export function createCompactField({
       }
       }
 
+      // 1a. Remote human planes on Host (clients flying fighter planes)
+      if (networkRole === 'host') {
+        for (const [peerId, input] of remoteInputs.entries()) {
+          const slot = slots.find((s) => s.peerId === peerId);
+          if (!slot) continue;
+          const ps = input.planeState;
+          if (ps?.active) {
+            const tpl = planeTemplates[ps.planeId];
+            if (!tpl) continue;
+            let rp = remoteHumanPlanes.get(peerId);
+            if (!rp || rp.spec.id !== ps.planeId) {
+              if (rp) {
+                const idx = planes.indexOf(rp);
+                if (idx >= 0) planes.splice(idx, 1);
+                rp.dispose();
+              }
+              rp = new PlaneActor(
+                `${slot.tankId}-plane`,
+                PLANE_SPECS[ps.planeId],
+                tpl,
+                slot.name,
+                false,
+                slot.slotIndex,
+              );
+              rp.peerId = peerId;
+              rp.attachToScene(scene);
+              planes.push(rp);
+              remoteHumanPlanes.set(peerId, rp);
+              rp.hp = rp.maxHp;
+              syncMarkerVisibility();
+            }
+            const groundTank = tanks.find((t) => t.id === slot.tankId);
+            if (groundTank && groundTank.alive) {
+              groundTank.alive = false;
+              groundTank.root.visible = false;
+              groundTank.occupiedBy = null;
+              groundTank.respawnTimer = 0;
+            }
+            const incomingSpawnSeq = ps.spawnSeq ?? 0;
+            const prevSpawnSeq = remotePlaneSpawnSeqs.get(peerId) ?? -1;
+            const isNewSortie = incomingSpawnSeq > prevSpawnSeq;
+            if (!rp.alive && !isNewSortie) {
+              // Host already shot down this sortie; wait until client spawns a new sortie
+              continue;
+            }
+            if (isNewSortie) {
+              remotePlaneSpawnSeqs.set(peerId, incomingSpawnSeq);
+              rp.hp = rp.maxHp;
+            }
+            rp.applyNetworkSnapshot(
+              {
+                id: rp.id,
+                specId: ps.planeId,
+                faction: rp.faction,
+                driverName: slot.name,
+                peerId,
+                alive: true,
+                hp: rp.hp,
+                x: ps.x,
+                y: ps.y,
+                z: ps.z,
+                qx: ps.qx,
+                qy: ps.qy,
+                qz: ps.qz,
+                qw: ps.qw,
+                vx: ps.vx,
+                vy: ps.vy,
+                vz: ps.vz,
+                speed: ps.speed,
+                throttle: ps.throttle,
+                kills: rp.kills,
+                deaths: rp.deaths,
+              },
+              false,
+            );
+            rp.stepRemoteVisual(dt);
+            enforceAirQuotaForFaction(rp.faction);
+            if (ps.firingSlot) {
+              const fired = rp.tryFire(ps.firingSlot);
+              if (fired) {
+                shots.fire(
+                  fired.origin,
+                  fired.direction,
+                  fired.muzzleSpeed,
+                  rp.id,
+                  rp.faction,
+                  fired.isAutocannon ? fired.damageGround : fired.damageAir,
+                  fired.isTracer,
+                  false,
+                  fired.isAutocannon ? 'he' : 'ap',
+                  fired.shooterVelocity,
+                  fired.isAutocannon,
+                  fired.isAutocannon ? 0.18 : 0,
+                );
+                onHostShotFired?.({
+                  type: 'shot_fired',
+                  tankId: rp.id,
+                  faction: rp.faction,
+                  specId: slot.specId ?? (rp.faction === 'soviet' ? 't34' : 'tiger1'),
+                  ox: fired.origin.x,
+                  oy: fired.origin.y,
+                  oz: fired.origin.z,
+                  dx: fired.direction.x,
+                  dy: fired.direction.y,
+                  dz: fired.direction.z,
+                  muzzleSpeed: fired.muzzleSpeed,
+                  damage: fired.isAutocannon ? fired.damageGround : fired.damageAir,
+                  isTracer: fired.isTracer,
+                  isAutocannon: fired.isAutocannon,
+                  planeWeapon: ps.firingSlot,
+                  shellType: fired.isAutocannon ? 'he' : 'ap',
+                });
+                const sp = getSpatialAudio(rp.position);
+                sound.playRemotePlaneGun(ps.firingSlot, sp.distance, sp.pan);
+              }
+            }
+          } else {
+            const rp = remoteHumanPlanes.get(peerId);
+            if (rp && rp.alive) {
+              rp.deactivate();
+              if (countActiveFactionPlanes(rp.faction) < getAirQuota()) {
+                aiPlaneTakeoverTimers[rp.faction] = 15;
+              }
+            }
+          }
+        }
+      }
+
       // 1b. AI Planes step + 15s auto-takeover if player switched from plane to tank
       {
         const airQuota = getAirQuota();
@@ -4023,7 +4375,7 @@ export function createCompactField({
           })),
         ];
         for (const pl of planes) {
-          if (pl === playerPlane) continue;
+          if (pl === playerPlane || pl.peerId !== null) continue;
           if (!pl.alive) {
             pl.stepEffects(dt);
             if (pl.respawnTimer > 0) {
@@ -4066,6 +4418,26 @@ export function createCompactField({
                 fired.shooterVelocity,
                 fired.isAutocannon,
               );
+              if (networkRole === 'host') {
+                onHostShotFired?.({
+                  type: 'shot_fired',
+                  tankId: pl.id,
+                  faction: pl.faction,
+                  specId: pl.faction === 'soviet' ? 't34' : 'tiger1',
+                  ox: fired.origin.x,
+                  oy: fired.origin.y,
+                  oz: fired.origin.z,
+                  dx: fired.direction.x,
+                  dy: fired.direction.y,
+                  dz: fired.direction.z,
+                  muzzleSpeed: fired.muzzleSpeed,
+                  damage: fired.isAutocannon ? fired.damageGround : fired.damageAir,
+                  isTracer: fired.isTracer,
+                  isAutocannon: fired.isAutocannon,
+                  planeWeapon: decision.fireSlot,
+                  shellType: fired.isAutocannon ? 'he' : 'ap',
+                });
+              }
               const sp = getSpatialAudio(pl.position);
               sound.playRemotePlaneGun(decision.fireSlot, sp.distance, sp.pan);
             }
@@ -4664,6 +5036,7 @@ export function createCompactField({
           ackInputSeqs,
           tanks: tanks.map((t) => t.exportSnapshot()),
           infantry: infantryList.map((inf) => inf.exportSnapshot(false)),
+          planes: planes.map((p) => p.exportSnapshot()),
           domination: domination.snapshot(),
         });
       }
@@ -5055,10 +5428,23 @@ export function createCompactField({
 
     for (const tSnap of packet.tanks) {
       const tank = tanks.find((t) => t.id === tSnap.id);
-      if (tank) tank.applyNetworkSnapshot(tSnap, true);
+      if (tank) {
+        if (playerInPlane && tank === player) {
+          tank.alive = false;
+          tank.root.visible = false;
+        } else {
+          tank.applyNetworkSnapshot(tSnap, true);
+        }
+      }
     }
     if (packet.infantry) {
       syncInfantryFromSnapshots(packet.infantry);
+    }
+    if (packet.planes) {
+      syncPlanesFromSnapshots(packet.planes, true);
+    }
+    if (playerInPlane && playerPlane && playerPlane.alive && networkRole === 'client') {
+      flushClientInput(true);
     }
 
     domination.applySnapshot(packet.domination);
@@ -5726,6 +6112,18 @@ export function createCompactField({
       remoteInputs.delete(peerId);
       remoteRuntime.delete(peerId);
       hostLossTrackers.delete(peerId);
+      const leavingPlane = remoteHumanPlanes.get(peerId);
+      if (leavingPlane) {
+        leavingPlane.deactivate();
+        const pIdx = planes.indexOf(leavingPlane);
+        if (pIdx >= 0) planes.splice(pIdx, 1);
+        leavingPlane.dispose();
+        remoteHumanPlanes.delete(peerId);
+        remotePlaneSpawnSeqs.delete(peerId);
+        if (countActiveFactionPlanes(leavingPlane.faction) < getAirQuota()) {
+          aiPlaneTakeoverTimers[leavingPlane.faction] = 15;
+        }
+      }
 
       const infIdx = infantryList.findIndex((inf) => inf.peerId === peerId || inf.id === `inf-${peerId}`);
       const removedInf = infIdx >= 0 ? infantryList.splice(infIdx, 1)[0] : undefined;
@@ -5770,6 +6168,11 @@ export function createCompactField({
       for (const tSnap of packet.tanks) {
         const tank = tanks.find((t) => t.id === tSnap.id);
         if (!tank) continue;
+        if (playerInPlane && tank === player) {
+          tank.alive = false;
+          tank.root.visible = false;
+          continue;
+        }
         const ownsDriverSeat = INFANTRY_ENABLED ? localInfantry?.inVehicleId === tank.id : tank.isPlayer;
         const isMyDrivenTank = ownsDriverSeat && tank.alive && tSnap.alive;
         if (isMyDrivenTank) {
@@ -5851,12 +6254,16 @@ export function createCompactField({
           if (driven) player = driven;
         }
       }
+      if (packet.planes) {
+        syncPlanesFromSnapshots(packet.planes, false);
+      }
       domination.applySnapshot(packet.domination);
     },
     applyRemoteShot(packet: ShotFiredPacket) {
       if (networkRole !== 'client' || tanks.length === 0) return;
       // Local player already fired optimistically on trigger pull
       if (player && packet.tankId === player.id) return;
+      if (playerPlane && packet.tankId === playerPlane.id) return;
       const shooter = tanks.find((t) => t.id === packet.tankId);
       if (shooter && !packet.isTracer) {
         shooter.triggerRecoil(0.95);
@@ -5864,9 +6271,14 @@ export function createCompactField({
       }
       const origin = new THREE.Vector3(packet.ox, packet.oy, packet.oz);
       const direction = new THREE.Vector3(packet.dx, packet.dy, packet.dz).normalize();
-      const remoteImpactScale = packet.isTracer ? 0 : getTankImpactScale(packet.specId, packet.shellType ?? 'ap');
-      shots.fire(origin, direction, packet.muzzleSpeed, packet.tankId, packet.faction, packet.damage, packet.isTracer, true, packet.shellType ?? 'ap', undefined, false, remoteImpactScale);
-      if (!packet.isTracer) {
+      const remoteImpactScale = packet.planeWeapon
+        ? (packet.isAutocannon ? 0.18 : 0)
+        : (packet.isTracer ? 0 : getTankImpactScale(packet.specId, packet.shellType ?? 'ap'));
+      shots.fire(origin, direction, packet.muzzleSpeed, packet.tankId, packet.faction, packet.damage, packet.isTracer, true, packet.shellType ?? 'ap', undefined, Boolean(packet.isAutocannon), remoteImpactScale);
+      if (packet.planeWeapon) {
+        const sp = getSpatialAudio(origin);
+        sound.playRemotePlaneGun(packet.planeWeapon, sp.distance, sp.pan);
+      } else if (!packet.isTracer) {
         const sp = getSpatialAudio(origin);
         sound.playFire(packet.specId, sp.distance, sp.pan);
       }
