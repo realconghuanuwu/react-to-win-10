@@ -37,13 +37,12 @@ export interface DominationSnapshot {
 export type IncomingDominationSnapshot = DominationSnapshot | Omit<DominationSnapshot, 'sovietScore' | 'germanyScore'>;
 
 const COLOR_NEUTRAL = new THREE.Color('#dfe4d2');
-const COLOR_SOVIET = new THREE.Color('#4fa3ff');
-const COLOR_GERMANY = new THREE.Color('#ff5d52');
+const COLOR_ALLY = new THREE.Color('#4fa3ff');
+const COLOR_ENEMY = new THREE.Color('#ff5d52');
 
-function ownerColor(owner: ZoneOwner): THREE.Color {
-  if (owner === 'soviet') return COLOR_SOVIET;
-  if (owner === 'germany') return COLOR_GERMANY;
-  return COLOR_NEUTRAL;
+function ownerColor(owner: ZoneOwner, playerFaction: Faction): THREE.Color {
+  if (owner === 'neutral') return COLOR_NEUTRAL;
+  return owner === playerFaction ? COLOR_ALLY : COLOR_ENEMY;
 }
 
 function makeFlagTexture(owner: ZoneOwner): THREE.CanvasTexture {
@@ -119,7 +118,7 @@ function makeLabelTexture(letter: string): THREE.CanvasTexture {
   return tex;
 }
 
-export function createDominationSystem(scene: THREE.Scene) {
+export function createDominationSystem(scene: THREE.Scene, playerFaction: Faction = 'soviet') {
   const group = new THREE.Group();
   scene.add(group);
   const flagTextures: Record<ZoneOwner, THREE.CanvasTexture> = {
@@ -220,7 +219,7 @@ export function createDominationSystem(scene: THREE.Scene) {
           }
         }
 
-        const col = ownerColor(zone.owner);
+        const col = ownerColor(zone.owner, playerFaction);
         visuals[i].ringMat.color.copy(col);
         if (visuals[i].flagMat.map !== flagTextures[zone.owner]) {
           visuals[i].flagMat.map = flagTextures[zone.owner];
@@ -280,7 +279,7 @@ export function createDominationSystem(scene: THREE.Scene) {
         zones[i].owner = incoming.owner;
         zones[i].progress = incoming.progress;
         zones[i].contested = incoming.contested;
-        const col = ownerColor(zones[i].owner);
+        const col = ownerColor(zones[i].owner, playerFaction);
         visuals[i].ringMat.color.copy(col);
         if (visuals[i].flagMat.map !== flagTextures[zones[i].owner]) {
           visuals[i].flagMat.map = flagTextures[zones[i].owner];

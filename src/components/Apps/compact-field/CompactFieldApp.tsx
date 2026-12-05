@@ -14,8 +14,11 @@ import { formatKdaRatio, resolveValorantRank } from './rankSystem';
 import {
   createCompactField,
   DEFAULT_FPS_LIMIT,
+  DEFAULT_TEAM_SIZE,
   FPS_LIMITS,
+  getPlaneQuotaForTeamSize,
   INFANTRY_ENABLED,
+  TEAM_SIZE_OPTIONS,
   type BattleSlot,
   type DebugEnemyMode,
   type Faction,
@@ -24,6 +27,7 @@ import {
   type MapMode,
   type MatchHudSnapshot,
   type NetworkRole,
+  type TeamSize,
   type ViewMode,
 } from './compactFieldEngine';
 import { DeltaForceReticle } from './DeltaForceReticle';
@@ -206,7 +210,7 @@ const FACTION_CARDS: ReadonlyArray<{
       firepower: 68,
       hp: 46,
       hpLabel: '560',
-      dmgLabel: '38/hit',
+      dmgLabel: '46/hit',
       speed: 100,
       speedLabel: '420 km/h',
       reload: 86,
@@ -271,7 +275,7 @@ const FACTION_CARDS: ReadonlyArray<{
       firepower: 66,
       hp: 42,
       hpLabel: '520',
-      dmgLabel: '42/hit',
+      dmgLabel: '50/hit',
       speed: 100,
       speedLabel: '405 km/h',
       reload: 84,
@@ -363,6 +367,19 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
 
   const [menuScreen, setMenuScreen] = useState<MenuScreen>('main');
   const [hangarMode, setHangarMode] = useState<HangarMode>('single');
+  const [teamSize, setTeamSize] = useState<TeamSize>(() => {
+    try {
+      const saved = Number(window.localStorage.getItem('compact-field:team-size'));
+      if ((TEAM_SIZE_OPTIONS as readonly number[]).includes(saved)) return saved as TeamSize;
+    } catch { /* ignore */ }
+    return DEFAULT_TEAM_SIZE;
+  });
+  const handleSelectTeamSize = useCallback((size: TeamSize) => {
+    setTeamSize(size);
+    try {
+      window.localStorage.setItem('compact-field:team-size', String(size));
+    } catch { /* ignore */ }
+  }, []);
   const [mapMode, setMapMode] = useState<MapMode>('domination');
   const [isMultiplayer, setIsMultiplayer] = useState(false);
   const [debugConsoleOpen, setDebugConsoleOpen] = useState(false);
@@ -386,6 +403,7 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
   const [selectedPlaneId, setSelectedPlaneId] = useState<PlaneId | null>(null);
   const [tankSelectorOpen, setTankSelectorOpen] = useState(false);
   const [tankNationFilter, setTankNationFilter] = useState<'all' | Faction>('all');
+  const [vehicleTypeFilter, setVehicleTypeFilter] = useState<'all' | 'tank' | 'plane'>('all');
   const [tankPaints, setTankPaints] = useState<Record<TankId, TankPaint>>(() => ({
     t34: loadTankPaint('t34'),
     is2: loadTankPaint('is2'),
@@ -440,6 +458,7 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
     peerId: string | null;
     slots: BattleSlot[];
     fullSync: FullSyncPacket | null;
+    teamSize?: TeamSize;
   }>({
     networkRole: 'offline',
     peerId: null,
@@ -460,11 +479,14 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
     peerTanks: ReadonlyMap<string, TankId>,
     hostPeerId: string,
     hostTankId: TankId,
+    matchTeamSize: number,
   ): BattleSlot[] => {
+    const planeQuota = getPlaneQuotaForTeamSize(matchTeamSize);
+    const tanksPerTeam = Math.max(1, matchTeamSize - planeQuota);
     const slots: BattleSlot[] = [];
     for (const team of ['soviet', 'germany'] as const) {
       const humans = peersList.filter((peer) => (peer.team ?? 'soviet') === team);
-      const teamSlots = Array.from({ length: 6 }, (_, index): BattleSlot => {
+      const teamSlots = Array.from({ length: tanksPerTeam }, (_, index): BattleSlot => {
         const specId = getBattleTankId(team, index);
         return {
           slotIndex: index,
@@ -494,16 +516,21 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
     return slots;
   };
 
+  const normalizeTeamSize = (raw: number): TeamSize =>
+    ((TEAM_SIZE_OPTIONS as readonly number[]).includes(raw) ? raw : DEFAULT_TEAM_SIZE) as TeamSize;
+
   const rtc = useCompactFieldMultiplayer({
     onHostMatchStart: (myPeerId, myFaction, peersList, peerTanks) => {
       pendingSyncPeersRef.current.clear();
       engineReadyRef.current = false;
-      const initialSlots = buildInitialSlots(peersList, peerTanks, myPeerId, selectedTankId);
+      const roomSize = normalizeTeamSize(rtcRef.current.roomTeamSize);
+      const initialSlots = buildInitialSlots(peersList, peerTanks, myPeerId, selectedTankId, roomSize);
       mpSessionRef.current = {
         networkRole: 'host',
         peerId: myPeerId,
         slots: initialSlots,
         fullSync: null,
+        teamSize: roomSize,
       };
       setFaction(myFaction);
       setMapMode('domination');
@@ -523,11 +550,13 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
     },
     onMatchStarted: (snapshot, myPeerId, myFaction) => {
       engineReadyRef.current = false;
+      const roomSize = normalizeTeamSize(rtcRef.current.roomTeamSize);
       mpSessionRef.current = {
         networkRole: 'client',
         peerId: myPeerId,
         slots: snapshot.slots,
         fullSync: snapshot,
+        teamSize: roomSize,
       };
       setFaction(myFaction);
       setMapMode('domination');
@@ -670,6 +699,7 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
     touchAim.current = null;
     touchKeys.current.clear();
     keyboard.current.clear();
+    game.current?.setFreeLook(false);
     if (scoreboardKeys.current.size) {
       scoreboardKeys.current.clear();
       setShowScoreboard(false);
@@ -815,6 +845,7 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
       faction,
       playerTankId: selectedTankId,
       playerPlaneId: selectedPlaneId,
+      teamSize: mp.networkRole === 'offline' ? teamSize : (mp.teamSize ?? teamSize),
       tankPaints,
       roomPaintSeed: rtcRef.current.roomCode ?? undefined,
       fpsLimit: fpsLimitRef.current,
@@ -874,8 +905,15 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
 
     window.addEventListener('keydown', (event) => {
       const target = event.target;
-      if (!loaded || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey ||
+      if (!loaded || event.defaultPrevented || event.ctrlKey || event.metaKey ||
         (target instanceof HTMLElement && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)))) return;
+      if (event.code === 'AltLeft' || event.code === 'AltRight') {
+        if (isActive()) {
+          event.preventDefault();
+          if (!event.repeat) game.current?.setFreeLook(true);
+        }
+        return;
+      }
       if (event.code === 'Escape' && !event.repeat) {
         if (chatOpenRef.current) {
           event.preventDefault();
@@ -1113,6 +1151,9 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
     }, options);
 
     window.addEventListener('keyup', (event) => {
+      if (event.code === 'AltLeft' || event.code === 'AltRight') {
+        game.current?.setFreeLook(false);
+      }
       if (scoreboardKeys.current.delete(event.code) && !scoreboardKeys.current.size) {
         setShowScoreboard(false);
       }
@@ -1142,7 +1183,7 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
       game.current?.dispose();
       game.current = undefined;
     };
-  }, [attempt, faction, mapMode, started, tankPaints, windowId]);
+  }, [attempt, faction, mapMode, started, tankPaints, teamSize, windowId]);
 
   const isInfantryMode = hud?.player.mode === 'infantry';
   const isPlaneMode = hud?.player.mode === 'plane';
@@ -1490,23 +1531,34 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
           </div>
         )}
 
-        {/* Top-Center: Sector Objectives Strip */}
-        {started && hud && (
+        {/* Top-Center: Sector Objectives Strip (Ally ALWAYS left/blue, Enemy ALWAYS right/red) */}
+        {started && hud && (() => {
+          const allyScore = faction === 'soviet' ? hud.domination.sovietScore : hud.domination.germanyScore;
+          const enemyScore = faction === 'soviet' ? hud.domination.germanyScore : hud.domination.sovietScore;
+          const allyTag = faction === 'soviet' ? 'SU' : 'DE';
+          const enemyTag = faction === 'soviet' ? 'DE' : 'SU';
+          const allyName = faction === 'soviet' ? 'Soviet' : 'Germany';
+          const enemyName = faction === 'soviet' ? 'Germany' : 'Soviet';
+          return (
           <div className="battle-topbar">
             <div className="battle-topbar-row">
-              <div className="topbar-team soviet" title="Soviet score">
-                <span className="topbar-team-tag">SU</span>
-                <b>{hud.domination.sovietScore}</b>
+              <div className="topbar-team soviet" title={`${allyName} (Ally) score`}>
+                <span className="topbar-team-tag">{allyTag}</span>
+                <b>{allyScore}</b>
                 <div className="topbar-score-track">
-                  <i style={{ width: `${(hud.domination.sovietScore / DOMINATION_SCORE_LIMIT) * 100}%` }} />
+                  <i style={{ width: `${(allyScore / DOMINATION_SCORE_LIMIT) * 100}%` }} />
                 </div>
               </div>
 
               <div className="capture-strip" aria-label="Capture point status">
-                {hud.domination.zones.map((z) => (
+                {hud.domination.zones.map((z) => {
+                  const ownerCls = z.owner === 'neutral'
+                    ? 'owner-neutral'
+                    : z.owner === faction ? 'owner-soviet' : 'owner-germany';
+                  return (
                   <div
                     key={z.id}
-                    className={`cap-badge owner-${z.owner}${z.contested ? ' contested' : ''}`}
+                    className={`cap-badge ${ownerCls}${z.contested ? ' contested' : ''}`}
                     title={`Capture point ${z.id}: ${z.owner}`}
                   >
                     <span>{z.id}</span>
@@ -1514,15 +1566,16 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
                       <i style={{ width: `${Math.abs(z.progress)}%` }} />
                     </div>
                   </div>
-                ))}
+                  );
+                })}
               </div>
 
-              <div className="topbar-team germany" title="Germany score">
+              <div className="topbar-team germany" title={`${enemyName} (Enemy) score`}>
                 <div className="topbar-score-track">
-                  <i style={{ width: `${(hud.domination.germanyScore / DOMINATION_SCORE_LIMIT) * 100}%` }} />
+                  <i style={{ width: `${(enemyScore / DOMINATION_SCORE_LIMIT) * 100}%` }} />
                 </div>
-                <b>{hud.domination.germanyScore}</b>
-                <span className="topbar-team-tag">DE</span>
+                <b>{enemyScore}</b>
+                <span className="topbar-team-tag">{enemyTag}</span>
               </div>
             </div>
 
@@ -1537,7 +1590,8 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
               </div>
             )}
           </div>
-        )}
+          );
+        })()}
 
         {/* Top-Right: Telemetry Strip + Kill Feed */}
         {started && (
@@ -1606,7 +1660,11 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
             <div className="loading-backdrop-grid" aria-hidden="true" />
             <div className="loading-center">
               <span className="loading-eyebrow">
-                {mapMode === 'debug' ? 'TEST RANGE' : isMultiplayer ? '6V6 ONLINE DOMINATION' : '4V4 DOMINATION'}
+                {mapMode === 'debug'
+                  ? 'TEST RANGE'
+                  : isMultiplayer
+                    ? `${mpSessionRef.current.teamSize ?? teamSize}V${mpSessionRef.current.teamSize ?? teamSize} ONLINE DOMINATION`
+                    : `${teamSize}V${teamSize} DOMINATION`}
               </span>
               <h2>COMPACT FIELD</h2>
               <p className="loading-sub">
@@ -1702,7 +1760,7 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
                       setMenuScreen('main');
                     }}
                   >
-                    4v4 AI
+                    {teamSize}v{teamSize} AI
                   </button>
                   <button
                     type="button"
@@ -1713,7 +1771,7 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
                       setMenuScreen('multiplayer');
                     }}
                   >
-                    6v6 ONLINE
+                    {teamSize}v{teamSize} ONLINE
                   </button>
                   {canUseDebugMap && (
                     <button
@@ -1729,6 +1787,26 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
                     </button>
                   )}
                 </div>
+                {hangarMode !== 'debug' && (
+                  <div className="hangar-size-switch" role="group" aria-label="Team size">
+                    {TEAM_SIZE_OPTIONS.map((size) => {
+                      const airCount = getPlaneQuotaForTeamSize(size);
+                      const tankCount = size - airCount;
+                      return (
+                        <button
+                          key={size}
+                          type="button"
+                          className={`hangar-size-btn${teamSize === size ? ' active' : ''}`}
+                          aria-pressed={teamSize === size}
+                          title={`${tankCount} Tanks + ${airCount} Plane${airCount > 1 ? 's' : ''} / team`}
+                          onClick={() => handleSelectTeamSize(size)}
+                        >
+                          {size}v{size}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
 
               <div className="hangar-top-actions">
@@ -1873,6 +1951,26 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
                           </button>
                         );
                       })}
+                      <span className="hangar-filter-divider" aria-hidden="true" />
+                      {(['tank', 'plane'] as const).map((kind) => {
+                        const count = FACTION_CARDS.filter((c) =>
+                          (tankNationFilter === 'all' || c.id === tankNationFilter)
+                          && (kind === 'plane' ? Boolean(c.planeId) : !c.planeId),
+                        ).length;
+                        const active = vehicleTypeFilter === kind;
+                        return (
+                          <button
+                            key={kind}
+                            type="button"
+                            role="tab"
+                            aria-selected={active}
+                            className={`hangar-nation-tab${active ? ' active' : ''}`}
+                            onClick={() => setVehicleTypeFilter((prev) => (prev === kind ? 'all' : kind))}
+                          >
+                            {kind === 'tank' ? 'Tank' : 'Plane'} <span>{count}</span>
+                          </button>
+                        );
+                      })}
                     </div>
                     <button
                       type="button"
@@ -1888,7 +1986,11 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
                     </button>
                   </div>
                   <div className="hangar-carousel-grid" role="group" aria-label="Vehicle list">
-                    {FACTION_CARDS.filter((card) => tankNationFilter === 'all' || card.id === tankNationFilter).map((card) => {
+                    {FACTION_CARDS
+                      .filter((card) => tankNationFilter === 'all' || card.id === tankNationFilter)
+                      .filter((card) => vehicleTypeFilter === 'all' || (vehicleTypeFilter === 'plane' ? Boolean(card.planeId) : !card.planeId))
+                      .sort((a, b) => Number(Boolean(a.planeId)) - Number(Boolean(b.planeId)))
+                      .map((card) => {
                       const planeSpec = card.planeId ? PLANE_SPECS[card.planeId] : null;
                       const spec = TANK_SPECS[card.tankId];
                       const isSelected = planeSpec
@@ -1959,6 +2061,8 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
                     roomName={rtc.roomName}
                     visibility={rtc.visibility}
                     roomStatus={rtc.roomStatus}
+                    roomTeamSize={rtc.roomTeamSize}
+                    defaultTeamSize={teamSize}
                     myPeerId={rtc.myPeerId}
                     isHost={rtc.isHost}
                     myTeam={rtc.myTeam}
@@ -1979,6 +2083,7 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
                     }}
                     onCreateRoom={(options) => {
                       rtc.setLocalTankId(selectedTankId);
+                      handleSelectTeamSize(options.teamSize);
                       return rtc.createRoom({ ...options, prefersPuma: selectedTankId === 'puma' });
                     }}
                     onJoinRoom={(code, team) => {
@@ -2563,6 +2668,8 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
                   const vehicleId = card.planeId ?? card.tankId;
                   const active = hud.player.nextSpawnVehicle === vehicleId;
                   const label = card.planeId ? PLANE_SPECS[card.planeId].label : TANK_SPECS[card.tankId].label;
+                  const cdLeft = Math.ceil(card.planeId ? hud.player.planeRespawnLeft : hud.player.tankRespawnLeft);
+                  const roleTag = card.planeId ? 'AIR' : TANK_CLASS_LABELS[TANK_SPECS[card.tankId].tankClass].replace(' Tank', '').toUpperCase();
                   return (
                     <button
                       key={vehicleId}
@@ -2571,7 +2678,7 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
                       onClick={() => game.current?.setNextSpawnVehicle(vehicleId)}
                     >
                       <strong><kbd>{idx + 1}</kbd> {label}</strong>
-                      <span>{card.planeId ? 'AIR SPAWN' : TANK_CLASS_LABELS[TANK_SPECS[card.tankId].tankClass].replace(' Tank', '').toUpperCase()}</span>
+                      <span>{roleTag} · {cdLeft > 0 ? `${cdLeft}s` : 'READY'}</span>
                     </button>
                   );
                 })}

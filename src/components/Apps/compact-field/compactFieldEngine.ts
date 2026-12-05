@@ -30,6 +30,7 @@ import { createRangeShots, COAX_MUZZLE_SPEED, getTankImpactScale, predictNearbyP
 import {
   AIRSPACE_SOFT_BOUND,
   isPlaneId,
+  PLANE_RESPAWN_SECONDS,
   PLANE_SPECS,
   PlaneActor,
   type PlaneId,
@@ -266,6 +267,8 @@ export interface MatchHudSnapshot {
     reloadSeconds: number;
     alive: boolean;
     respawnTimer: number;
+    tankRespawnLeft: number;
+    planeRespawnLeft: number;
     kills: number;
     deaths: number;
     assists: number;
@@ -326,11 +329,20 @@ export interface MatchHudSnapshot {
   };
 }
 
+export const TEAM_SIZE_OPTIONS = [5, 6, 12, 24] as const;
+export type TeamSize = (typeof TEAM_SIZE_OPTIONS)[number];
+export const DEFAULT_TEAM_SIZE: TeamSize = 5;
+
+export function getPlaneQuotaForTeamSize(teamSize: number): number {
+  return Math.max(0, Math.floor(teamSize / 5));
+}
+
 interface FieldOptions {
   viewport: HTMLDivElement;
   faction: Faction;
   playerTankId?: TankId;
   playerPlaneId?: PlaneId | null;
+  teamSize?: TeamSize;
   tankPaints?: Readonly<Record<TankId, TankPaint>>;
   roomPaintSeed?: string;
   fpsLimit?: FpsLimit;
@@ -383,6 +395,7 @@ export function createCompactField({
   faction,
   playerTankId: requestedTankId,
   playerPlaneId: requestedPlaneId = null,
+  teamSize = DEFAULT_TEAM_SIZE,
   tankPaints,
   roomPaintSeed,
   fpsLimit = DEFAULT_FPS_LIMIT,
@@ -520,7 +533,7 @@ export function createCompactField({
     },
   });
   let craters: ReturnType<typeof createShellCraters> | undefined;
-  const domination = createDominationSystem(scene);
+  const domination = createDominationSystem(scene, faction);
   const shots = createRangeShots(scene);
   const wrecks = createTankWrecks(scene);
   wrecks.setSparkCount(graphics.wreckSparks);
@@ -549,6 +562,12 @@ export function createCompactField({
   let targetAimPitch = -0.04;
   let aimYaw = targetAimYaw;
   let aimPitch = targetAimPitch;
+  let freeLookActive = false;
+  let targetFreeLookYaw = targetAimYaw;
+  let targetFreeLookPitch = targetAimPitch;
+  let freeLookYaw = targetAimYaw;
+  let freeLookPitch = targetAimPitch;
+  const camLookDirVec = new THREE.Vector3();
   let viewMode: ViewMode = '3p';
   let zoomed = false;
   let zoomLevel: 2 | 4 | 8 = 2;
@@ -627,11 +646,53 @@ export function createCompactField({
   let tankTemplates: Record<TankId, GLTF> | null = null;
   const planes: PlaneActor[] = [];
   let playerPlane: PlaneActor | null = null;
-  let aiGermanPlane: PlaneActor | null = null;
-  let aiSovietPlane: PlaneActor | null = null;
+  const aiPlanesByFaction: Record<Faction, PlaneActor[]> = { soviet: [], germany: [] };
   let playerInPlane = false;
+
+  function getAirQuota(): number {
+    return networkRole !== 'client' && mapMode !== 'debug'
+      ? getPlaneQuotaForTeamSize(teamSize)
+      : 0;
+  }
+
+  function ensureAiPlanePool(fac: Faction, count: number): PlaneActor[] {
+    const pool = aiPlanesByFaction[fac];
+    const pId: PlaneId = fac === 'germany' ? 'bf109k4' : 'la11';
+    const tpl = planeTemplates[pId];
+    if (!tpl) return pool;
+    const spec = PLANE_SPECS[pId];
+    while (pool.length < count) {
+      const idx = pool.length;
+      const actor = new PlaneActor(
+        `${fac}-air-${idx}`,
+        spec,
+        tpl,
+        count === 1 ? `${spec.label} Ace` : `${spec.label} #${idx + 1}`,
+        false,
+        idx + 1,
+      );
+      actor.attachToScene(scene);
+      planes.push(actor);
+      pool.push(actor);
+    }
+    return pool;
+  }
+
+  function countActiveFactionPlanes(fac: Faction): number {
+    let total = playerInPlane && playerPlane?.faction === fac ? 1 : 0;
+    for (const pl of aiPlanesByFaction[fac]) {
+      if (pl.alive || pl.respawnTimer > 0) total += 1;
+    }
+    return total;
+  }
   let planeRespawnTimer = 0;
+  let playerDeathElapsed = 0;
   let nextSpawnVehicle: SelectableVehicleId = requestedPlaneId ?? requestedTankId ?? (faction === 'soviet' ? 't34' : 'tiger1');
+
+  function getPlayerRespawnRemaining(vehicleId: SelectableVehicleId = nextSpawnVehicle): number {
+    const req = isPlaneId(vehicleId) ? PLANE_RESPAWN_SECONDS : RESPAWN_SECONDS;
+    return Math.max(0, req - playerDeathElapsed);
+  }
   const planeCamUp = new THREE.Vector3(0, 1, 0);
   const planeForwardTmp = new THREE.Vector3();
   const planeUpTmp = new THREE.Vector3();
@@ -639,6 +700,7 @@ export function createCompactField({
   const planeLeadProj = new THREE.Vector3();
   const aiAaCooldowns = new Map<string, { cd: number; burstLeft: number }>();
   const planeFlybyState = new Map<string, { prevDist: number; cooldown: number }>();
+  const aiPlaneTakeoverTimers: Record<Faction, number> = { soviet: -1, germany: -1 };
   const aiAaLeadTmp = new THREE.Vector3();
   const aiAaDirTmp = new THREE.Vector3();
   let airTargetScreen: AimHudState['airTargetScreen'] = null;
@@ -949,7 +1011,23 @@ export function createCompactField({
     player.respawnTimer = 0;
     playerInPlane = true;
     planeRespawnTimer = 0;
+    playerDeathElapsed = 0;
     nextSpawnVehicle = planeId;
+    // Player claimed 1 air slot on this faction: keep total faction planes within quota
+    const airQuota = getAirQuota();
+    const maxAiForFaction = Math.max(0, airQuota - 1);
+    const factionAiPlanes = aiPlanesByFaction[spec.faction];
+    let activeAiCount = factionAiPlanes.filter((p) => p.alive || p.respawnTimer > 0).length;
+    for (let i = factionAiPlanes.length - 1; i >= 0 && activeAiCount > maxAiForFaction; i--) {
+      const candidate = factionAiPlanes[i];
+      if (candidate.alive || candidate.respawnTimer > 0) {
+        candidate.deactivate();
+        activeAiCount -= 1;
+      }
+    }
+    if (countActiveFactionPlanes(spec.faction) >= airQuota) {
+      aiPlaneTakeoverTimers[spec.faction] = -1;
+    }
     playerPlane.spawnMidAir(0);
     // Align camera aim with spawn heading: Germany spawns East flying West (-X => aimYaw=0); Soviet West flying East (+X => aimYaw=PI)
     targetAimYaw = aimYaw = spec.faction === 'germany' ? 0 : Math.PI;
@@ -970,12 +1048,20 @@ export function createCompactField({
 
   function activatePlayerAsTank(tankId: TankId) {
     if (!player) return;
+    const wasInPlane = playerInPlane;
     if (playerPlane) {
       playerPlane.deactivate();
     }
     playerInPlane = false;
     planeRespawnTimer = 0;
+    playerDeathElapsed = 0;
     nextSpawnVehicle = tankId;
+    // If player vacated a plane slot to drive a tank, schedule AI to take over the vacant slot after 15s
+    if (wasInPlane && networkRole !== 'client' && mapMode !== 'debug') {
+      if (countActiveFactionPlanes(player.faction) < getAirQuota()) {
+        aiPlaneTakeoverTimers[player.faction] = 15;
+      }
+    }
     if (tankId !== player.spec.id && tankTemplates?.[tankId]) {
       const idx = tanks.indexOf(player);
       const old = player;
@@ -1396,6 +1482,15 @@ export function createCompactField({
       .normalize();
   }
 
+  function getCameraLookDir(out: THREE.Vector3): THREE.Vector3 {
+    if (!freeLookActive) return getLookDir(out);
+    const effectivePitch = THREE.MathUtils.clamp(freeLookPitch, -1.35, 1.35);
+    const cosP = Math.cos(effectivePitch);
+    return out
+      .set(-Math.cos(freeLookYaw) * cosP, Math.sin(effectivePitch), Math.sin(freeLookYaw) * cosP)
+      .normalize();
+  }
+
   function frameCamera(blend: number, dt: number) {
     if (!player) return;
 
@@ -1406,15 +1501,16 @@ export function createCompactField({
     player.barrel.visible = true;
 
     getLookDir(lookDirVec);
+    getCameraLookDir(camLookDirVec);
     const shakeX = recoilShake > 0.001 ? Math.sin(performance.now() * 0.09) * recoilShake * 0.016 : 0;
     const shakeY = recoilShake > 0.001 ? Math.cos(performance.now() * 0.12) * recoilShake * 0.018 : 0;
 
     if (playerInPlane && playerPlane) {
       player.root.visible = false;
-      playerPlane.root.visible = playerPlane.alive && viewMode !== '1p' && !zoomed;
+      playerPlane.root.visible = playerPlane.alive && (freeLookActive || (viewMode !== '1p' && !zoomed));
       playerPlane.getForward(planeForwardTmp);
       playerPlane.getUp(planeUpTmp);
-      if (playerPlane.alive && (viewMode === '1p' || zoomed)) {
+      if (playerPlane.alive && !freeLookActive && (viewMode === '1p' || zoomed)) {
         const upBlend = dt > 0 ? 1 - Math.exp(-10 * dt) : 1;
         planeCamUp.lerp(planeUpTmp, upBlend).normalize();
         targetCamPos
@@ -1427,22 +1523,26 @@ export function createCompactField({
         camera.lookAt(lookTarget);
         return;
       }
-      // Delta Force-style dynamic 3rd-person chase cam that banks partially with the aircraft
-      const desiredUp = hullUpVec.copy(worldUpVec).lerp(planeUpTmp, playerPlane.alive ? 0.34 : 0).normalize();
+      // Delta Force-style dynamic 3rd-person chase cam (or 360° Free-Look orbit while holding Alt)
+      const desiredUp = hullUpVec.copy(worldUpVec).lerp(planeUpTmp, playerPlane.alive && !freeLookActive ? 0.34 : 0).normalize();
       const upBlend = dt > 0 ? 1 - Math.exp(-7 * dt) : 1;
       planeCamUp.lerp(desiredUp, upBlend).normalize();
-      const chaseDist = playerPlane.alive ? (playerPlane.throttle > 1.0 ? 8.4 : 7.6) : 12.0;
+      const chaseDist = playerPlane.alive ? (freeLookActive ? 9.2 : playerPlane.throttle > 1.0 ? 8.4 : 7.6) : 12.0;
       targetCamPos
         .copy(playerPlane.position)
-        .addScaledVector(lookDirVec, -chaseDist)
-        .addScaledVector(planeCamUp, 1.95)
+        .addScaledVector(camLookDirVec, -chaseDist)
+        .addScaledVector(planeCamUp, freeLookActive ? 1.2 : 1.95)
         .addScaledVector(worldUpVec, shakeY);
       const minCamY = getTerrainHeight(targetCamPos.x, targetCamPos.z) + 1.2;
       if (targetCamPos.y < minCamY) targetCamPos.y = minCamY;
       const posBlend = dt > 0 ? 1 - Math.exp(-14 * dt) : 1;
       camera.position.lerp(targetCamPos, posBlend);
       camera.up.copy(planeCamUp);
-      lookTarget.copy(playerPlane.position).addScaledVector(lookDirVec, 90);
+      if (freeLookActive) {
+        lookTarget.copy(playerPlane.position).addScaledVector(worldUpVec, 0.4);
+      } else {
+        lookTarget.copy(playerPlane.position).addScaledVector(camLookDirVec, 90);
+      }
       camera.lookAt(lookTarget);
       return;
     }
@@ -1476,7 +1576,7 @@ export function createCompactField({
       return;
     }
 
-    if (inTank && zoomed) {
+    if (inTank && zoomed && !freeLookActive) {
       // Hide local player geometry so gunner optics never clip turret/mantlet polygons
       player.root.visible = false;
       player.turret.getWorldPosition(turretPosition);
@@ -1487,7 +1587,7 @@ export function createCompactField({
       return;
     }
 
-    if (inTank && viewMode === '1p') {
+    if (inTank && viewMode === '1p' && !freeLookActive) {
       // Keep the main cannon out of the first-person view while using roof/rear/hull machine guns.
       player.barrel.visible = activeWeapon === 'cannon' || activeWeapon === 'turret_mg';
       const roofPos = activeWeapon === 'coax' ? player.getRoofMgWorldPosition(turretPosition) : null;
@@ -1546,14 +1646,14 @@ export function createCompactField({
     const focusPose = localInfantry && !localInfantry.alive ? localInfantry.pose : player.pose;
     const py = getTerrainHeight(focusPose.x, focusPose.z);
     pivotPos.set(focusPose.x, py + 1.05, focusPose.z);
-    targetCamPos.copy(pivotPos).addScaledVector(lookDirVec, -camDistance3p);
+    targetCamPos.copy(pivotPos).addScaledVector(camLookDirVec, -camDistance3p);
     targetCamPos.x += shakeX;
     targetCamPos.y += shakeY;
     const minCamY = getTerrainHeight(targetCamPos.x, targetCamPos.z) + 0.55;
     if (targetCamPos.y < minCamY) targetCamPos.y = minCamY;
 
     camera.position.lerp(targetCamPos, blend);
-    lookTarget.copy(camera.position).addScaledVector(lookDirVec, 100);
+    lookTarget.copy(camera.position).addScaledVector(camLookDirVec, 100);
     camera.lookAt(lookTarget);
   }
 
@@ -1587,6 +1687,7 @@ export function createCompactField({
   function stop() {
     clearInput();
     fireHeld = false;
+    freeLookActive = false;
     sound.setCoaxFiring(false);
     sound.setPlaneGunFiring(null);
     sound.updatePlaneEngine(false, 0, 0);
@@ -1620,9 +1721,9 @@ export function createCompactField({
     const myAlive = inPlane
       ? Boolean(playerPlane && playerPlane.alive)
       : (myInf ? myInf.alive : player.alive);
-    const myRespawn = inPlane
-      ? planeRespawnTimer
-      : (myInf ? myInf.respawnTimer : player.respawnTimer);
+    const myRespawn = myAlive ? 0 : getPlayerRespawnRemaining(nextSpawnVehicle);
+    const tankRespawnLeft = myAlive ? 0 : Math.max(0, RESPAWN_SECONDS - playerDeathElapsed);
+    const planeRespawnLeft = myAlive ? 0 : Math.max(0, PLANE_RESPAWN_SECONDS - playerDeathElapsed);
     const myKills = (myInf ? myInf.kills : player.kills) + (playerPlane?.kills ?? 0);
     const myDeaths = (myInf ? myInf.deaths : player.deaths) + (playerPlane?.deaths ?? 0);
     const myAssists = (myInf ? myInf.assists : player.assists) + (playerPlane?.assists ?? 0);
@@ -1815,13 +1916,15 @@ export function createCompactField({
         reloadSeconds: player.spec.reloadSeconds,
         alive: myAlive,
         respawnTimer: myRespawn,
+        tankRespawnLeft,
+        planeRespawnLeft,
         kills: myKills,
         deaths: myDeaths,
         assists: myAssists,
         damageDealt: playerDamageDealt,
         yaw: inPlane && playerPlane ? playerPlane.getYawRadians() : inTank ? player.pose.yaw : (myInf?.pose.yaw ?? player.pose.yaw),
         turretYaw: player.getTurretWorldYaw(),
-        camYaw: aimYaw,
+        camYaw: freeLookActive ? freeLookYaw : aimYaw,
         speedKmh: inPlane && playerPlane ? playerPlane.getSpeedKmh() : currentSpeedKmh,
         fuel: fuelLevel,
         engineOn,
@@ -2332,6 +2435,8 @@ export function createCompactField({
     resetPlaneAiState();
     aiAaCooldowns.clear();
     planeFlybyState.clear();
+    aiPlaneTakeoverTimers.soviet = -1;
+    aiPlaneTakeoverTimers.germany = -1;
     killfeed.length = 0;
     damageContributors.clear();
     playerDamageDealt = 0;
@@ -2381,50 +2486,27 @@ export function createCompactField({
     for (const pl of planes) pl.deactivate();
     playerInPlane = false;
     planeRespawnTimer = 0;
+    playerDeathElapsed = 0;
     shaderPipeline.setAirborneFogFactor(1.0);
     if (isPlaneId(nextSpawnVehicle) && planeTemplates[nextSpawnVehicle] && PLANE_SPECS[nextSpawnVehicle].faction === myFaction) {
       activatePlayerAsPlane(nextSpawnVehicle);
     }
-    // Spawn 1 AI German Bf-109 K-4 & 1 AI Soviet La-11 in offline domination so both skies dogfight!
-    const playerFlyingGermany = playerInPlane && playerPlane?.faction === 'germany';
-    const playerFlyingSoviet = playerInPlane && playerPlane?.faction === 'soviet';
-    if (networkRole === 'offline' && mapMode !== 'debug' && planeTemplates.bf109k4 && !playerFlyingGermany) {
-      if (!aiGermanPlane) {
-        aiGermanPlane = new PlaneActor(
-          'germany-air-0',
-          PLANE_SPECS.bf109k4,
-          planeTemplates.bf109k4,
-          'Bf 109 K-4 Ace',
-          false,
-          1,
-        );
-        aiGermanPlane.attachToScene(scene);
-        planes.push(aiGermanPlane);
+    // Spawn AI planes up to team 1/5 air quota (e.g. 5v5 -> 1, 12v12 -> 2, 24v24 -> 4 per faction)
+    const airQuota = getAirQuota();
+    for (const fac of ['germany', 'soviet'] as const) {
+      const playerFlyingFac = playerInPlane && playerPlane?.faction === fac;
+      const aiTargetCount = Math.max(0, airQuota - (playerFlyingFac ? 1 : 0));
+      const pool = ensureAiPlanePool(fac, aiTargetCount);
+      for (let i = 0; i < pool.length; i++) {
+        const aiPl = pool[i];
+        if (i < aiTargetCount) {
+          aiPl.kills = 0;
+          aiPl.deaths = 0;
+          aiPl.spawnMidAir(i + 1);
+        } else {
+          aiPl.deactivate();
+        }
       }
-      aiGermanPlane.kills = 0;
-      aiGermanPlane.deaths = 0;
-      aiGermanPlane.spawnMidAir(1);
-    } else if (aiGermanPlane) {
-      aiGermanPlane.deactivate();
-    }
-    if (networkRole === 'offline' && mapMode !== 'debug' && planeTemplates.la11 && !playerFlyingSoviet) {
-      if (!aiSovietPlane) {
-        aiSovietPlane = new PlaneActor(
-          'soviet-air-0',
-          PLANE_SPECS.la11,
-          planeTemplates.la11,
-          'La-11 Ace',
-          false,
-          1,
-        );
-        aiSovietPlane.attachToScene(scene);
-        planes.push(aiSovietPlane);
-      }
-      aiSovietPlane.kills = 0;
-      aiSovietPlane.deaths = 0;
-      aiSovietPlane.spawnMidAir(1);
-    } else if (aiSovietPlane) {
-      aiSovietPlane.deactivate();
     }
     syncMarkerVisibility();
     updateFov();
@@ -2627,7 +2709,9 @@ export function createCompactField({
   ) {
     const visualOnly = networkRole === 'client';
     const impactScale = isTracer ? 0 : getTankImpactScale(shooter.spec.id, shellType);
-    shots.fire(origin, direction, muzzleSpeed, shooter.id, shooter.faction, damage, isTracer, visualOnly, shellType, undefined, false, impactScale);
+    // Hide muzzle flash sphere if it would spawn right in front of the 1P/zoomed camera lens
+    const suppressFlash = isTracer && origin.distanceToSquared(camera.position) < 0.85 * 0.85;
+    shots.fire(origin, direction, muzzleSpeed, shooter.id, shooter.faction, damage, isTracer, visualOnly, shellType, undefined, false, impactScale, suppressFlash);
     if (networkRole === 'host') {
       onHostShotFired?.({
         type: 'shot_fired',
@@ -3230,7 +3314,8 @@ export function createCompactField({
             : input.activeWeapon === 'coax'
               ? 'coax' as const
               : null;
-      if (input.activeWeapon === 'cannon' || input.activeWeapon === 'turret_mg' || input.fireSeq > runtime.lastFireSeq) {
+      const remoteBarrelMg = input.activeWeapon === 'turret_mg' || (input.activeWeapon === 'coax' && !tank.hasRoofMachineGun);
+      if (input.activeWeapon === 'cannon' || remoteBarrelMg || input.fireSeq > runtime.lastFireSeq) {
         tank.aimTurretAtWorldPoint(dt, targetPt);
       }
       tank.aimMachineGunAtWorldPoint(dt, activeMgSlot ? targetPt : null, activeMgSlot ?? 'coax');
@@ -3496,7 +3581,8 @@ export function createCompactField({
             camera.updateMatrixWorld();
             evaluateAimPoint(enemyTanksBuf);
             const prevTurretYaw = player.turret.rotation.y;
-            if (activeWeapon === 'cannon' || activeWeapon === 'turret_mg') player.aimTurretAtWorldPoint(dt, aimPoint);
+            const clientBarrelMg = activeWeapon === 'turret_mg' || (activeWeapon === 'coax' && !player.hasRoofMachineGun);
+            if (!freeLookActive && (activeWeapon === 'cannon' || clientBarrelMg)) player.aimTurretAtWorldPoint(dt, aimPoint);
             player.aimMachineGunAtWorldPoint(
               dt,
               isMachineGunSlot(activeWeapon) ? aimPoint : null,
@@ -3624,6 +3710,14 @@ export function createCompactField({
       const yawDelta = Math.atan2(Math.sin(targetAimYaw - aimYaw), Math.cos(targetAimYaw - aimYaw));
       aimYaw = Math.atan2(Math.sin(aimYaw + yawDelta * aimFactor), Math.cos(aimYaw + yawDelta * aimFactor));
       aimPitch = THREE.MathUtils.lerp(aimPitch, targetAimPitch, aimFactor);
+      if (freeLookActive) {
+        const flYawDelta = Math.atan2(Math.sin(targetFreeLookYaw - freeLookYaw), Math.cos(targetFreeLookYaw - freeLookYaw));
+        freeLookYaw = Math.atan2(Math.sin(freeLookYaw + flYawDelta * aimFactor), Math.cos(freeLookYaw + flYawDelta * aimFactor));
+        freeLookPitch = THREE.MathUtils.lerp(freeLookPitch, targetFreeLookPitch, aimFactor);
+      } else {
+        freeLookYaw = targetFreeLookYaw = aimYaw;
+        freeLookPitch = targetFreeLookPitch = aimPitch;
+      }
 
       // 1. Player plane / infantry / tank step + repair + 2-axis stabilized turret aim
       if (playerInPlane && playerPlane) {
@@ -3654,7 +3748,8 @@ export function createCompactField({
             sound.playExplosion(0.85, 0, 0);
             sound.setPlaneGunFiring(null);
             sound.updatePlaneEngine(false, 0, 0);
-            planeRespawnTimer = RESPAWN_SECONDS;
+            playerDeathElapsed = 0;
+            planeRespawnTimer = PLANE_RESPAWN_SECONDS;
             killfeed.unshift({
               id: killSeq++,
               killer: 'TERRAIN',
@@ -3706,7 +3801,8 @@ export function createCompactField({
           sound.setPlaneGunFiring(null);
           sound.updatePlaneEngine(false, 0, 0);
           currentSpeedKmh = 0;
-          planeRespawnTimer = Math.max(0, planeRespawnTimer - dt);
+          playerDeathElapsed += dt;
+          planeRespawnTimer = getPlayerRespawnRemaining(nextSpawnVehicle);
           if (planeRespawnTimer <= 0) {
             if (isPlaneId(nextSpawnVehicle)) {
               activatePlayerAsPlane(nextSpawnVehicle);
@@ -3722,6 +3818,7 @@ export function createCompactField({
         ? Boolean(localInfantry && localInfantry.alive)
         : Boolean(player && player.alive);
       if (localAlive) {
+        playerDeathElapsed = 0;
         const moveFwd = inputActive ? Number(isPressed('KeyW')) - Number(isPressed('KeyS')) : 0;
         const moveStrafe = inputActive ? Number(isPressed('KeyD')) - Number(isPressed('KeyA')) : 0;
         if ((moveFwd !== 0 || moveStrafe !== 0) && repairTotal > 0) {
@@ -3801,12 +3898,15 @@ export function createCompactField({
           camera.updateMatrixWorld();
           evaluateAimPoint(enemyTanksBuf);
           const prevTurretYaw = player.turret.rotation.y;
-          if (activeWeapon === 'cannon' || activeWeapon === 'turret_mg') player.aimTurretAtWorldPoint(dt, aimPoint);
-          player.aimMachineGunAtWorldPoint(
-            dt,
-            isMachineGunSlot(activeWeapon) ? aimPoint : null,
-            isMachineGunSlot(activeWeapon) ? activeWeapon : 'coax',
-          );
+          if (!freeLookActive) {
+            const usesBarrelMountedMg = activeWeapon === 'turret_mg' || (activeWeapon === 'coax' && !player.hasRoofMachineGun);
+            if (activeWeapon === 'cannon' || usesBarrelMountedMg) player.aimTurretAtWorldPoint(dt, aimPoint);
+            player.aimMachineGunAtWorldPoint(
+              dt,
+              isMachineGunSlot(activeWeapon) ? aimPoint : null,
+              isMachineGunSlot(activeWeapon) ? activeWeapon : 'coax',
+            );
+          }
           const turretTurnRatio = dt > 0
             ? Math.min(1, Math.abs(player.turret.rotation.y - prevTurretYaw) / (player.spec.turretTurnSpeed * dt + 1e-5))
             : 0;
@@ -3872,15 +3972,17 @@ export function createCompactField({
           }
         }
         if (player.occupiedBy !== null) {
-          const wasDead = !player.alive;
-          player.step(dt, 0, 0, 0, 0, battlefield.queryColliders, tanks);
-          // If player switched respawn vehicle (e.g. to Bf 109 K-4 or another tank) during death countdown
-          if (wasDead && player.alive) {
+          playerDeathElapsed += dt;
+          const remaining = getPlayerRespawnRemaining(nextSpawnVehicle);
+          if (remaining <= 0) {
             if (isPlaneId(nextSpawnVehicle)) {
               activatePlayerAsPlane(nextSpawnVehicle);
-            } else if (nextSpawnVehicle !== player.spec.id) {
+            } else {
               activatePlayerAsTank(nextSpawnVehicle);
             }
+          } else {
+            // Keep TankActor's internal timer synced so it doesn't spawn before Plane 40s CD completes
+            player.respawnTimer = Math.max(0.1, remaining);
           }
         }
         frameCamera(1 - Math.exp(-8 * dt), dt);
@@ -3888,7 +3990,28 @@ export function createCompactField({
       }
       }
 
-      // 1b. AI Planes step
+      // 1b. AI Planes step + 15s auto-takeover if player switched from plane to tank
+      if (networkRole !== 'client') {
+        const airQuota = getAirQuota();
+        for (const fac of ['soviet', 'germany'] as const) {
+          if (aiPlaneTakeoverTimers[fac] <= 0) continue;
+          aiPlaneTakeoverTimers[fac] -= dt;
+          if (aiPlaneTakeoverTimers[fac] <= 0) {
+            aiPlaneTakeoverTimers[fac] = -1;
+            if (airQuota > 0 && countActiveFactionPlanes(fac) < airQuota) {
+              const pool = ensureAiPlanePool(fac, airQuota);
+              const idleAi = pool.find((p) => !p.alive && p.respawnTimer <= 0);
+              if (idleAi) {
+                idleAi.spawnMidAir(idleAi.spawnIndex);
+                syncMarkerVisibility();
+              }
+              if (countActiveFactionPlanes(fac) < airQuota) {
+                aiPlaneTakeoverTimers[fac] = 15;
+              }
+            }
+          }
+        }
+      }
       if (planes.length > 0 && networkRole !== 'client') {
         const airCandidates: AirTargetCandidate[] = [
           ...planes.map((p) => ({ position: p.position, velocity: p.velocity, alive: p.alive, faction: p.faction })),
@@ -4031,7 +4154,53 @@ export function createCompactField({
         const cmd = computeAiCommand(bot, dt, domination.zones, tanks, queryCollidersWithWrecks, infantryList, smoke.blocksSight);
         bot.step(dt, cmd.throttle, cmd.steer, cmd.yawChange, cmd.nextPitch, battlefield.queryColliders, tanks);
         if (cmd.smoke) bot.deploySmoke();
-        if (cmd.fire && bot.alive && bot.reloadLeft <= 0 && !bot.barrelDamaged && bot.ammoCount > 0) {
+
+        // AI Tank Main Cannon engagement against landed or low-flying enemy planes within barrel elevation arc
+        let firedCannonAtPlane = false;
+        if (!cmd.fire && bot.alive && planes.length > 0) {
+          const botY = getTerrainHeight(bot.pose.x, bot.pose.z) + 1.05;
+          const minElevRad = THREE.MathUtils.degToRad(bot.spec.minPitchDeg - 2);
+          const maxElevRad = THREE.MathUtils.degToRad(bot.spec.maxPitchDeg + 2);
+          let lowPlaneTarget: PlaneActor | null = null;
+          let bestLowDistSq = 175 * 175;
+          for (let pIdx = 0; pIdx < planes.length; pIdx++) {
+            const pl = planes[pIdx];
+            if (!pl.alive || pl.faction === bot.faction) continue;
+            const dx = pl.position.x - bot.pose.x;
+            const dy = pl.position.y - botY;
+            const dz = pl.position.z - bot.pose.z;
+            const horiz = Math.hypot(dx, dz);
+            const dSq = horiz * horiz + dy * dy;
+            if (dSq >= bestLowDistSq || horiz < 1.5) continue;
+            const elev = Math.atan2(dy, horiz);
+            if (elev >= minElevRad && elev <= maxElevRad) {
+              bestLowDistSq = dSq;
+              lowPlaneTarget = pl;
+            }
+          }
+          if (lowPlaneTarget) {
+            const dist = Math.sqrt(bestLowDistSq);
+            const shellBallistics = getShellBallistics(bot.spec, bot.shellType);
+            const leadT = Math.min(1.1, (dist / shellBallistics.muzzleSpeed) * 0.78);
+            aiAaLeadTmp.copy(lowPlaneTarget.position).addScaledVector(lowPlaneTarget.velocity, leadT);
+            aiAaLeadTmp.y += 0.5 * 1.5 * leadT * leadT;
+            bot.aimTurretAtWorldPoint(dt, aiAaLeadTmp);
+            if (bot.reloadLeft <= 0 && !bot.barrelDamaged && bot.ammoCount > 0) {
+              const { origin, direction } = bot.getMuzzleWorld();
+              aiAaDirTmp.copy(aiAaLeadTmp).sub(origin).normalize();
+              if (direction.dot(aiAaDirTmp) > 0.992 && bot.consumeShell()) {
+                bot.reloadLeft = bot.spec.reloadSeconds;
+                bot.triggerRecoil(0.9);
+                emitTankShot(bot, origin, direction, shellBallistics.muzzleSpeed, shellBallistics.damage, false, bot.shellType);
+                const sp = getSpatialAudio(origin);
+                sound.playFire(bot.spec.id, sp.distance, sp.pan);
+                firedCannonAtPlane = true;
+              }
+            }
+          }
+        }
+
+        if (!firedCannonAtPlane && cmd.fire && bot.alive && bot.reloadLeft <= 0 && !bot.barrelDamaged && bot.ammoCount > 0) {
           const { origin, direction } = bot.getMuzzleWorld();
           if (bot.consumeShell()) {
             const shellType = bot.shellType;
@@ -4334,7 +4503,8 @@ export function createCompactField({
             if (attackerPlane) attackerPlane.kills++;
             recordPlayerArtilleryKill(isLocalAttacker ? player?.id : attackerTank?.id);
             if (planeHit.victim === playerPlane) {
-              planeRespawnTimer = RESPAWN_SECONDS;
+              playerDeathElapsed = 0;
+              planeRespawnTimer = PLANE_RESPAWN_SECONDS;
               sound.setPlaneGunFiring(null);
               sound.updatePlaneEngine(false, 0, 0);
             }
@@ -4412,7 +4582,7 @@ export function createCompactField({
             if (bomberTemplate) {
               const run = bomberRuns.find((r) => `bomber-${r.callerTankId}` === airHit.target.id);
               const q = new THREE.Quaternion().setFromAxisAngle(worldUpVec, run ? Math.atan2(run.dirX, run.dirZ) : 0);
-              const vel = run ? new THREE.Vector3(run.dirX * BOMBER_SPEED * 0.45, -4, run.dirZ * BOMBER_SPEED * 0.45) : new THREE.Vector3();
+              const vel = run ? new THREE.Vector3(run.dirX * BOMBER_SPEED * 0.85, -2.5, run.dirZ * BOMBER_SPEED * 0.85) : new THREE.Vector3();
               wrecks.spawnPlaneWreck(
                 bomberTemplate,
                 airHit.target.position,
@@ -4689,12 +4859,16 @@ export function createCompactField({
         scene.add(actor.root);
       });
     } else if (networkRole === 'offline') {
-      // Single Player: Spawn 4 Soviet (T-34-57 & IS-2) + 4 Germany (Tiger I)
-      for (let i = 0; i < 4; i++) {
+      // Single Player: configurable teamSize (5v5, 6v6, 12v12, 24v24), planes take 1/5 quota, rest are tanks
+      const planeQuota = getPlaneQuotaForTeamSize(teamSize);
+      const tanksPerTeam = Math.max(1, teamSize - planeQuota);
+      const sovietPool: readonly TankId[] = ['t34', 'kv2', 'is2', 'bt7'];
+      const germanyPool: readonly TankId[] = ['tiger1', 'pz4h', 'puma'];
+      for (let i = 0; i < tanksPerTeam; i++) {
         const isSovietPlayer = faction === 'soviet' && i === 0;
         const sovietSpecId: TankId = isSovietPlayer
           ? playerTankId
-          : (i === 1 ? 'kv2' : i === 2 ? 'is2' : i === 3 ? 'bt7' : 't34');
+          : sovietPool[i % sovietPool.length];
         const sovietSpec = TANK_SPECS[sovietSpecId];
         const sovietActor = new TankActor(
           `soviet-${i}`,
@@ -4730,7 +4904,7 @@ export function createCompactField({
         const isGermanyPlayer = faction === 'germany' && i === 0;
         const germanySpecId: TankId = isGermanyPlayer
           ? playerTankId
-          : (i < 2 ? 'tiger1' : i === 3 ? 'puma' : 'pz4h');
+          : germanyPool[i % germanyPool.length];
         const germanySpec = TANK_SPECS[germanySpecId];
         const germanyActor = new TankActor(
           `germany-${i}`,
@@ -4764,8 +4938,12 @@ export function createCompactField({
         }
       }
     } else {
-      // Multiplayer 6v6: Spawn 6 Soviet (2 IS-2 Heavy + 4 T-34-57) + 6 Germany (Tiger I) = 12 slots
-      for (let i = 0; i < 6; i++) {
+      // Multiplayer (5v5, 6v6, 12v12, 24v24): planes take 1/5 quota, remaining slots are tanks
+      const mpPlaneQuota = getPlaneQuotaForTeamSize(teamSize);
+      const sovietSlotCount = slots.filter((s) => s.faction === 'soviet').length;
+      const germanySlotCount = slots.filter((s) => s.faction === 'germany').length;
+      const mpTanksPerTeam = Math.max(1, sovietSlotCount || germanySlotCount || (teamSize - mpPlaneQuota));
+      for (let i = 0; i < mpTanksPerTeam; i++) {
         const sovietSpecId = slots.find((slot) => slot.tankId === 'soviet-' + i)?.specId ?? getBattleTankId('soviet', i);
         const sovietSpec = TANK_SPECS[sovietSpecId];
         const sovietActor = new TankActor(
@@ -4795,7 +4973,7 @@ export function createCompactField({
 
       if (slots.length === 0) {
         const defaultSlots: BattleSlot[] = [];
-        for (let i = 0; i < 6; i++) {
+        for (let i = 0; i < mpTanksPerTeam; i++) {
           defaultSlots.push({
             slotIndex: i,
             tankId: `soviet-${i}`,
@@ -4807,7 +4985,7 @@ export function createCompactField({
             ping: 0,
           });
         }
-        for (let i = 0; i < 6; i++) {
+        for (let i = 0; i < mpTanksPerTeam; i++) {
           defaultSlots.push({
             slotIndex: i,
             tankId: `germany-${i}`,
@@ -4962,10 +5140,26 @@ export function createCompactField({
       renderBudget.resetTiming();
       nextFrameAt = undefined;
     },
+    setFreeLook(active: boolean) {
+      if (active === freeLookActive) return;
+      if (active) {
+        freeLookYaw = targetFreeLookYaw = aimYaw;
+        freeLookPitch = targetFreeLookPitch = aimPitch;
+        freeLookActive = true;
+      } else {
+        freeLookActive = false;
+      }
+    },
     orbit(dx: number, dy: number) {
       if (!player || !isActive()) return;
       const cdx = THREE.MathUtils.clamp(dx, -90, 90);
       const cdy = THREE.MathUtils.clamp(dy, -90, 90);
+      if (freeLookActive) {
+        const flSens = 0.0044;
+        targetFreeLookYaw = Math.atan2(Math.sin(targetFreeLookYaw - cdx * flSens), Math.cos(targetFreeLookYaw - cdx * flSens));
+        targetFreeLookPitch = THREE.MathUtils.clamp(targetFreeLookPitch - cdy * flSens, -1.32, 1.32);
+        return;
+      }
       let sens: number;
       if (localInfantry && localInfantry.inVehicleId === null) {
         sens = infantryAimMode === 'ads' ? 0.0020 : infantryAimMode === 'soft' ? 0.0032 : 0.0044;

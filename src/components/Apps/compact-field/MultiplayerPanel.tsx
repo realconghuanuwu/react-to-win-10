@@ -9,12 +9,15 @@ import {
 } from '../../../api/rtcApi';
 import type { PeerConnectionKind } from './useCompactFieldMultiplayer';
 import { TANK_SPECS, type TankId } from './tankActor';
+import { getPlaneQuotaForTeamSize, TEAM_SIZE_OPTIONS, type TeamSize } from './compactFieldEngine';
 
 interface MultiplayerPanelProps {
   roomCode: string | null;
   roomName: string;
   visibility: RtcRoomVisibility;
   roomStatus: RtcRoomStatus;
+  roomTeamSize: number;
+  defaultTeamSize: TeamSize;
   myPeerId: string | null;
   isHost: boolean;
   myTeam: CompactFieldTeam;
@@ -33,6 +36,7 @@ interface MultiplayerPanelProps {
     roomName?: string;
     visibility: RtcRoomVisibility;
     team: CompactFieldTeam;
+    teamSize: TeamSize;
   }) => Promise<unknown>;
   onJoinRoom: (roomCode: string, team: CompactFieldTeam) => Promise<unknown>;
   onSwitchTeam: (team: CompactFieldTeam) => Promise<void>;
@@ -42,8 +46,11 @@ interface MultiplayerPanelProps {
   onStartMatch: () => Promise<void>;
 }
 
-const MAX_TEAM_PLAYERS = 6;
 const ALL_TANKS = Object.values(TANK_SPECS);
+
+function getRoomMaxTeamPlayers(info: { teamSize?: number; maxPlayers: number }): number {
+  return info.teamSize ?? Math.max(1, Math.floor(info.maxPlayers / 2));
+}
 
 function TeamTankPicker({
   team,
@@ -79,6 +86,8 @@ export function MultiplayerPanel({
   roomName,
   visibility,
   roomStatus,
+  roomTeamSize,
+  defaultTeamSize,
   myPeerId,
   isHost,
   myTeam,
@@ -106,9 +115,14 @@ export function MultiplayerPanel({
   const [newRoomName, setNewRoomName] = useState('');
   const [newVisibility, setNewVisibility] = useState<RtcRoomVisibility>('public');
   const [newTeam, setNewTeam] = useState<CompactFieldTeam>(preferredTeam ?? 'soviet');
+  const [newTeamSize, setNewTeamSize] = useState<TeamSize>(defaultTeamSize);
   const [pendingJoinRoom, setPendingJoinRoom] = useState<RtcRoomInfo | null>(null);
   const [selectedJoinTeam, setSelectedJoinTeam] = useState<CompactFieldTeam>(preferredTeam ?? 'soviet');
   const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    setNewTeamSize(defaultTeamSize);
+  }, [defaultTeamSize]);
 
   const ensureTankForTeam = useCallback(
     (team: CompactFieldTeam) => {
@@ -142,20 +156,25 @@ export function MultiplayerPanel({
   }, [refreshRooms, roomCode]);
 
   const openTeamPickerForRoom = (info: RtcRoomInfo) => {
+    const maxPerTeam = getRoomMaxTeamPlayers(info);
     const suCount = info.teamCounts?.soviet ?? 0;
     const deCount = info.teamCounts?.germany ?? 0;
     const defaultTeam: CompactFieldTeam = suCount <= deCount
-      ? (suCount < MAX_TEAM_PLAYERS ? 'soviet' : 'germany')
-      : (deCount < MAX_TEAM_PLAYERS ? 'germany' : 'soviet');
+      ? (suCount < maxPerTeam ? 'soviet' : 'germany')
+      : (deCount < maxPerTeam ? 'germany' : 'soviet');
     const preferredCount = preferredTeam === 'germany' ? deCount : suCount;
-    setSelectedJoinTeam(preferredTeam && preferredCount < MAX_TEAM_PLAYERS ? preferredTeam : defaultTeam);
+    setSelectedJoinTeam(preferredTeam && preferredCount < maxPerTeam ? preferredTeam : defaultTeam);
     setPendingJoinRoom(info);
   };
 
   if (roomCode) {
     const sovietPeers = peers.filter((p) => p.team !== 'germany');
     const germanyPeers = peers.filter((p) => p.team === 'germany');
-    const aiFillCount = Math.max(0, 12 - peers.length);
+    const maxPerTeam = Math.max(1, roomTeamSize);
+    const maxTotalPlayers = maxPerTeam * 2;
+    const airQuota = getPlaneQuotaForTeamSize(maxPerTeam);
+    const tankQuota = Math.max(1, maxPerTeam - airQuota);
+    const aiFillCount = Math.max(0, maxTotalPlayers - peers.length);
 
     return (
       <div className="hangar-modal-card mp-card">
@@ -179,7 +198,7 @@ export function MultiplayerPanel({
                 {visibility === 'public' ? 'PUBLIC' : 'PRIVATE'}
               </span>
               <span className="mp-badge count">
-                {peers.length}/12 PLAYERS · {aiFillCount} AI FILL
+                {maxPerTeam}v{maxPerTeam} · {tankQuota}T + {airQuota}P · {peers.length}/{maxTotalPlayers} · {aiFillCount} AI
               </span>
             </div>
           </div>
@@ -192,15 +211,15 @@ export function MultiplayerPanel({
             { id: 'soviet' as const, label: 'SOVIET', list: sovietPeers, botPrefix: 'Soviet Bot' },
             { id: 'germany' as const, label: 'GERMANY', list: germanyPeers, botPrefix: 'Germany Bot' },
           ]).map((team) => {
-            const canSwitchHere = roomStatus === 'lobby' && myTeam !== team.id && team.list.length < MAX_TEAM_PLAYERS;
+            const canSwitchHere = roomStatus === 'lobby' && myTeam !== team.id && team.list.length < maxPerTeam;
             return (
               <div key={team.id} className={`mp-team-col ${team.id}`}>
                 <div className="mp-team-header">
                   <span>{team.label}</span>
-                  <b>{team.list.length}/6 players</b>
+                  <b>{team.list.length}/{maxPerTeam} players</b>
                 </div>
                 <ul className="mp-slot-list">
-                  {Array.from({ length: MAX_TEAM_PLAYERS }, (_, idx) => {
+                  {Array.from({ length: maxPerTeam }, (_, idx) => {
                     const occupant = team.list[idx];
                     if (!occupant) {
                       return (
@@ -294,7 +313,7 @@ export function MultiplayerPanel({
               disabled={isConnecting}
               onClick={() => void onStartMatch()}
             >
-              START MATCH (6v6 · {aiFillCount} AI)
+              START MATCH ({maxPerTeam}v{maxPerTeam} · {aiFillCount} AI)
             </button>
           ) : (
             <span className="mp-wait-host">Waiting for the host to start the match…</span>
@@ -308,8 +327,8 @@ export function MultiplayerPanel({
     <div className="hangar-modal-card mp-card">
       <div className="mp-browser-header">
         <div>
-          <h2>MULTIPLAYER (6v6)</h2>
-          <p className="briefing-sub">Up to 12 players · AI fills empty slots · Join in progress</p>
+          <h2>MULTIPLAYER ONLINE</h2>
+          <p className="briefing-sub">5v5 · 6v6 · 12v12 · 24v24 · 1/5 Air Quota · AI fills empty slots</p>
         </div>
         <button type="button" className="menu-back-btn" onClick={onBack}>
           Back
@@ -341,8 +360,9 @@ export function MultiplayerPanel({
                 humans: pendingJoinRoom.teamCounts?.germany ?? 0,
               },
             ]).map((t) => {
-              const full = t.humans >= MAX_TEAM_PLAYERS;
-              const aiSlots = MAX_TEAM_PLAYERS - t.humans;
+              const maxPerTeam = getRoomMaxTeamPlayers(pendingJoinRoom);
+              const full = t.humans >= maxPerTeam;
+              const aiSlots = Math.max(0, maxPerTeam - t.humans);
               return (
                 <button
                   key={t.id}
@@ -355,7 +375,7 @@ export function MultiplayerPanel({
                   }}
                 >
                   <span className="fc-tag">{t.title}</span>
-                  <strong>{t.humans}/6 players · {aiSlots} AI</strong>
+                  <strong>{t.humans}/{maxPerTeam} players · {aiSlots} AI</strong>
                   <small>{full ? 'Team full' : 'Slots available'}</small>
                 </button>
               );
@@ -376,8 +396,8 @@ export function MultiplayerPanel({
               disabled={
                 isConnecting ||
                 (selectedJoinTeam === 'soviet'
-                  ? (pendingJoinRoom.teamCounts?.soviet ?? 0) >= MAX_TEAM_PLAYERS
-                  : (pendingJoinRoom.teamCounts?.germany ?? 0) >= MAX_TEAM_PLAYERS)
+                  ? (pendingJoinRoom.teamCounts?.soviet ?? 0) >= getRoomMaxTeamPlayers(pendingJoinRoom)
+                  : (pendingJoinRoom.teamCounts?.germany ?? 0) >= getRoomMaxTeamPlayers(pendingJoinRoom))
               }
               onClick={() => {
                 const targetCode = pendingJoinRoom.roomCode;
@@ -412,10 +432,11 @@ export function MultiplayerPanel({
             {rooms.length === 0 ? (
               <div className="mp-empty">
                 <strong>No active rooms</strong>
-                <span>Create a room on the right to deploy a 6v6 match.</span>
+                <span>Create a room on the right to deploy an online match.</span>
               </div>
             ) : (
               rooms.map((r, idx) => {
+                const maxPerTeam = getRoomMaxTeamPlayers(r);
                 const suCount = r.teamCounts?.soviet ?? 0;
                 const deCount = r.teamCounts?.germany ?? 0;
                 const isFull = r.playerCount >= r.maxPlayers;
@@ -424,6 +445,7 @@ export function MultiplayerPanel({
                     <div className="mp-room-info">
                       <div className="mp-room-title">
                         <strong>{r.roomName || `${r.hostUsername}'s room`}</strong>
+                        <span className="mp-status-pill lobby">{maxPerTeam}v{maxPerTeam}</span>
                         <span className={`mp-status-pill ${r.status === 'playing' ? 'playing' : 'lobby'}`}>
                           {r.status === 'playing' ? 'In progress' : 'In lobby'}
                         </span>
@@ -431,9 +453,9 @@ export function MultiplayerPanel({
                       <div className="mp-room-meta">
                         <span className="mp-host-label">Host: {r.hostUsername}</span>
                         <span className="mp-team-split">
-                          <b className="su">SU {suCount}/6</b>
+                          <b className="su">SU {suCount}/{maxPerTeam}</b>
                           <i className="sep">/</i>
-                          <b className="de">DE {deCount}/6</b>
+                          <b className="de">DE {deCount}/{maxPerTeam}</b>
                         </span>
                       </div>
                     </div>
@@ -515,6 +537,24 @@ export function MultiplayerPanel({
             </div>
           </div>
 
+          <div className="mp-field">
+            <span>
+              Match size ({newTeamSize - getPlaneQuotaForTeamSize(newTeamSize)} Tanks + {getPlaneQuotaForTeamSize(newTeamSize)} Plane{getPlaneQuotaForTeamSize(newTeamSize) > 1 ? 's' : ''} / side)
+            </span>
+            <div className="mp-toggle-row">
+              {TEAM_SIZE_OPTIONS.map((size) => (
+                <button
+                  key={size}
+                  type="button"
+                  className={newTeamSize === size ? 'active' : ''}
+                  onClick={() => setNewTeamSize(size)}
+                >
+                  {size}v{size}
+                </button>
+              ))}
+            </div>
+          </div>
+
           <TeamTankPicker team={newTeam} selectedTankId={selectedTankId} onSelectTank={onSelectTank} />
 
           <button
@@ -526,10 +566,11 @@ export function MultiplayerPanel({
                 roomName: newRoomName.trim() || undefined,
                 visibility: newVisibility,
                 team: newTeam,
+                teamSize: newTeamSize,
               })
             }
           >
-            {isConnecting ? 'CREATING ROOM…' : 'CREATE ROOM'}
+            {isConnecting ? 'CREATING ROOM…' : `CREATE ${newTeamSize}v${newTeamSize} ROOM`}
           </button>
         </section>
       </div>

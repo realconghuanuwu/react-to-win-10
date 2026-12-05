@@ -138,6 +138,7 @@ export function useCompactFieldMultiplayer(callbacks: Callbacks) {
   const isHost = Boolean(myPeerId && hostPeerId === myPeerId);
   const myTeam: CompactFieldTeam = me?.team ?? 'soviet';
   const myPing = myPeerId ? pings[myPeerId] ?? 0 : 0;
+  const roomTeamSize = room?.teamSize ?? (room?.maxPlayers ? Math.max(1, Math.floor(room.maxPlayers / 2)) : 5);
 
   function closePeer(remotePeerId: string) {
     window.clearTimeout(fallbackTimersRef.current.get(remotePeerId));
@@ -974,6 +975,7 @@ export function useCompactFieldMultiplayer(callbacks: Callbacks) {
     roomName: room?.roomName ?? '',
     visibility: (room?.visibility ?? 'public') as RtcRoomVisibility,
     roomStatus,
+    roomTeamSize,
     myPeerId,
     isHost,
     myTeam,
@@ -989,7 +991,7 @@ export function useCompactFieldMultiplayer(callbacks: Callbacks) {
     isConnecting,
     error,
     listRooms: listCompactFieldRooms,
-    createRoom: (opts: { roomName?: string; visibility: RtcRoomVisibility; team: CompactFieldTeam; prefersPuma?: boolean }) =>
+    createRoom: (opts: { roomName?: string; visibility: RtcRoomVisibility; team: CompactFieldTeam; prefersPuma?: boolean; teamSize?: number }) =>
       enterRoom(() => createRtcRoom({ ...opts, appId: 'compact-field' }), 'Could not create the room.'),
     joinRoom: (code: string, team: CompactFieldTeam, prefersPuma?: boolean) =>
       enterRoom(() => joinRtcRoom(code, { team, prefersPuma }), 'Could not join the room.'),

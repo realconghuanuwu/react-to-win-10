@@ -27,7 +27,7 @@ export interface MachineGunArc {
 
 export type ArmorZone = 'front' | 'side' | 'engine' | 'turret' | 'barrel' | 'tracks';
 export const COAX_HITS_TO_BREAK_TRACK = 48;
-export const RESPAWN_SECONDS = 15;
+export const RESPAWN_SECONDS = 20;
 export const MAX_TANK_AMMO = 30;
 export const HE_MUZZLE_SPEED_FACTOR = 0.78;
 export const HE_BLAST_RADIUS = 4.2;
@@ -1160,7 +1160,10 @@ export class TankActor {
 
   spawn() {
     const slots = SPAWN_POINTS[this.faction];
-    const slot = this.customSpawn ?? slots[this.spawnIndex % slots.length];
+    const baseSlot = slots[this.spawnIndex % slots.length];
+    const row = Math.floor(this.spawnIndex / slots.length);
+    const rowOffsetX = this.customSpawn ? 0 : (this.faction === 'germany' ? 5.6 : -5.6) * row;
+    const slot = this.customSpawn ?? { x: baseSlot.x + rowOffsetX, z: baseSlot.z, yaw: baseSlot.yaw };
     this.pose.x = slot.x;
     this.pose.z = slot.z;
     this.pose.yaw = slot.yaw;

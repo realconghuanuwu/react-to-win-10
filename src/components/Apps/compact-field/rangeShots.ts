@@ -166,9 +166,34 @@ export function createRangeShots(scene: THREE.Scene) {
   const sphere = new THREE.SphereGeometry(1, 12, 8);
   const ring = new THREE.RingGeometry(0.74, 1, 24);
   const tracer = new THREE.MeshBasicMaterial({ color: '#ffca74', toneMapped: false });
-  const flare = new THREE.MeshBasicMaterial({ color: '#fff1a6', toneMapped: false });
+  const flare = new THREE.MeshBasicMaterial({
+    color: '#fff1a6',
+    transparent: true,
+    opacity: 0.62,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    toneMapped: false,
+  });
   const blastMat = new THREE.MeshBasicMaterial({ color: '#ff8e3c', transparent: true, depthWrite: false, toneMapped: false });
-  const dust = new THREE.MeshBasicMaterial({ color: '#ffd484', transparent: true, depthWrite: false });
+  const dust = new THREE.MeshBasicMaterial({ color: '#bfa986', transparent: true, depthWrite: false });
+  const dirtPuffTex = (() => {
+    const c = document.createElement('canvas');
+    c.width = 64;
+    c.height = 64;
+    const ctx = c.getContext('2d');
+    if (ctx) {
+      const grad = ctx.createRadialGradient(32, 32, 3, 32, 32, 30);
+      grad.addColorStop(0, 'rgba(176, 156, 124, 0.92)');
+      grad.addColorStop(0.45, 'rgba(138, 120, 92, 0.58)');
+      grad.addColorStop(0.78, 'rgba(105, 92, 70, 0.18)');
+      grad.addColorStop(1, 'rgba(90, 78, 58, 0)');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, 64, 64);
+    }
+    const tex = new THREE.CanvasTexture(c);
+    tex.needsUpdate = true;
+    return tex;
+  })();
   const up = new THREE.Vector3(0, 1, 0);
   const tangent = new THREE.Vector3();
   const tmpPrevPos = new THREE.Vector3();
@@ -187,6 +212,7 @@ export function createRangeShots(scene: THREE.Scene) {
     damage: number;
     isTracer: boolean;
     isAutocannon: boolean;
+    suppressFlash: boolean;
     impactScale: number;
     shellType: ShellType;
     visualOnly: boolean;
@@ -205,10 +231,24 @@ export function createRangeShots(scene: THREE.Scene) {
     maxScale: number;
   }
 
+  interface DirtPuffItem {
+    sprite: THREE.Sprite;
+    vx: number;
+    vy: number;
+    vz: number;
+    age: number;
+    maxAge: number;
+    startScale: number;
+    endScale: number;
+    startOpacity: number;
+  }
+
   const shots: ShotItem[] = [];
   const shotPool: ShotItem[] = [];
   const blasts: BlastItem[] = [];
   const blastPool: BlastItem[] = [];
+  const dirtPuffs: DirtPuffItem[] = [];
+  const dirtPuffPool: DirtPuffItem[] = [];
 
   function acquireShot(): ShotItem {
     const pooled = shotPool.pop();
@@ -230,6 +270,7 @@ export function createRangeShots(scene: THREE.Scene) {
       damage: 110,
       isTracer: false,
       isAutocannon: false,
+      suppressFlash: false,
       impactScale: 0.42,
       shellType: 'ap',
       visualOnly: false,
@@ -272,11 +313,69 @@ export function createRangeShots(scene: THREE.Scene) {
     blastPool.push(b);
   }
 
+  function spawnDirtKick(pos: THREE.Vector3, count: number, scaleMult: number) {
+    for (let k = 0; k < count; k++) {
+      let puff = dirtPuffPool.pop();
+      if (!puff) {
+        if (dirtPuffs.length >= 64) {
+          puff = dirtPuffs.shift()!;
+        } else {
+          const mat = new THREE.SpriteMaterial({
+            map: dirtPuffTex,
+            transparent: true,
+            opacity: 0.7,
+            depthWrite: false,
+          });
+          const sprite = new THREE.Sprite(mat);
+          sprite.visible = false;
+          shotsGroup.add(sprite);
+          puff = {
+            sprite,
+            vx: 0,
+            vy: 0,
+            vz: 0,
+            age: 0,
+            maxAge: 0.32,
+            startScale: 0.14,
+            endScale: 0.45,
+            startOpacity: 0.65,
+          };
+        }
+      }
+      const angle = Math.random() * Math.PI * 2;
+      const horiz = (0.35 + Math.random() * 0.85) * scaleMult;
+      puff.sprite.position.set(
+        pos.x + (Math.random() - 0.5) * 0.16 * scaleMult,
+        pos.y + 0.08,
+        pos.z + (Math.random() - 0.5) * 0.16 * scaleMult,
+      );
+      puff.vx = Math.cos(angle) * horiz;
+      puff.vy = (1.9 + Math.random() * 1.6) * Math.min(2.2, scaleMult * 0.9 + 0.35);
+      puff.vz = Math.sin(angle) * horiz;
+      puff.age = 0;
+      puff.maxAge = (0.26 + Math.random() * 0.16) * (0.85 + scaleMult * 0.25);
+      puff.startScale = (0.14 + Math.random() * 0.06) * scaleMult;
+      puff.endScale = (0.42 + Math.random() * 0.22) * scaleMult;
+      puff.startOpacity = Math.min(0.75, 0.55 + Math.random() * 0.15);
+      puff.sprite.scale.setScalar(puff.startScale);
+      puff.sprite.material.opacity = puff.startOpacity;
+      puff.sprite.visible = true;
+      dirtPuffs.push(puff);
+    }
+  }
+
+  function releaseDirtPuff(p: DirtPuffItem) {
+    p.sprite.visible = false;
+    dirtPuffPool.push(p);
+  }
+
   function reset() {
     for (const shot of shots) releaseShot(shot);
     shots.length = 0;
     for (const b of blasts) releaseBlast(b);
     blasts.length = 0;
+    for (const p of dirtPuffs) releaseDirtPuff(p);
+    dirtPuffs.length = 0;
   }
 
   return {
@@ -297,6 +396,7 @@ export function createRangeShots(scene: THREE.Scene) {
       shooterVelocity?: THREE.Vector3,
       isAutocannon = false,
       impactScale?: number,
+      suppressFlash = false,
     ) {
       const shot = acquireShot();
       shot.origin.copy(origin);
@@ -308,6 +408,7 @@ export function createRangeShots(scene: THREE.Scene) {
       shot.damage = damage;
       shot.isTracer = isTracer;
       shot.isAutocannon = isAutocannon;
+      shot.suppressFlash = suppressFlash;
       shot.impactScale = impactScale ?? (isTracer ? 0 : isAutocannon ? 0.18 : shellType === 'he' ? 0.64 : 0.42);
       shot.shellType = shellType;
       shot.visualOnly = visualOnly;
@@ -330,8 +431,8 @@ export function createRangeShots(scene: THREE.Scene) {
       trail.visible = true;
 
       flash.position.copy(origin);
-      flash.scale.setScalar(isTracer ? 0.035 : isAutocannon ? 0.065 : shellType === 'he' ? 0.115 : 0.09);
-      flash.visible = true;
+      flash.scale.setScalar(isTracer ? 0.014 : isAutocannon ? 0.045 : shellType === 'he' ? 0.115 : 0.09);
+      flash.visible = !suppressFlash;
 
       impact.visible = false;
       impact.material.opacity = 0.9;
@@ -357,14 +458,14 @@ export function createRangeShots(scene: THREE.Scene) {
       airTargets: ReadonlyArray<ShootableAirTarget> = [],
       onAirTargetHit?: (hit: AirTargetShotHitEvent) => void,
     ) {
-      const hadActivity = shots.length > 0 || blasts.length > 0;
+      const hadActivity = shots.length > 0 || blasts.length > 0 || dirtPuffs.length > 0;
 
       for (let i = shots.length - 1; i >= 0; i--) {
         const shot = shots[i];
         shot.age += dt;
-        shot.flash.visible = shot.age < FLASH_TIME;
-        const baseFlash = shot.isTracer ? 0.035 : 0.09;
-        shot.flash.scale.setScalar(baseFlash + (shot.isTracer ? 0.18 : 0.45) * Math.min(shot.age, FLASH_TIME));
+        shot.flash.visible = !shot.suppressFlash && shot.age < FLASH_TIME;
+        const baseFlash = shot.isTracer ? 0.014 : shot.isAutocannon ? 0.045 : 0.09;
+        shot.flash.scale.setScalar(baseFlash + (shot.isTracer ? 0.045 : shot.isAutocannon ? 0.12 : 0.45) * Math.min(shot.age, FLASH_TIME));
 
         if (!shot.impacted) {
           const t = shot.age;
@@ -733,7 +834,11 @@ export function createRangeShots(scene: THREE.Scene) {
             shot.trail.visible = false;
             if (!outOfBounds && t < MAX_FLIGHT_TIME) {
               const impactPos = tmpImpactPos.set(nx, Math.max(ny, groundY), nz);
-              if (!shot.isTracer) {
+              if (shot.isTracer) {
+                // Machine-gun bullet ground hit: crisp vertical dirt-kick puffs + tiny spark, NO water-ripple ring
+                spawnDirtKick(impactPos, 2, 0.85);
+                spawnBlast(impactPos, 0.09, 0.075);
+              } else {
                 const blastMax = shot.isAutocannon
                   ? 0.32
                   : Math.max(0.45, shot.impactScale * (isHe ? 1.38 : 1.18));
@@ -741,21 +846,25 @@ export function createRangeShots(scene: THREE.Scene) {
                   ? 0.18
                   : Math.max(0.24, Math.min(0.55, 0.18 + shot.impactScale * 0.32));
                 spawnBlast(impactPos, blastMax, blastDur);
+                spawnDirtKick(impactPos, shot.isAutocannon ? 2 : 4, shot.isAutocannon ? 1.2 : Math.max(1.6, shot.impactScale * 2.2));
               }
               onGroundImpact?.(impactPos.clone(), shot.isTracer, shot.shellType, shot.impactScale);
               if (!shot.isAutocannon) applyCannonSplash(impactPos);
             }
-            if (ny <= groundY + 0.35 && !outOfBounds) {
+            if (!shot.isTracer && ny <= groundY + 0.35 && !outOfBounds) {
               shot.impact.position.set(nx, groundY + 0.06, nz);
               shot.impact.visible = true;
+            } else {
+              shot.impact.visible = false;
+              shot.impactAge = IMPACT_TIME;
             }
           }
         } else {
           shot.impactAge += dt;
           const progress = shot.impactAge / IMPACT_TIME;
-          const ringScale = shot.isTracer ? 0.35 : shot.isAutocannon ? 0.48 : Math.max(0.55, Math.min(1.4, shot.impactScale * 1.35));
+          const ringScale = shot.isAutocannon ? 0.48 : Math.max(0.55, Math.min(1.4, shot.impactScale * 1.35));
           shot.impact.scale.setScalar((0.15 + progress * 0.85) * ringScale);
-          shot.impact.material.opacity = Math.max(0, (1 - progress) * 0.9);
+          shot.impact.material.opacity = Math.max(0, (1 - progress) * 0.36);
           if (progress >= 1) {
             releaseShot(shot);
             shots.splice(i, 1);
@@ -775,6 +884,24 @@ export function createRangeShots(scene: THREE.Scene) {
         }
       }
 
+      for (let i = dirtPuffs.length - 1; i >= 0; i--) {
+        const dp = dirtPuffs[i];
+        dp.age += dt;
+        const p = Math.min(1, dp.age / dp.maxAge);
+        dp.vy -= 7.2 * dt;
+        dp.sprite.position.x += dp.vx * dt;
+        dp.sprite.position.y += dp.vy * dt;
+        dp.sprite.position.z += dp.vz * dt;
+        dp.vx *= Math.exp(-3.5 * dt);
+        dp.vz *= Math.exp(-3.5 * dt);
+        dp.sprite.scale.setScalar(dp.startScale + (dp.endScale - dp.startScale) * p);
+        dp.sprite.material.opacity = Math.max(0, (1 - p) * dp.startOpacity);
+        if (p >= 1) {
+          releaseDirtPuff(dp);
+          dirtPuffs.splice(i, 1);
+        }
+      }
+
       return hadActivity;
     },
 
@@ -787,7 +914,9 @@ export function createRangeShots(scene: THREE.Scene) {
       shotPool.length = 0;
       for (const b of blastPool) b.mesh.material.dispose();
       blastPool.length = 0;
-      for (const resource of [sphere, ring, tracer, flare, blastMat, dust]) resource.dispose();
+      for (const p of dirtPuffPool) p.sprite.material.dispose();
+      dirtPuffPool.length = 0;
+      for (const resource of [sphere, ring, tracer, flare, blastMat, dust, dirtPuffTex]) resource.dispose();
     },
   };
 }

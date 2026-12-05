@@ -111,7 +111,10 @@ export function DeltaForceReticle({ hud }: Props) {
         </div>
         <div className="df-plane-telemetry is-right">
           <div><span>ALT</span><strong>{player.planeAltitudeMeters}</strong><small>M</small></div>
-          <div><span>{isCannon ? '30MM' : '13MM'}</span><strong>{isCannon ? player.planeCannonAmmo : `${heatPct}%`}</strong></div>
+          <div className={!isCannon && player.planeMgOverheated ? 'is-wep' : ''}>
+            <span>{isCannon ? '30MM' : 'MG'}</span>
+            <strong>{isCannon ? player.planeCannonAmmo : (player.planeMgOverheated ? 'HOT' : `${heatPct}%`)}</strong>
+          </div>
         </div>
 
         {player.planeOutOfBounds && (

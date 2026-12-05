@@ -746,10 +746,10 @@ export function createTankWrecks(scene: THREE.Scene) {
       planeWrecks.push({
         root,
         position: root.position.clone(),
-        velocity: alreadyOnGround ? new THREE.Vector3() : velocity.clone().multiplyScalar(0.62),
-        rx: (Math.random() - 0.5) * 2.1,
-        ry: (Math.random() - 0.5) * 1.1,
-        rz: (Math.random() > 0.5 ? 1 : -1) * (1.8 + Math.random() * 1.6),
+        velocity: alreadyOnGround ? new THREE.Vector3() : velocity.clone(),
+        rx: 0.35 + Math.random() * 0.25,
+        ry: (Math.random() - 0.5) * 0.35,
+        rz: (Math.random() > 0.5 ? 1 : -1) * (2.2 + Math.random() * 1.4),
         settled: alreadyOnGround,
         age: 0,
         fireSpawnTimer: 0,
@@ -1054,10 +1054,12 @@ export function createTankWrecks(scene: THREE.Scene) {
         // Flicker attached engine flame continuously while falling and burning
         const flamePulse = 0.85 + 0.32 * Math.sin(pw.age * 24 + pw.position.x);
         if (!pw.settled) {
-          pw.velocity.multiplyScalar(1 - Math.min(0.25, 0.14 * dt));
-          pw.velocity.y -= GRAVITY * 0.95 * dt;
+          // Preserve full forward flight inertia with gentle drag and realistic plunging arc
+          pw.velocity.multiplyScalar(1 - Math.min(0.1, 0.04 * dt));
+          pw.velocity.y -= GRAVITY * 0.44 * dt;
           pw.position.addScaledVector(pw.velocity, dt);
           pw.root.position.copy(pw.position);
+          // Nose follows velocity arc while rolling in a death spiral
           pw.root.rotation.x += pw.rx * dt;
           pw.root.rotation.y += pw.ry * dt;
           pw.root.rotation.z += pw.rz * dt;

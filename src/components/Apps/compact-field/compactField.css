@@ -209,6 +209,33 @@
     border-color: rgba(245, 185, 66, 0.5);
     color: var(--warn);
   }
+  .hangar-size-switch {
+    display: flex;
+    align-items: center;
+    background: var(--surface);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius);
+    backdrop-filter: blur(10px);
+    padding: 3px;
+    gap: 2px;
+  }
+  .hangar-size-btn {
+    height: 36px;
+    padding: 0 9px;
+    border: 1px solid transparent;
+    border-radius: 3px;
+    background: transparent;
+    color: var(--quiet);
+    font: 600 12px/1 var(--mono);
+    letter-spacing: 0.04em;
+    transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+  }
+  .hangar-size-btn:hover { color: var(--ink); background: rgba(255, 255, 255, 0.06); }
+  .hangar-size-btn.active {
+    background: rgba(79, 163, 255, 0.18);
+    border-color: rgba(79, 163, 255, 0.55);
+    color: #9ed0ff;
+  }
 
   .hangar-top-actions {
     display: flex;
@@ -1057,7 +1084,7 @@
   }
   .mp-team-col.soviet .mp-team-header { background: rgba(78, 154, 241, 0.18); color: #9acbff; border-bottom: 1px solid rgba(78, 154, 241, 0.28); }
   .mp-team-col.germany .mp-team-header { background: rgba(224, 88, 76, 0.18); color: #ffb3ac; border-bottom: 1px solid rgba(224, 88, 76, 0.28); }
-  .mp-slot-list { list-style: none; margin: 0; padding: 6px; display: grid; gap: 4px; }
+  .mp-slot-list { list-style: none; margin: 0; padding: 6px; display: grid; gap: 4px; max-height: 280px; overflow-y: auto; }
   .mp-slot {
     display: flex;
     align-items: center;
@@ -1492,7 +1519,7 @@
     overflow: hidden;
   }
   .topbar-score-track i { display: block; height: 100%; transition: width 0.2s linear; }
-  .topbar-team.soviet .topbar-score-track i { background: #38d39f; margin-left: auto; }
+  .topbar-team.soviet .topbar-score-track i { background: #4fa3ff; margin-left: auto; }
   .topbar-team.germany .topbar-score-track i { background: #e85549; }
 
   .capture-strip { display: flex; gap: 5px; }
@@ -1502,7 +1529,7 @@
     border-radius: 2px; font: 700 11px/1 var(--mono); color: #f0f4f8;
     text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
   }
-  .cap-badge.owner-soviet { border-color: #38d39f; color: #b9ffe5; background: rgba(34, 168, 122, 0.34); }
+  .cap-badge.owner-soviet { border-color: #4fa3ff; color: #c7e6ff; background: rgba(79, 163, 255, 0.34); }
   .cap-badge.owner-germany { border-color: #e85549; color: #ffd4d0; background: rgba(212, 68, 56, 0.38); }
   .cap-badge.contested { animation: pulseCap 0.7s infinite alternate; }
   @keyframes pulseCap { from { opacity: 1; } to { opacity: 0.5; } }
@@ -3648,4 +3675,12 @@
 
 .hangar-tank-card.is-aircraft {
   border-color: rgba(91, 192, 255, 0.35);
+}
+
+.hangar-filter-divider {
+  width: 1px;
+  height: 18px;
+  background: rgba(255, 255, 255, 0.18);
+  margin: 0 4px;
+  align-self: center;
 }

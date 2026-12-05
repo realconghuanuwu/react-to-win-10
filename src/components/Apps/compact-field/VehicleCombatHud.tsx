@@ -72,6 +72,7 @@ export const VehicleCombatHud = memo(function VehicleCombatHud({ hud, keybinds, 
             <div className="vc-hint-row"><span>Manual Roll</span><kbd>{keyLabel(keybinds.plane.rollLeft)}</kbd><kbd>{keyLabel(keybinds.plane.rollRight)}</kbd></div>
             <div className="vc-hint-row"><span>Reload Cannons</span><kbd>{keyLabel(keybinds.plane.reload)}</kbd></div>
             <div className="vc-hint-row"><span>Zoom / Cam</span><kbd>RMB</kbd><kbd>{keyLabel(keybinds.plane.view)}</kbd></div>
+            <div className="vc-hint-row"><span>Free Look</span><kbd>Alt</kbd></div>
             <div className="vc-seat-row">
               <span>{player.driverName}</span>
               <span className="vc-seat-badge">AIR</span>
@@ -251,6 +252,7 @@ export const VehicleCombatHud = memo(function VehicleCombatHud({ hud, keybinds, 
           <div className="vc-hint-row"><span>Switch AP/HE (Crate)</span><kbd>{keyLabel(keybinds.tank.switchAmmo)}</kbd></div>
           <div className="vc-hint-row"><span>Zoom</span><kbd>RMB</kbd></div>
           <div className="vc-hint-row"><span>Perspective</span><kbd>{keyLabel(keybinds.tank.view)}</kbd></div>
+          <div className="vc-hint-row"><span>Free Look</span><kbd>Alt</kbd></div>
           <div className="vc-hint-row"><span>Chat / Radio</span><kbd>{keyLabel(keybinds.shared.chat)}</kbd><kbd>{keyLabel(keybinds.shared.radio)}</kbd></div>
           <div className="vc-seat-row">
             <span>{player.driverName}</span>

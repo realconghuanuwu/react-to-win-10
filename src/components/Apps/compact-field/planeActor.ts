@@ -57,6 +57,7 @@ export const AIRSPACE_HARD_BOUND = MAP_HALF + 260; // 560 world units
 export const AIR_SPAWN_OFFSET = MAP_HALF + 130; // 430 world units behind base
 export const AIR_SPAWN_ALTITUDE = 62; // ~186m real altitude above base
 export const AIR_CEILING = 165; // ~495m real ceiling
+export const PLANE_RESPAWN_SECONDS = 40;
 
 export function kmhToWorldSpeed(kmh: number): number {
   return kmh / (3.6 * WORLD_SCALE);
@@ -98,16 +99,16 @@ export const PLANE_SPECS: Record<PlaneId, PlaneSpec> = {
         muzzleBones: ['Gun_Cowling_L', 'Gun_Cowling_R'],
         maxAmmo: 0,
         reloadSeconds: 0,
-        heatPerShot: 0.022,
-        coolPerSecond: 0.34,
+        heatPerShot: 0.036,
+        coolPerSecond: 0.28,
       },
       cannon: {
         label: '30mm MK 108 + 2× 20mm MG 151',
         shortLabel: '30/20MM',
         caliberLabel: '30mm Minengeschoß',
-        damageAir: 42,
-        damageGround: 18,
-        damageInfantry: 75,
+        damageAir: 50,
+        damageGround: 22,
+        damageInfantry: 90,
         rateOfFire: 4.2,
         muzzleSpeed: 205,
         isAutocannon: true,
@@ -150,16 +151,16 @@ export const PLANE_SPECS: Record<PlaneId, PlaneSpec> = {
         muzzleBones: ['Gun_Muzzle_L', 'Gun_Muzzle_R'],
         maxAmmo: 0,
         reloadSeconds: 0,
-        heatPerShot: 0.023,
-        coolPerSecond: 0.35,
+        heatPerShot: 0.040,
+        coolPerSecond: 0.28,
       },
       cannon: {
         label: '3× 23mm NS-23 Salvo',
         shortLabel: '3×23MM',
         caliberLabel: '23mm AP-I / HE',
-        damageAir: 38,
-        damageGround: 19,
-        damageInfantry: 70,
+        damageAir: 46,
+        damageGround: 23,
+        damageInfantry: 84,
         rateOfFire: 4.8,
         muzzleSpeed: 225,
         isAutocannon: true,
@@ -190,10 +191,13 @@ export interface AirSpawnPose {
  */
 export function getAirSpawnPose(faction: Faction, slotOffset = 0, spec: PlaneSpec = PLANE_SPECS.bf109k4): AirSpawnPose {
   const isGermany = faction === 'germany';
-  const x = isGermany ? AIR_SPAWN_OFFSET : -AIR_SPAWN_OFFSET;
-  const z = (slotOffset % 3 - 1) * 26 + (Math.random() - 0.5) * 18;
+  const idx = Math.abs(slotOffset);
+  const depthStep = Math.floor(idx / 2) * 24;
+  const x = isGermany ? AIR_SPAWN_OFFSET + depthStep : -(AIR_SPAWN_OFFSET + depthStep);
+  const zOffsets = [0, -30, 30, -60, 60] as const;
+  const z = zOffsets[idx % zOffsets.length] + (Math.random() - 0.5) * 10;
   const groundY = getTerrainHeight(isGermany ? 255 : -255, 0);
-  const y = groundY + AIR_SPAWN_ALTITUDE + (Math.abs(slotOffset) % 2) * 8;
+  const y = groundY + AIR_SPAWN_ALTITUDE + (idx % 3) * 8;
   // Local +Z forward: yaw = -PI/2 faces -X (West); yaw = +PI/2 faces +X (East)
   const yaw = isGermany ? -Math.PI / 2 : Math.PI / 2;
   const quaternion = new THREE.Quaternion().setFromAxisAngle(WORLD_UP, yaw);
@@ -570,6 +574,7 @@ export class PlaneActor {
 
   deactivate() {
     this.alive = false;
+    this.respawnTimer = 0;
     this.root.visible = false;
     this.trailLineL.visible = false;
     this.trailLineR.visible = false;
@@ -582,7 +587,7 @@ export class PlaneActor {
     this.alive = false;
     this.hp = 0;
     this.deaths += 1;
-    this.respawnTimer = RESPAWN_SECONDS;
+    this.respawnTimer = PLANE_RESPAWN_SECONDS;
     this.root.visible = false;
     this.trailLineL.visible = false;
     this.trailLineR.visible = false;
@@ -700,9 +705,11 @@ export class PlaneActor {
     this.getUp(_up);
     this.getLeft(_left);
 
-    // Roll control: manual A/D overrides auto-bank instructor
+    // Roll control: keep wings level with terrain when onGround; otherwise manual A/D or auto-bank
     let rollCmd = 0;
-    if (Math.abs(cmd.manualRoll) > 0.05) {
+    if (this.onGround) {
+      rollCmd = 0;
+    } else if (Math.abs(cmd.manualRoll) > 0.05) {
       rollCmd = cmd.manualRoll * this.spec.maxRollRate;
     } else {
       // Delta Force / War Thunder style smooth auto-bank into horizontal turns
@@ -716,14 +723,19 @@ export class PlaneActor {
       rollCmd = THREE.MathUtils.clamp(bankErr * 3.4, -this.spec.maxRollRate, this.spec.maxRollRate);
     }
 
-    // Pitch & yaw toward localAim
-    const speedAuthority = THREE.MathUtils.clamp(
-      (this.speed - kmhToWorldSpeed(this.spec.minSpeedKmh * 0.7)) /
-      Math.max(1, kmhToWorldSpeed(this.spec.cruiseSpeedKmh - this.spec.minSpeedKmh * 0.7)),
-      0.35,
-      1.15,
-    );
-    const pitchUpErr = Math.atan2(_localAim.y, Math.max(0.25, _localAim.z));
+    // Pitch & yaw toward localAim (on ground, allow smooth takeoff as soon as speed >= 78% minSpeed & nose pulled up)
+    const canTakeoff = this.onGround && this.getSpeedKmh() >= this.spec.minSpeedKmh * 0.78 && desiredAim.y > 0.08;
+    const speedAuthority = this.onGround
+      ? (canTakeoff ? 1.0 : 0.5)
+      : THREE.MathUtils.clamp(
+        (this.speed - kmhToWorldSpeed(this.spec.minSpeedKmh * 0.7)) /
+        Math.max(1, kmhToWorldSpeed(this.spec.cruiseSpeedKmh - this.spec.minSpeedKmh * 0.7)),
+        0.35,
+        1.15,
+      );
+    const pitchUpErr = this.onGround && !canTakeoff
+      ? 0
+      : Math.atan2(_localAim.y, Math.max(0.25, _localAim.z));
     const yawLeftErr = Math.atan2(_localAim.x, Math.max(0.25, _localAim.z));
 
     const pitchRate = THREE.MathUtils.clamp(pitchUpErr * 3.6, -this.spec.maxPitchRate, this.spec.maxPitchRate) * speedAuthority;
@@ -747,8 +759,9 @@ export class PlaneActor {
       : minSpd + (maxSpd - minSpd) * Math.min(1, this.throttle);
     const diveAccel = this.onGround ? 0 : -_fwd.y * 9.5;
     const turnDrag = (Math.abs(pitchRate) + Math.abs(yawRate)) * (this.onGround ? 1.5 : 3.2);
-    const groundFriction = this.onGround ? Math.max(0, (1 - this.throttle * 1.4) * 8.5) : 0;
-    this.speed += ((targetSpeed - this.speed) * 1.15 + diveAccel - turnDrag - groundFriction) * dt;
+    const accelGain = this.onGround && this.throttle > 0.45 ? 2.1 : 1.15;
+    const groundFriction = this.onGround ? Math.max(0, (1 - this.throttle * 1.6) * 8.5) : 0;
+    this.speed += ((targetSpeed - this.speed) * accelGain + diveAccel - turnDrag - groundFriction) * dt;
     this.speed = THREE.MathUtils.clamp(
       this.speed,
       this.onGround ? 0 : minSpd * 0.78,
@@ -780,9 +793,9 @@ export class PlaneActor {
     this.root.quaternion.copy(this.quaternion);
     this.root.updateMatrixWorld(true);
 
-    // Spin propeller around local Y bone axis
+    // Spin propeller around local Y bone axis (slower idle spin when parked on ground)
     if (this.propellerNode) {
-      const propRpm = 22 + this.throttle * 34;
+      const propRpm = this.onGround && this.speed < 0.5 ? (8 + this.throttle * 26) : (22 + this.throttle * 34);
       this.propellerNode.rotation.y = (this.propellerNode.rotation.y + propRpm * dt) % (Math.PI * 2);
     }
 
@@ -800,9 +813,14 @@ export class PlaneActor {
       }
     }
 
-    // Terrain landing, grazing & hard-crash physics
+    // Terrain landing, grazing & hard-crash physics (flush belly contact at groundY + 0.22)
     const groundY = getTerrainHeight(this.position.x, this.position.z);
-    if (this.position.y <= groundY + 0.65) {
+    const groundTouchY = groundY + 0.22;
+    if (canTakeoff) {
+      // Smoothly lift off once takeoff speed is reached and player pulls nose up
+      this.onGround = false;
+      this.position.y = Math.max(this.position.y, groundTouchY + 0.12);
+    } else if (this.position.y <= groundTouchY + (this.onGround ? 0.35 : 0.08)) {
       getTerrainNormal(this.position.x, this.position.z, _terrainNormal);
       this.getForward(_fwd);
       this.getUp(_up);
@@ -814,47 +832,49 @@ export class PlaneActor {
 
       // 1. Direct fatal crash: steep nose-first impact, inverted slam, or violent vertical drop
       const isFatalCrash =
-        impactDot > 0.42 ||
-        uprightDot < 0.38 ||
-        sinkRate > 12.5;
+        !this.onGround && (
+          impactDot > 0.42 ||
+          uprightDot < 0.38 ||
+          sinkRate > 12.5
+        );
 
       if (isFatalCrash) {
-        this.position.y = groundY + 0.5;
+        this.position.y = groundY + 0.28;
         this.onGround = true;
         this.kill();
         return true;
       }
 
-      // Non-fatal ground contact: keep above terrain & smoothly align nose parallel to slope
-      this.position.y = groundY + 0.65;
+      // Non-fatal ground contact: sit flush on the terrain & align smoothly with slope
+      this.position.y = groundTouchY;
       this.onGround = true;
 
-      // Project forward vector onto terrain plane so the aircraft skids/levels cleanly
+      // Project forward vector onto terrain plane so the aircraft slides/rests flat on the ground
       _groundFwd.copy(_fwd).addScaledVector(_terrainNormal, -_fwd.dot(_terrainNormal));
       if (_groundFwd.lengthSq() > 1e-5) {
         _groundFwd.normalize();
         _groundAlignQ.setFromUnitVectors(_fwd, _groundFwd);
         this.quaternion.premultiply(_groundAlignQ).normalize();
       }
-      // Also gently level bank angle toward terrain normal
+      // Level wings cleanly with terrain normal
       this.getUp(_up);
       _groundAlignQ.setFromUnitVectors(_up, _terrainNormal);
-      this.quaternion.slerp(_groundAlignQ.multiply(this.quaternion.clone()), Math.min(1, dt * 6)).normalize();
+      this.quaternion.slerp(_groundAlignQ.multiply(this.quaternion.clone()), Math.min(1, dt * 10)).normalize();
 
       // 2. Clean landing on flat terrain at gentle angle & moderate speed => 0 HP damage!
       const isCleanLanding =
-        terrainFlatness >= 0.94 &&
-        impactDot <= 0.16 &&
-        uprightDot >= 0.86 &&
-        speedKmh <= 230 &&
-        sinkRate <= 4.5;
+        terrainFlatness >= 0.93 &&
+        impactDot <= 0.18 &&
+        uprightDot >= 0.84 &&
+        speedKmh <= 255 &&
+        sinkRate <= 5.0;
 
       if (!isCleanLanding && speedKmh > 35 && this.scrapeCooldown <= 0) {
         // 3. Rough landing or low-altitude terrain graze => light chip damage, no instant explosion
-        const slopePenalty = Math.max(0, (0.96 - terrainFlatness) * 140);
+        const slopePenalty = Math.max(0, (0.95 - terrainFlatness) * 140);
         const anglePenalty = Math.max(0, impactDot * 48);
         const sinkPenalty = Math.max(0, (sinkRate - 3.0) * 3.2);
-        const speedPenalty = Math.max(0, (speedKmh - 260) * 0.045);
+        const speedPenalty = Math.max(0, (speedKmh - 230) * 0.045);
         const chipDmg = Math.round(THREE.MathUtils.clamp(6 + slopePenalty + anglePenalty + sinkPenalty + speedPenalty, 6, 36));
         this.scrapeCooldown = 0.28;
         this.lastScrapeDamage = chipDmg;

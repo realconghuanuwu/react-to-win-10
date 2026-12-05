@@ -98,7 +98,7 @@ function mapToWorld(px: number, size: number) {
   return (px / size) * (MAP_HALF * 2) - MAP_HALF;
 }
 
-function buildStaticBackground(size: number): HTMLCanvasElement {
+function buildStaticBackground(size: number, playerFaction: Faction): HTMLCanvasElement {
   const bg = document.createElement('canvas');
   bg.width = size;
   bg.height = size;
@@ -162,16 +162,17 @@ function buildStaticBackground(size: number): HTMLCanvasElement {
     ctx.restore();
   }
 
-  // Base Safezones & Parking Pads
+  // Base Safezones & Parking Pads (Ally ALWAYS blue, Enemy ALWAYS red)
   for (const fac of ['soviet', 'germany'] as const) {
     const sz = BASE_SAFEZONES[fac];
     const x0 = worldToMap(sz.minX, size);
     const z0 = worldToMap(sz.minZ, size);
     const w = worldToMap(sz.maxX, size) - x0;
     const h = worldToMap(sz.maxZ, size) - z0;
-    ctx.fillStyle = fac === 'soviet' ? 'rgba(79, 163, 255, 0.22)' : 'rgba(255, 93, 82, 0.22)';
+    const isAllyBase = fac === playerFaction;
+    ctx.fillStyle = isAllyBase ? 'rgba(79, 163, 255, 0.22)' : 'rgba(255, 93, 82, 0.22)';
     ctx.fillRect(x0, z0, w, h);
-    ctx.strokeStyle = fac === 'soviet' ? 'rgba(79, 163, 255, 0.78)' : 'rgba(255, 93, 82, 0.78)';
+    ctx.strokeStyle = isAllyBase ? 'rgba(79, 163, 255, 0.78)' : 'rgba(255, 93, 82, 0.78)';
     ctx.lineWidth = Math.max(1, 1.2 * scale);
     ctx.strokeRect(x0, z0, w, h);
   }
@@ -208,7 +209,7 @@ export function TacticalMinimap({
   onRotateBomberAngle,
 }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const bgRef = useRef<HTMLCanvasElement | null>(null);
+  const bgRef = useRef<{ canvas: HTMLCanvasElement; size: number; faction: Faction } | null>(null);
   const lastDrawAtRef = useRef(0);
   const bomberDragRef = useRef<{ x: number; z: number; px: number; py: number; rotated: boolean } | null>(null);
   const [hoverPos, setHoverPos] = useState<{ x: number; z: number } | null>(null);
@@ -234,10 +235,10 @@ export function TacticalMinimap({
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    if (!bgRef.current || bgRef.current.width !== size) {
-      bgRef.current = buildStaticBackground(size);
+    if (!bgRef.current || bgRef.current.size !== size || bgRef.current.faction !== playerFaction) {
+      bgRef.current = { canvas: buildStaticBackground(size, playerFaction), size, faction: playerFaction };
     }
-    ctx.drawImage(bgRef.current, 0, 0);
+    ctx.drawImage(bgRef.current.canvas, 0, 0);
     const scale = size / DEFAULT_SIZE;
 
     // Capture zones A, B, C, D
@@ -247,9 +248,11 @@ export function TacticalMinimap({
       const owner = state?.owner ?? 'neutral';
       const x = worldToMap(zDef.x, size);
       const y = worldToMap(zDef.z, size);
-      const color = owner === 'soviet' ? '#4fa3ff' : owner === 'germany' ? '#ff5d52' : '#eef1df';
+      const isAllyZone = owner === playerFaction;
+      const isEnemyZone = owner !== 'neutral' && owner !== playerFaction;
+      const color = isAllyZone ? '#4fa3ff' : isEnemyZone ? '#ff5d52' : '#eef1df';
 
-      ctx.fillStyle = owner === 'soviet' ? 'rgba(79, 163, 255, 0.22)' : owner === 'germany' ? 'rgba(255, 93, 82, 0.22)' : 'rgba(238, 241, 223, 0.14)';
+      ctx.fillStyle = isAllyZone ? 'rgba(79, 163, 255, 0.22)' : isEnemyZone ? 'rgba(255, 93, 82, 0.22)' : 'rgba(238, 241, 223, 0.14)';
       ctx.beginPath();
       ctx.arc(x, y, 8 * scale, 0, Math.PI * 2);
       ctx.fill();

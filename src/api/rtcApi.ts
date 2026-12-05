@@ -22,6 +22,7 @@ export interface RtcRoomListItem {
   hostUsername: string;
   playerCount: number;
   maxPlayers: number;
+  teamSize?: number;
   teamCounts?: { soviet: number; germany: number };
   createdAt: number;
 }
@@ -37,6 +38,7 @@ export interface RtcRoomResponse {
   visibility?: RtcRoomVisibility;
   status?: RtcRoomStatus;
   maxPlayers?: number;
+  teamSize?: number;
   peerId: string;
   hostPeerId: string;
   peers: RtcPeerInfo[];
@@ -61,6 +63,7 @@ export async function createRtcRoom(options?: {
   roomName?: string;
   team?: CompactFieldTeam;
   prefersPuma?: boolean;
+  teamSize?: number;
 }): Promise<RtcRoomResponse> {
   const { data } = await apiClient.post<RtcRoomResponse>('/api/rtc/rooms', options ?? {});
   return data;
