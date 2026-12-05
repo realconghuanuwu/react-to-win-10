@@ -422,7 +422,7 @@ export function createCompactField({
   const controller = new AbortController();
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.autoUpdate = graphics.shadowInterval === 0;
-  renderer.shadowMap.type = THREE.PCFShadowMap;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.0;
   viewport.append(renderer.domElement);
@@ -445,8 +445,20 @@ export function createCompactField({
   sun.shadow.camera.right = sun.shadow.camera.top = 20;
   sun.shadow.camera.near = 1;
   sun.shadow.camera.far = 65;
-  sun.shadow.normalBias = 0.018;
-  sun.shadow.bias = -0.0002;
+
+  const sunOffset = new THREE.Vector3(-16, 28, 12);
+  const sunLightBack = sunOffset.clone().normalize();
+  const sunLightRight = new THREE.Vector3(0, 1, 0).cross(sunLightBack).normalize();
+  const sunLightUp = new THREE.Vector3().crossVectors(sunLightBack, sunLightRight).normalize();
+  const sunFocusTmp = new THREE.Vector3();
+
+  function updateSunShadowBias() {
+    const span = sun.shadow.camera.right - sun.shadow.camera.left;
+    const texelWorld = span / Math.max(256, sun.shadow.mapSize.x);
+    sun.shadow.normalBias = Math.max(0.038, texelWorld * 1.35);
+    sun.shadow.bias = -0.0008;
+  }
+  updateSunShadowBias();
   scene.add(sun, sun.target);
 
   let battlefield: ReturnType<typeof buildBattlefield>;
@@ -1222,8 +1234,23 @@ export function createCompactField({
     if (!player) return;
     const focusPose = localInfantry && localInfantry.inVehicleId === null ? localInfantry.pose : player.pose;
     const py = getTerrainHeight(focusPose.x, focusPose.z);
-    sun.target.position.set(focusPose.x, py, focusPose.z);
-    sun.position.set(focusPose.x - 16, py + 28, focusPose.z + 12);
+    sunFocusTmp.set(focusPose.x, py, focusPose.z);
+
+    // Snap orthographic shadow frustum to exact texel increments in light-view space
+    // to eliminate sub-texel shadow edge swimming while driving over hills.
+    const span = sun.shadow.camera.right - sun.shadow.camera.left;
+    const texel = span / Math.max(256, sun.shadow.mapSize.x);
+    const u = Math.round(sunFocusTmp.dot(sunLightRight) / texel) * texel;
+    const v = Math.round(sunFocusTmp.dot(sunLightUp) / texel) * texel;
+    const w = Math.round(sunFocusTmp.dot(sunLightBack) / 0.25) * 0.25;
+
+    sun.target.position.set(0, 0, 0)
+      .addScaledVector(sunLightRight, u)
+      .addScaledVector(sunLightUp, v)
+      .addScaledVector(sunLightBack, w);
+    sun.position.copy(sun.target.position).add(sunOffset);
+    sun.target.updateMatrixWorld();
+    sun.updateMatrixWorld();
   }
 
   function stop() {
@@ -2813,10 +2840,14 @@ export function createCompactField({
   }
 
   function renderScene(refreshShadows = false, now = performance.now()) {
+    const focusMoving = Boolean(
+      (player && player.alive && (Math.abs(player.leftSpeed) > 0.02 || Math.abs(player.rightSpeed) > 0.02)) ||
+      (localInfantry && localInfantry.inVehicleId === null && localInfantry.moveSpeed > 0.04),
+    );
     if (graphics.shadowInterval === 0) {
       syncSun();
-    } else if (refreshShadows || now - lastShadowUpdate >= graphics.shadowInterval - 1) {
-      // Only move sun position/target on frames that actually re-render the shadow map.
+    } else if (refreshShadows || focusMoving || now - lastShadowUpdate >= graphics.shadowInterval - 1) {
+      // Always keep shadows in lockstep when the local unit moves so hull self-shadows never strobe.
       syncSun();
       renderer.shadowMap.needsUpdate = true;
       lastShadowUpdate = now;
@@ -4026,6 +4057,7 @@ export function createCompactField({
         sun.shadow.map = null;
         sun.shadow.mapPass = null;
         sun.shadow.mapSize.setScalar(shadowSize);
+        updateSunShadowBias();
       }
       renderer.shadowMap.autoUpdate = graphics.shadowInterval === 0;
 

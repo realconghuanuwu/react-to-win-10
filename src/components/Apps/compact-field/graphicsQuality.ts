@@ -5,7 +5,7 @@ export const GRAPHICS_PRESETS = {
   low: {
     scales: [0.85, 0.72, 0.6],
     shadowSize: 512,
-    shadowInterval: 1000 / 15,
+    shadowInterval: 0,
     foliageLodScale: 0.75,
     maxPixelRatio: 1.0,
     occlusion: false,
@@ -15,7 +15,7 @@ export const GRAPHICS_PRESETS = {
   medium: {
     scales: [1, 0.88, 0.75],
     shadowSize: 1024,
-    shadowInterval: 1000 / 30,
+    shadowInterval: 0,
     foliageLodScale: 0.9,
     maxPixelRatio: 1.0,
     occlusion: false,
@@ -25,7 +25,7 @@ export const GRAPHICS_PRESETS = {
   high: {
     scales: [1, 0.9],
     shadowSize: 2048,
-    shadowInterval: 1000 / 45,
+    shadowInterval: 0,
     foliageLodScale: 1.15,
     maxPixelRatio: 1.25,
     occlusion: false,
