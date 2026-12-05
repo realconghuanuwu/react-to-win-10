@@ -2,6 +2,7 @@ import type { SmokeSightTest } from './smokeScreen';
 import * as THREE from 'three';
 import type { ZoneState } from './domination';
 import type { InfantryActor } from './infantryActor';
+import { SHOT_GRAVITY } from './rangeShots';
 import type { TankActor } from './tankActor';
 import {
   BASE_CENTER_X,
@@ -59,7 +60,6 @@ interface TankKinematics {
   vz: number;
 }
 
-const GRAVITY = 4.2;
 const botBrains = new Map<string, BotBrain>();
 const tankKinematics = new Map<string, TankKinematics>();
 const aiColliderOut: ObstacleCollider[] = [];
@@ -608,7 +608,7 @@ export function computeAiCommand(
 
     const botY = getTerrainHeight(bot.pose.x, bot.pose.z) + 0.62;
     const enemyY = getTerrainHeight(leadX, leadZ) + (targetEnemy.isInfantry ? 0.30 : 0.48);
-    const dropComp = 0.5 * GRAVITY * travelTime * travelTime * 0.75;
+    const dropComp = 0.5 * SHOT_GRAVITY * travelTime * travelTime * 0.75;
     const desiredPitch = Math.atan2(enemyY + dropComp - botY, leadDist) + swayPitch;
 
     nextPitch = THREE.MathUtils.clamp(

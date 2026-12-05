@@ -11,16 +11,16 @@ import {
 import type { BattlefieldTerrain } from './terrain';
 import { getTerrainHeight, intersectSegmentVerticalCylinder, isInFactionSafezone, MAP_HALF, type Faction, type ObstacleCollider } from './worldMap';
 
-const MUZZLE_SPEED = 95;
-const GRAVITY = 4.2;
-export const COAX_MUZZLE_SPEED = 138;
+const MUZZLE_SPEED = 135;
+export const SHOT_GRAVITY = 1.5;
+export const COAX_MUZZLE_SPEED = 185;
 const NEARBY_BLOCK_DISTANCE = 40;
 const PREVIEW_STEP_SECONDS = 1 / 30;
 
 type ShotColliders = ReadonlyArray<ObstacleCollider> | BattlefieldTerrain['queryColliders'];
 
 function getShotGravity(isTracer: boolean) {
-  return isTracer ? GRAVITY * 0.45 : GRAVITY;
+  return isTracer ? SHOT_GRAVITY * 0.45 : SHOT_GRAVITY;
 }
 
 function getObstacleHitT(from: THREE.Vector3, to: THREE.Vector3, colliders: ShotColliders) {
@@ -172,7 +172,7 @@ export function createRangeShots(scene: THREE.Scene) {
     return {
       origin: new THREE.Vector3(),
       velocity: new THREE.Vector3(),
-      gravity: GRAVITY,
+      gravity: SHOT_GRAVITY,
       ownerId: 'player',
       ownerFaction: 'soviet',
       damage: 110,
