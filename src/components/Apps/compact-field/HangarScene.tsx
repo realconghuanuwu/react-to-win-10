@@ -34,12 +34,12 @@ const CANVAS_STYLE = { width: '100%', height: '100%', display: 'block', touchAct
 const GRAPHICS_OPTIONS = { antialias: true, powerPreference: 'high-performance' } as const;
 const TOUCH_GRAPHICS_OPTIONS = { ...GRAPHICS_OPTIONS, antialias: false };
 
-function HangarOrbit() {
+function HangarOrbit({ previewOffset = 0 }: { previewOffset?: number }) {
   const app = useApp();
   const camera = useRef<PlayCanvasEntity>(null);
   const orbit = useRef({
     yaw: 0.62, targetYaw: 0.62, pitch: 0.24, targetPitch: 0.24,
-    distance: 5.2, targetDistance: 5.2, pointer: -1, lastX: 0, lastY: 0, resumeAt: 0,
+    distance: 5.2, targetDistance: 5.2, shift: previewOffset, pointer: -1, lastX: 0, lastY: 0, resumeAt: 0,
   });
 
   useEffect(() => {
@@ -87,13 +87,17 @@ function HangarOrbit() {
     state.yaw = math.lerp(state.yaw, state.targetYaw, damp);
     state.pitch = math.lerp(state.pitch, state.targetPitch, damp);
     state.distance = math.lerp(state.distance, state.targetDistance, damp);
+    state.shift = math.lerp(state.shift, previewOffset, damp);
     const radius = Math.cos(state.pitch) * state.distance;
+    // Shift camera + lookAt along camera-left so the tank sits cleanly in the right-hand preview pane
+    const shiftX = -Math.cos(state.yaw) * state.shift;
+    const shiftZ = Math.sin(state.yaw) * state.shift;
     camera.current?.setPosition(
-      Math.sin(state.yaw) * radius,
+      shiftX + Math.sin(state.yaw) * radius,
       0.72 + Math.sin(state.pitch) * state.distance,
-      Math.cos(state.yaw) * radius,
+      shiftZ + Math.cos(state.yaw) * radius,
     );
-    camera.current?.lookAt(0, 0.72, 0);
+    camera.current?.lookAt(shiftX, 0.72, shiftZ);
   });
 
   return (
@@ -188,8 +192,8 @@ function HangarTank({ url, modelScale, paint, onStatus }: {
   return <Entity name="Hangar tank display" ref={model}>{asset && <Gltf asset={asset} />}</Entity>;
 }
 
-function HangarStage({ url, modelScale, paint, onStatus, touchGraphics }: {
-  url: string; modelScale: number; paint: TankPaint; onStatus: (status: ModelStatus) => void; touchGraphics: boolean;
+function HangarStage({ url, modelScale, paint, onStatus, touchGraphics, previewOffset }: {
+  url: string; modelScale: number; paint: TankPaint; onStatus: (status: ModelStatus) => void; touchGraphics: boolean; previewOffset: number;
 }) {
   const app = useApp();
   usePlayCanvasRenderBudget(2);
@@ -240,7 +244,7 @@ function HangarStage({ url, modelScale, paint, onStatus, touchGraphics }: {
 
   return (
     <>
-      <HangarOrbit />
+      <HangarOrbit previewOffset={previewOffset} />
       <Entity name="Hangar key light" rotation={[34, 27, -27]}>
         <Light
           type="directional" color="#fff1dc" intensity={2.3} castShadows
@@ -276,7 +280,7 @@ function HangarStage({ url, modelScale, paint, onStatus, touchGraphics }: {
   );
 }
 
-export function HangarScene({ tankId, paint }: { tankId: TankId; paint: TankPaint }) {
+export function HangarScene({ tankId, paint, previewOffset = 0 }: { tankId: TankId; paint: TankPaint; previewOffset?: number }) {
   const [touchGraphics] = useState(hasCoarsePointer);
   const spec = TANK_SPECS[tankId];
   const url = BASE + spec.url;
@@ -303,7 +307,7 @@ export function HangarScene({ tankId, paint }: { tankId: TankId; paint: TankPain
         graphicsDeviceOptions={touchGraphics ? TOUCH_GRAPHICS_OPTIONS : GRAPHICS_OPTIONS}
         autoRender={!touchGraphics} maxDeltaTime={0.05} style={CANVAS_STYLE}
       >
-        <HangarStage url={url} modelScale={spec.scale} paint={paint} onStatus={onStatus} touchGraphics={touchGraphics} />
+        <HangarStage url={url} modelScale={spec.scale} paint={paint} onStatus={onStatus} touchGraphics={touchGraphics} previewOffset={previewOffset} />
       </Application>
       {status !== 'ready' && (
         <div className="hangar-loading-pill">

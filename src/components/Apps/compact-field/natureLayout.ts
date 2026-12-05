@@ -180,7 +180,7 @@ export function createNatureLayout() {
 export const GROUND_COVER_CHUNKS = 10;
 export const GROUND_COVER_CHUNK_SIZE = MAP_HALF * 2 / GROUND_COVER_CHUNKS;
 // Keep grass biome multipliers bright so vertexColor controls exact root-to-tip shading without crushing roots to black
-export const GROUND_COVER_TINTS = ['#f2f7e4', '#cde0aa', '#f5e5a8', '#ebd288', '#e0be70'];
+export const GROUND_COVER_TINTS = ['#dde3cf', '#c2cfa8', '#f5e5a8', '#ebd288', '#e0be70'];
 
 export interface GroundCoverItem {
   x: number;
@@ -313,11 +313,11 @@ export function grassShape(bladesPerTuft: number, bladeWidth: number): FoliageSh
   const colors: number[] = [];
   const indices: number[] = [];
 
-  // Root matches terrain #4b5930 with subtle AO; tips brighten to lush SkinnedGrass / BotW sunlit greens
-  const rootCol = linearTerrainColor('#3e4e24');
-  const tipFresh = linearTerrainColor('#82ab3c');
-  const tipWarm = linearTerrainColor('#9cc24c');
-  const tipLush = linearTerrainColor('#719934');
+  // Deep, grounded battlefield greens that blend naturally into terrain without looking neon/plastic
+  const rootCol = linearTerrainColor('#263318');
+  const tipFresh = linearTerrainColor('#4b632c');
+  const tipWarm = linearTerrainColor('#5a6e33');
+  const tipLush = linearTerrainColor('#3d5424');
   let vertOffset = 0;
 
   for (let t = 0; t < bladesPerTuft; t++) {

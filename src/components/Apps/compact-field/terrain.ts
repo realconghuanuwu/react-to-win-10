@@ -612,6 +612,7 @@ export interface BattlefieldTerrain {
   setRuralBuildings: (pack: THREE.Object3D) => void;
   setAmmoCrates: (template: THREE.Object3D, extraCrates?: ReadonlyArray<AmmoCrateDef>) => void;
   setRoadAnisotropy: (anisotropy: number) => void;
+  setShaderLighting: (sunDir: THREE.Vector3, sssColor: THREE.Color, sssStrength: number) => void;
   colliders: ObstacleCollider[];
   queryColliders: (x: number, z: number, radius: number, out?: ObstacleCollider[]) => ObstacleCollider[];
   testSoftObstacleSegment: (
@@ -956,18 +957,22 @@ export function buildBattlefield(
   const grassTimeUniform = { value: 0 };
   const grassCamPosUniform = { value: new THREE.Vector3() };
   const grassFadeRangeUniform = { value: new THREE.Vector2(150, 175) };
+  const grassSunDirUniform = { value: new THREE.Vector3(-16, 28, 12).normalize() };
+  const grassSssColorUniform = { value: new THREE.Color(0, 0, 0) };
   const grassTramplersUniform = {
     value: Array.from({ length: MAX_TRAMPLE_TANKS }, () => new THREE.Vector4(0, -1000, 0, 0)),
   };
 
   const attachWind = (mat: THREE.MeshLambertMaterial, swayAmp: number, tipMin: number, tipMax: number, domeNormals = false) => {
-    mat.customProgramCacheKey = () => `compact-field-skinned-grass-v1-${domeNormals ? 'dome' : 'std'}-${swayAmp}-${tipMin}-${tipMax}`;
+    mat.customProgramCacheKey = () => `compact-field-skinned-grass-v2-${domeNormals ? 'dome' : 'std'}-${swayAmp}-${tipMin}-${tipMax}`;
     mat.onBeforeCompile = (shader) => {
       shader.uniforms.uTime = grassTimeUniform;
       shader.uniforms.uCamPos = grassCamPosUniform;
       shader.uniforms.uFadeRange = grassFadeRangeUniform;
+      shader.uniforms.uSunDir = grassSunDirUniform;
+      shader.uniforms.uSssColor = grassSssColorUniform;
       shader.uniforms.uTramplers = grassTramplersUniform;
-      shader.vertexShader = `uniform float uTime;\nuniform vec3 uCamPos;\nuniform vec2 uFadeRange;\nuniform vec4 uTramplers[${MAX_TRAMPLE_TANKS}];\n${shader.vertexShader}`.replace(
+      shader.vertexShader = `uniform float uTime;\nuniform vec3 uCamPos;\nuniform vec2 uFadeRange;\nuniform vec4 uTramplers[${MAX_TRAMPLE_TANKS}];\nvarying float vGrassTip;\nvarying vec3 vGrassWorldPos;\n${shader.vertexShader}`.replace(
         '#include <begin_vertex>',
         `#include <begin_vertex>
         vec4 instPos = instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0);
@@ -975,6 +980,8 @@ export function buildBattlefield(
         float distFade = 1.0 - smoothstep(uFadeRange.x, uFadeRange.y, camDist);
         transformed *= distFade;
         float hFrac = smoothstep(${tipMin.toFixed(2)}, ${tipMax.toFixed(2)}, position.y);
+        vGrassTip = hFrac;
+        vGrassWorldPos = (modelMatrix * instanceMatrix * vec4(transformed, 1.0)).xyz;
         if (camDist < 90.0 && hFrac > 0.001) {
           float wavePhase = uTime * 2.1 + instPos.x * 0.24 + instPos.z * 0.19;
           float gust = sin(wavePhase) * 0.65 + sin(wavePhase * 2.3 + 1.7) * 0.35;
@@ -1016,6 +1023,16 @@ export function buildBattlefield(
           'vec3 normal = normalize( vNormal );\nvec3 nonPerturbedNormal = normal;',
         );
       }
+      // Subtle backlit sun translucency (fake subsurface scattering) on grass & wheat tips
+      shader.fragmentShader = `uniform vec3 uSunDir;\nuniform vec3 uSssColor;\nvarying float vGrassTip;\nvarying vec3 vGrassWorldPos;\n${shader.fragmentShader}`.replace(
+        '#include <opaque_fragment>',
+        `if (uSssColor.r + uSssColor.g + uSssColor.b > 0.001) {
+          vec3 viewDirW = normalize(cameraPosition - vGrassWorldPos);
+          float backLit = pow(clamp(dot(viewDirW, -uSunDir), 0.0, 1.0), 3.0);
+          outgoingLight += diffuseColor.rgb * uSssColor * (0.28 + 0.72 * backLit) * vGrassTip;
+        }
+        #include <opaque_fragment>`,
+      );
     };
   };
 
@@ -1754,6 +1771,10 @@ export function buildBattlefield(
       for (const mesh of dirtyMeshes) {
         mesh.instanceMatrix.needsUpdate = true;
       }
+    },
+    setShaderLighting(sunDir: THREE.Vector3, sssColor: THREE.Color, sssStrength: number) {
+      grassSunDirUniform.value.copy(sunDir);
+      grassSssColorUniform.value.copy(sssColor).multiplyScalar(sssStrength);
     },
     getRenderStats() {
       return { grassNear: grassNearCount, grassMid: grassMidCount, grassUltra: grassUltraCount };

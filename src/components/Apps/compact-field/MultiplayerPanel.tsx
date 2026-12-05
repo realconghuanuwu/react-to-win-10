@@ -1,7 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { extractAxiosErrorMessage } from '../../../api/http';
 import {
-  getRtcRoomInfo,
   type CompactFieldTeam,
   type RtcPeerInfo,
   type RtcRoomInfo,
@@ -108,11 +106,8 @@ export function MultiplayerPanel({
   const [newRoomName, setNewRoomName] = useState('');
   const [newVisibility, setNewVisibility] = useState<RtcRoomVisibility>('public');
   const [newTeam, setNewTeam] = useState<CompactFieldTeam>(preferredTeam ?? 'soviet');
-  const [codeInput, setCodeInput] = useState('');
   const [pendingJoinRoom, setPendingJoinRoom] = useState<RtcRoomInfo | null>(null);
   const [selectedJoinTeam, setSelectedJoinTeam] = useState<CompactFieldTeam>(preferredTeam ?? 'soviet');
-  const [lookupError, setLookupError] = useState<string | null>(null);
-  const [lookingUp, setLookingUp] = useState(false);
   const [copied, setCopied] = useState(false);
 
   const ensureTankForTeam = useCallback(
@@ -155,29 +150,6 @@ export function MultiplayerPanel({
     const preferredCount = preferredTeam === 'germany' ? deCount : suCount;
     setSelectedJoinTeam(preferredTeam && preferredCount < MAX_TEAM_PLAYERS ? preferredTeam : defaultTeam);
     setPendingJoinRoom(info);
-    setLookupError(null);
-  };
-
-  const handleLookupCode = async (rawCode: string) => {
-    const code = rawCode.trim().toUpperCase();
-    if (!code) {
-      setLookupError('Enter a 4-character room code.');
-      return;
-    }
-    setLookingUp(true);
-    setLookupError(null);
-    try {
-      const info = await getRtcRoomInfo(code);
-      if (info.appId && info.appId !== 'compact-field') {
-        setLookupError('This room code is for a different game.');
-        return;
-      }
-      openTeamPickerForRoom(info);
-    } catch (err) {
-      setLookupError(await extractAxiosErrorMessage(err, 'Room not found or expired.'));
-    } finally {
-      setLookingUp(false);
-    }
   };
 
   if (roomCode) {
@@ -213,7 +185,7 @@ export function MultiplayerPanel({
           </div>
         </div>
 
-        {(error || lookupError) && <p className="mp-error">{error ?? lookupError}</p>}
+        {error && <p className="mp-error">{error}</p>}
 
         <div className="mp-teams-grid">
           {([
@@ -344,7 +316,7 @@ export function MultiplayerPanel({
         </button>
       </div>
 
-      {(error || lookupError) && <p className="mp-error">{error ?? lookupError}</p>}
+      {error && <p className="mp-error">{error}</p>}
 
       {pendingJoinRoom && (
         <div className="mp-join-picker" role="dialog" aria-label="Choose a team">
@@ -420,41 +392,28 @@ export function MultiplayerPanel({
       )}
 
       <div className="mp-browser-grid">
-        <section className="mp-panel">
+        <section className="mp-panel mp-rooms-panel">
           <div className="mp-panel-head">
-            <h3>ROOM LIST</h3>
+            <div className="mp-panel-title-group">
+              <h3>ACTIVE ROOMS</h3>
+              <span className="mp-room-count">{rooms.length}</span>
+            </div>
             <button
               type="button"
               className="mp-refresh-btn"
               disabled={loadingRooms}
               onClick={() => void refreshRooms()}
             >
-              {loadingRooms ? 'Loading…' : 'Refresh'}
-            </button>
-          </div>
-
-          <div className="mp-code-join-row">
-            <input
-              type="text"
-              maxLength={4}
-              value={codeInput}
-              onChange={(e) => setCodeInput(e.target.value.toUpperCase())}
-              placeholder="Enter room code (e.g. AB12)"
-              aria-label="Room code"
-            />
-            <button
-              type="button"
-              className="mp-action-btn"
-              disabled={lookingUp || isConnecting}
-              onClick={() => void handleLookupCode(codeInput)}
-            >
-              {lookingUp ? 'Looking up…' : 'Join by code'}
+              {loadingRooms ? 'Syncing…' : 'Refresh'}
             </button>
           </div>
 
           <div className="mp-room-list">
             {rooms.length === 0 ? (
-              <div className="mp-empty">No rooms yet. Create a room to get started.</div>
+              <div className="mp-empty">
+                <strong>No active rooms</strong>
+                <span>Create a room on the right to deploy a 6v6 match.</span>
+              </div>
             ) : (
               rooms.map((r, idx) => {
                 const suCount = r.teamCounts?.soviet ?? 0;
@@ -465,16 +424,18 @@ export function MultiplayerPanel({
                     <div className="mp-room-info">
                       <div className="mp-room-title">
                         <strong>{r.roomName || `${r.hostUsername}'s room`}</strong>
-                        <span className={`mp-badge vis-${r.visibility}`}>
-                          {r.visibility === 'public' ? (r.roomCode ?? 'PUBLIC') : 'PRIVATE'}
-                        </span>
                         <span className={`mp-status-pill ${r.status === 'playing' ? 'playing' : 'lobby'}`}>
                           {r.status === 'playing' ? 'In progress' : 'In lobby'}
                         </span>
                       </div>
-                      <small>
-                        Host: {r.hostUsername} · {r.playerCount}/{r.maxPlayers} players · SU {suCount}/6 · DE {deCount}/6
-                      </small>
+                      <div className="mp-room-meta">
+                        <span className="mp-host-label">Host: {r.hostUsername}</span>
+                        <span className="mp-team-split">
+                          <b className="su">SU {suCount}/6</b>
+                          <i className="sep">/</i>
+                          <b className="de">DE {deCount}/6</b>
+                        </span>
+                      </div>
                     </div>
                     {r.visibility === 'public' && r.roomCode ? (
                       <button
@@ -483,10 +444,10 @@ export function MultiplayerPanel({
                         disabled={isFull || isConnecting}
                         onClick={() => openTeamPickerForRoom({ ...r, roomCode: r.roomCode! })}
                       >
-                        {isFull ? 'Full' : r.status === 'playing' ? 'Join match' : 'Join room'}
+                        {isFull ? 'Full' : r.status === 'playing' ? 'Join Match' : 'Join Room'}
                       </button>
                     ) : (
-                      <span className="mp-priv-hint">Code required</span>
+                      <span className="mp-priv-hint">Private</span>
                     )}
                   </div>
                 );

@@ -41,6 +41,12 @@ import { VehicleCombatHud } from './VehicleCombatHud';
 import { FABRIC_PAINTS, isTankPaint, TANK_PAINTS, type TankPaint } from './tankPaint';
 import { hasCoarsePointer, TOUCH_FRAME_LIMIT } from './renderBudget';
 import { defaultGraphicsQuality, GRAPHICS_QUALITIES, type GraphicsQuality } from './graphicsQuality';
+import {
+  defaultShaderPreset,
+  SHADER_PRESETS,
+  SHADER_PRESET_LABELS,
+  type ShaderPreset,
+} from './shaderPipeline';
 import { keyLabel, loadKeybinds, normalizeKeyCode, saveKeybinds, type CombatMode, type Keybinds } from './keybinds';
 import { KeybindSettings } from './KeybindSettings';
 import { TouchBattleControls } from './TouchBattleControls';
@@ -241,6 +247,7 @@ type HangarMode = 'single' | 'multiplayer' | 'debug';
 const SENSITIVITY_STORAGE_KEY = 'compact-field-mouse-sensitivity';
 const FPS_LIMIT_STORAGE_KEY = 'compact-field-fps-limit';
 const GRAPHICS_QUALITY_STORAGE_KEY = 'compact-field-graphics-quality';
+const SHADER_PRESET_STORAGE_KEY = 'compact-field-shader-preset';
 const SCORE_TARGET = DOMINATION_SCORE_LIMIT.toLocaleString('en-US');
 
 function loadFpsLimit(): FpsLimit {
@@ -258,6 +265,16 @@ function loadGraphicsQuality(): GraphicsQuality {
   try {
     const stored = window.localStorage.getItem(GRAPHICS_QUALITY_STORAGE_KEY);
     return GRAPHICS_QUALITIES.find((quality) => quality === stored) ?? fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function loadShaderPreset(): ShaderPreset {
+  const fallback = defaultShaderPreset(hasCoarsePointer());
+  try {
+    const stored = window.localStorage.getItem(SHADER_PRESET_STORAGE_KEY);
+    return SHADER_PRESETS.find((preset) => preset === stored) ?? fallback;
   } catch {
     return fallback;
   }
@@ -321,6 +338,8 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
   const fpsLimitRef = useRef(fpsLimit);
   const [graphicsQuality, setGraphicsQuality] = useState(loadGraphicsQuality);
   const graphicsQualityRef = useRef(graphicsQuality);
+  const [shaderPreset, setShaderPreset] = useState(loadShaderPreset);
+  const shaderPresetRef = useRef(shaderPreset);
   const [keybinds, setKeybinds] = useState(loadKeybinds);
   const keybindsRef = useRef(keybinds);
   const [faction, setFaction] = useState<Faction>('soviet');
@@ -757,6 +776,7 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
       roomPaintSeed: rtcRef.current.roomCode ?? undefined,
       fpsLimit: fpsLimitRef.current,
       graphicsQuality: graphicsQualityRef.current,
+      shaderPreset: shaderPresetRef.current,
       mapMode,
       networkRole: mp.networkRole,
       myPeerId: mp.peerId,
@@ -1184,6 +1204,32 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
     </label>
   );
 
+  const shaderPresetSetting = (
+    <label className="setting-row setting-inline">
+      <span className="setting-label">Shader</span>
+      <select
+        className="setting-select"
+        value={shaderPreset}
+        onChange={(event) => {
+          const preset = SHADER_PRESETS.find((value) => value === event.target.value);
+          if (preset === undefined) return;
+          shaderPresetRef.current = preset;
+          setShaderPreset(preset);
+          game.current?.setShaderPreset(preset);
+          try {
+            window.localStorage.setItem(SHADER_PRESET_STORAGE_KEY, preset);
+          } catch {
+            // The setting still applies for the current session.
+          }
+        }}
+      >
+        {SHADER_PRESETS.map((preset) => (
+          <option key={preset} value={preset}>{SHADER_PRESET_LABELS[preset]}</option>
+        ))}
+      </select>
+    </label>
+  );
+
   const fpsLimitSetting = (
     <label className="setting-row setting-inline">
       <span className="setting-label">FPS limit</span>
@@ -1548,7 +1594,11 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
 
         {!started && (
           <div className="hangar-shell">
-            <HangarScene tankId={selectedTankId} paint={activePaint} />
+            <HangarScene
+              tankId={selectedTankId}
+              paint={activePaint}
+              previewOffset={menuScreen === 'multiplayer' && !rtc.roomCode ? 1.85 : 0}
+            />
 
             {/* Top Action & Mode Bar */}
             <header className="hangar-topbar">
@@ -1664,7 +1714,10 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
             </header>
 
             {/* Right Compact Tank Spec Strip */}
-            <aside className="hangar-spec-panel" aria-label="Tank stats">
+            <aside
+              className={`hangar-spec-panel${menuScreen === 'multiplayer' && !rtc.roomCode ? ' is-mp-active' : ''}`}
+              aria-label="Tank stats"
+            >
               <div className="hangar-spec-head">
                 <strong>{TANK_CLASS_LABELS[activeTank.tankClass]}</strong>
                 <span className={`hangar-spec-nation ${activeFactionCard.id}`}>
@@ -1809,50 +1862,58 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
             {/* Multiplayer Modal Drawer */}
             {menuScreen === 'multiplayer' && (
               <div
-                className="hangar-modal-backdrop"
+                className={`hangar-modal-backdrop${!rtc.roomCode ? ' is-mp-browser' : ''}`}
                 onClick={(e) => {
                   if (e.target === e.currentTarget && !rtc.roomCode) {
                     setMenuScreen('main');
                   }
                 }}
               >
-                <MultiplayerPanel
-                  roomCode={rtc.roomCode}
-                  roomName={rtc.roomName}
-                  visibility={rtc.visibility}
-                  roomStatus={rtc.roomStatus}
-                  myPeerId={rtc.myPeerId}
-                  isHost={rtc.isHost}
-                  myTeam={rtc.myTeam}
-                  peers={rtc.peers}
-                  connectedMap={rtc.connectedMap}
-                  pings={rtc.pings}
-                  connectionTypes={rtc.connectionTypes}
-                  isConnecting={rtc.isConnecting}
-                  error={rtc.error}
-                  onBack={() => setMenuScreen('main')}
-                  onListRooms={rtc.listRooms}
-                  preferredTeam={faction}
-                  selectedTankId={selectedTankId}
-                  onSelectTank={(tankId) => {
-                    setSelectedTankId(tankId);
-                    setFaction(TANK_SPECS[tankId].faction);
-                    rtc.setLocalTankId(tankId);
-                  }}
-                  onCreateRoom={(options) => {
-                    rtc.setLocalTankId(selectedTankId);
-                    return rtc.createRoom({ ...options, prefersPuma: selectedTankId === 'puma' });
-                  }}
-                  onJoinRoom={(code, team) => {
-                    rtc.setLocalTankId(selectedTankId);
-                    return rtc.joinRoom(code, team, selectedTankId === 'puma');
-                  }}
-                  onSwitchTeam={rtc.switchTeam}
-                  onKickPlayer={rtc.kickPlayer}
-                  onTransferHost={rtc.transferHost}
-                  onLeaveRoom={rtc.leaveRoom}
-                  onStartMatch={rtc.startMatch}
-                />
+                <div className={!rtc.roomCode ? 'mp-browser-shell' : 'mp-lobby-shell'}>
+                  <MultiplayerPanel
+                    roomCode={rtc.roomCode}
+                    roomName={rtc.roomName}
+                    visibility={rtc.visibility}
+                    roomStatus={rtc.roomStatus}
+                    myPeerId={rtc.myPeerId}
+                    isHost={rtc.isHost}
+                    myTeam={rtc.myTeam}
+                    peers={rtc.peers}
+                    connectedMap={rtc.connectedMap}
+                    pings={rtc.pings}
+                    connectionTypes={rtc.connectionTypes}
+                    isConnecting={rtc.isConnecting}
+                    error={rtc.error}
+                    onBack={() => setMenuScreen('main')}
+                    onListRooms={rtc.listRooms}
+                    preferredTeam={faction}
+                    selectedTankId={selectedTankId}
+                    onSelectTank={(tankId) => {
+                      setSelectedTankId(tankId);
+                      setFaction(TANK_SPECS[tankId].faction);
+                      rtc.setLocalTankId(tankId);
+                    }}
+                    onCreateRoom={(options) => {
+                      rtc.setLocalTankId(selectedTankId);
+                      return rtc.createRoom({ ...options, prefersPuma: selectedTankId === 'puma' });
+                    }}
+                    onJoinRoom={(code, team) => {
+                      rtc.setLocalTankId(selectedTankId);
+                      return rtc.joinRoom(code, team, selectedTankId === 'puma');
+                    }}
+                    onSwitchTeam={rtc.switchTeam}
+                    onKickPlayer={rtc.kickPlayer}
+                    onTransferHost={rtc.transferHost}
+                    onLeaveRoom={rtc.leaveRoom}
+                    onStartMatch={rtc.startMatch}
+                  />
+
+                  {!rtc.roomCode && (
+                    <div className="mp-tank-preview-pane" aria-hidden="true">
+                      <div className="mp-preview-hint">3D Preview · Drag to rotate · Scroll to zoom</div>
+                    </div>
+                  )}
+                </div>
               </div>
             )}
 
@@ -1924,6 +1985,7 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
                       />
                     </label>
                     {graphicsQualitySetting}
+                    {shaderPresetSetting}
                     {fpsLimitSetting}
                   </div>
                   <KeybindSettings bindings={keybinds} onChange={changeKeybinds} />
@@ -1999,6 +2061,7 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
                 </div>
               )}
               {graphicsQualitySetting}
+              {shaderPresetSetting}
               {fpsLimitSetting}
               <details className="keybind-settings audio-settings">
                 <summary>Audio</summary>

@@ -30,6 +30,7 @@ import { createRangeShots, COAX_MUZZLE_SPEED, predictNearbyPlantImpact } from '.
 import { createRenderBudget, hasCoarsePointer, renderPixelRatio, TOUCH_PIXEL_RATIO } from './renderBudget';
 import { createShellCraters } from './shellCraters';
 import { defaultGraphicsQuality, GRAPHICS_PRESETS, type GraphicsQuality } from './graphicsQuality';
+import { createShaderPipeline, defaultShaderPreset, type ShaderPreset } from './shaderPipeline';
 import { createTankSound } from './sound';
 import {
   getShellBallistics,
@@ -301,6 +302,7 @@ interface FieldOptions {
   roomPaintSeed?: string;
   fpsLimit?: FpsLimit;
   graphicsQuality?: GraphicsQuality;
+  shaderPreset?: ShaderPreset;
   mapMode?: MapMode;
   networkRole?: NetworkRole;
   myPeerId?: string | null;
@@ -351,6 +353,7 @@ export function createCompactField({
   roomPaintSeed,
   fpsLimit = DEFAULT_FPS_LIMIT,
   graphicsQuality,
+  shaderPreset,
   mapMode = 'domination',
   networkRole: initialNetworkRole = 'offline',
   myPeerId: initialPeerId = null,
@@ -436,7 +439,8 @@ export function createCompactField({
   const culledEntityRoots: THREE.Object3D[] = [];
   scene.background = new THREE.Color('#cbd1cf');
   scene.fog = new THREE.FogExp2('#cbd1cf', 0.0028);
-  scene.add(new THREE.HemisphereLight('#e9eeed', '#4c533c', 1.9));
+  const hemi = new THREE.HemisphereLight('#e9eeed', '#4c533c', 1.9);
+  scene.add(hemi);
 
   const sun = new THREE.DirectionalLight('#f4f2e8', 1.95);
   sun.castShadow = true;
@@ -444,13 +448,20 @@ export function createCompactField({
   sun.shadow.camera.left = sun.shadow.camera.bottom = -20;
   sun.shadow.camera.right = sun.shadow.camera.top = 20;
   sun.shadow.camera.near = 1;
-  sun.shadow.camera.far = 65;
+  sun.shadow.camera.far = 85;
 
   const sunOffset = new THREE.Vector3(-16, 28, 12);
   const sunLightBack = sunOffset.clone().normalize();
   const sunLightRight = new THREE.Vector3(0, 1, 0).cross(sunLightBack).normalize();
   const sunLightUp = new THREE.Vector3().crossVectors(sunLightBack, sunLightRight).normalize();
   const sunFocusTmp = new THREE.Vector3();
+
+  function updateSunBasis(nextOffset: THREE.Vector3) {
+    sunOffset.copy(nextOffset);
+    sunLightBack.copy(sunOffset).normalize();
+    sunLightRight.set(0, 1, 0).cross(sunLightBack).normalize();
+    sunLightUp.crossVectors(sunLightBack, sunLightRight).normalize();
+  }
 
   function updateSunShadowBias() {
     const span = sun.shadow.camera.right - sun.shadow.camera.left;
@@ -462,6 +473,18 @@ export function createCompactField({
   scene.add(sun, sun.target);
 
   let battlefield: ReturnType<typeof buildBattlefield>;
+  const shaderPipeline = createShaderPipeline({
+    renderer,
+    scene,
+    sun,
+    hemi,
+    initialPreset: shaderPreset ?? defaultShaderPreset(touchGraphics),
+    touchGraphics,
+    onLightingChanged(nextSunOffset, nextSunDir, sssColor, sssStrength) {
+      updateSunBasis(nextSunOffset);
+      battlefield?.setShaderLighting(nextSunDir, sssColor, sssStrength);
+    },
+  });
   let craters: ReturnType<typeof createShellCraters> | undefined;
   const domination = createDominationSystem(scene);
   const shots = createRangeShots(scene);
@@ -2889,7 +2912,7 @@ export function createCompactField({
     }
 
     try {
-      occlusion.render(camera);
+      occlusion.render(camera, () => shaderPipeline.render(camera, now * 0.001));
     } finally {
       for (let i = 0; i < culledEntityRoots.length; i++) {
         culledEntityRoots[i].visible = true;
@@ -3666,6 +3689,8 @@ export function createCompactField({
       renderer,
       graphics.roadAnisotropy,
     );
+    const initialSss = shaderPipeline.getSssParams();
+    battlefield.setShaderLighting(shaderPipeline.getSunDir(), initialSss.color, initialSss.strength);
     craters = createShellCraters(scene, battlefield.terrainMesh, (cx, cz, radius) => {
       battlefield?.onCraterBlast(cx, cz, radius);
     });
@@ -4064,6 +4089,13 @@ export function createCompactField({
       const now = performance.now();
       battlefield?.update(now * 0.001, 0, undefined, camera.position, zoomed, isAiming() ? 1 : graphics.foliageLodScale);
       if (resizeDrawingBuffer()) renderScene(true, now);
+    },
+    setShaderPreset(next: ShaderPreset) {
+      shaderPipeline.setPreset(next);
+      const now = performance.now();
+      syncSun();
+      renderer.shadowMap.needsUpdate = true;
+      renderScene(true, now);
     },
     setFpsLimit(limit: FpsLimit) {
       frameIntervalMs = 1000 / limit;
@@ -5028,6 +5060,7 @@ export function createCompactField({
       smoke.dispose();
       sound.dispose();
       sun.shadow.dispose();
+      shaderPipeline.dispose();
       occlusion.dispose();
       disposeKtx2Loader(renderer);
       disposeSceneResources(scene);

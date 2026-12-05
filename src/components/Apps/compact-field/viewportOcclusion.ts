@@ -190,9 +190,10 @@ export function createViewportOcclusion(
       });
       dirty = true;
     },
-    render(camera: THREE.PerspectiveCamera) {
+    render(camera: THREE.PerspectiveCamera, renderFn?: () => void) {
       if (!enabled) {
-        renderer.render(scene, camera);
+        if (renderFn) renderFn();
+        else renderer.render(scene, camera);
         return;
       }
       const query = queryRenderer;
@@ -302,7 +303,8 @@ export function createViewportOcclusion(
         suppressed.push(object);
       }
       try {
-        renderer.render(scene, camera);
+        if (renderFn) renderFn();
+        else renderer.render(scene, camera);
       } finally {
         for (let i = 0; i < suppressed.length; i++) suppressed[i].visible = true;
         suppressed.length = 0;
