@@ -126,7 +126,7 @@ export const TANK_SPECS: Record<TankId, TankSpec> = {
     url: 'assets/compact-field/t34-articulated.glb',
     scale: 1,
     maxHp: 820,
-    damage: 195,
+    damage: 293,
     hitRadius: 0.90,
     drive: {
       topSpeed: 51.1 / 3.6 / WORLD_SCALE,
@@ -136,11 +136,11 @@ export const TANK_SPECS: Record<TankId, TankSpec> = {
       accelDamp: 4.5,
       brakeDamp: 8.5,
     },
-    turretTurnSpeed: THREE.MathUtils.degToRad(50),
+    turretTurnSpeed: THREE.MathUtils.degToRad(32),
     barrelElevationSpeed: THREE.MathUtils.degToRad(28),
     minPitchDeg: -5,
     maxPitchDeg: 28,
-    reloadSeconds: 7.0,
+    reloadSeconds: 6.5,
     muzzleSpeed: 990 / 10,
     machineGunArc: HULL_MG_ARC,
     machineGunLabel: '7.62mm Coaxial Machine Gun',
@@ -155,7 +155,7 @@ export const TANK_SPECS: Record<TankId, TankSpec> = {
     url: 'assets/compact-field/is2-articulated.glb',
     scale: 1,
     maxHp: 1220,
-    damage: 420,
+    damage: 630,
     hitRadius: 1.00,
     drive: {
       topSpeed: 37.0 / 3.6 / WORLD_SCALE,
@@ -165,11 +165,11 @@ export const TANK_SPECS: Record<TankId, TankSpec> = {
       accelDamp: 2.4,
       brakeDamp: 7.8,
     },
-    turretTurnSpeed: THREE.MathUtils.degToRad(14),
+    turretTurnSpeed: THREE.MathUtils.degToRad(18),
     barrelElevationSpeed: THREE.MathUtils.degToRad(16),
     minPitchDeg: -3,
     maxPitchDeg: 20,
-    reloadSeconds: 20.0,
+    reloadSeconds: 14.5,
     muzzleSpeed: 790 / 10,
     machineGunArc: ROOF_MG_ARC,
     machineGunLabel: '12.7mm DShK Roof AA MG (360°)',
@@ -186,7 +186,7 @@ export const TANK_SPECS: Record<TankId, TankSpec> = {
     url: 'assets/compact-field/bt7-articulated.glb',
     scale: 1,
     maxHp: 580,
-    damage: 115,
+    damage: 173,
     hitRadius: 0.78,
     drive: {
       topSpeed: 54.7 / 3.6 / WORLD_SCALE,
@@ -196,11 +196,11 @@ export const TANK_SPECS: Record<TankId, TankSpec> = {
       accelDamp: 5.2,
       brakeDamp: 8.8,
     },
-    turretTurnSpeed: THREE.MathUtils.degToRad(14),
-    barrelElevationSpeed: THREE.MathUtils.degToRad(4),
+    turretTurnSpeed: THREE.MathUtils.degToRad(36),
+    barrelElevationSpeed: THREE.MathUtils.degToRad(18),
     minPitchDeg: -8,
     maxPitchDeg: 25,
-    reloadSeconds: 3.77,
+    reloadSeconds: 4.5,
     muzzleSpeed: 760 / 10,
     machineGunArc: HULL_MG_ARC,
     machineGunLabel: '7.62mm DT-28 Coaxial',
@@ -215,7 +215,7 @@ export const TANK_SPECS: Record<TankId, TankSpec> = {
     url: 'assets/compact-field/kv2-articulated.glb',
     scale: 1,
     maxHp: 1320,
-    damage: 580,
+    damage: 870,
     hitRadius: 1.04,
     drive: {
       topSpeed: 34.0 / 3.6 / WORLD_SCALE,
@@ -225,11 +225,11 @@ export const TANK_SPECS: Record<TankId, TankSpec> = {
       accelDamp: 2.0,
       brakeDamp: 7.5,
     },
-    turretTurnSpeed: THREE.MathUtils.degToRad(6),
-    barrelElevationSpeed: THREE.MathUtils.degToRad(3),
+    turretTurnSpeed: THREE.MathUtils.degToRad(11),
+    barrelElevationSpeed: THREE.MathUtils.degToRad(8),
     minPitchDeg: -5,
     maxPitchDeg: 12,
-    reloadSeconds: 33.0,
+    reloadSeconds: 21.0,
     muzzleSpeed: 530 / 10,
     machineGunArc: HULL_MG_ARC,
     machineGunLabel: '7.62mm DT-28 Bow MG',
@@ -245,8 +245,8 @@ export const TANK_SPECS: Record<TankId, TankSpec> = {
     smoke: 'launcher',
     url: 'assets/compact-field/pz4h-articulated.glb',
     scale: 1,
-    maxHp: 860,
-    damage: 225,
+    maxHp: 900,
+    damage: 338,
     hitRadius: 0.92,
     drive: {
       topSpeed: 39.0 / 3.6 / WORLD_SCALE,
@@ -256,11 +256,11 @@ export const TANK_SPECS: Record<TankId, TankSpec> = {
       accelDamp: 3.4,
       brakeDamp: 8.2,
     },
-    turretTurnSpeed: THREE.MathUtils.degToRad(14),
+    turretTurnSpeed: THREE.MathUtils.degToRad(24),
     barrelElevationSpeed: THREE.MathUtils.degToRad(22),
     minPitchDeg: -8,
     maxPitchDeg: 16,
-    reloadSeconds: 6.25,
+    reloadSeconds: 7.0,
     muzzleSpeed: 790 / 10,
     machineGunArc: PZ4_ROOF_MG_ARC,
     machineGunLabel: '7.92mm MG 34 Roof AA (360°)',
@@ -278,7 +278,7 @@ export const TANK_SPECS: Record<TankId, TankSpec> = {
     url: 'assets/compact-field/puma-articulated.glb',
     scale: 1,
     maxHp: 620,
-    damage: 125,
+    damage: 188,
     hitRadius: 0.87,
     drive: {
       topSpeed: 80 / 3.6 / WORLD_SCALE,
@@ -289,11 +289,11 @@ export const TANK_SPECS: Record<TankId, TankSpec> = {
       brakeDamp: 5.2,
       wheelbase: 1.345,
     },
-    turretTurnSpeed: THREE.MathUtils.degToRad(14),
-    barrelElevationSpeed: THREE.MathUtils.degToRad(4),
+    turretTurnSpeed: THREE.MathUtils.degToRad(34),
+    barrelElevationSpeed: THREE.MathUtils.degToRad(18),
     minPitchDeg: -10,
     maxPitchDeg: 20,
-    reloadSeconds: 3.7,
+    reloadSeconds: 4.6,
     muzzleSpeed: 82,
     machineGunArc: HULL_MG_ARC,
     machineGunLabel: '7.92mm MG 34 Coaxial',
@@ -307,8 +307,8 @@ export const TANK_SPECS: Record<TankId, TankSpec> = {
     smoke: 'launcher',
     url: 'assets/compact-field/tiger-1-articulated.glb',
     scale: 1,
-    maxHp: 1150,
-    damage: 250,
+    maxHp: 1250,
+    damage: 375,
     hitRadius: 1.02,
     drive: {
       topSpeed: 38 / 3.6 / WORLD_SCALE,
@@ -322,7 +322,7 @@ export const TANK_SPECS: Record<TankId, TankSpec> = {
     barrelElevationSpeed: THREE.MathUtils.degToRad(28),
     minPitchDeg: -8,
     maxPitchDeg: 16,
-    reloadSeconds: 7.84,
+    reloadSeconds: 8.2,
     muzzleSpeed: 1000 / 10,
     machineGunArc: HULL_MG_ARC,
     machineGunLabel: '7.62mm Coaxial Machine Gun',
@@ -702,13 +702,16 @@ export class TankActor {
 
     const isT34 = spec.id === 't34';
     const isLight = spec.tankClass === 'light';
-    const isIs2 = spec.id === 'is2' || spec.id === 'kv2';
+    const isSovietHeavy = spec.id === 'is2' || spec.id === 'kv2';
+    const isKv2 = spec.id === 'kv2';
+    const isTiger1 = spec.id === 'tiger1';
+    const isHeavy = isSovietHeavy || isTiger1;
     // Local forward is -X, rear is +X, left/right are ±Z
     this.hitboxes.push(
-      // Thick front glacis (IS-2 1944 & T-34 sloped armor deflect more frontal damage)
+      // Thick front glacis (heavy & sloped armor deflect more frontal damage)
       {
         zone: 'front',
-        multiplier: isIs2 ? 0.40 : isT34 ? 0.42 : isLight ? 0.85 : 0.55,
+        multiplier: isSovietHeavy ? 0.40 : isTiger1 ? 0.45 : isT34 ? 0.48 : isLight ? 0.85 : 0.55,
         box: new THREE.Box3(
           new THREE.Vector3(hMin.x - 0.08, hMin.y + hSize.y * 0.12, hMin.z * 0.85),
           new THREE.Vector3(hMin.x + hSize.x * 0.30, hMin.y + hSize.y * 0.72, hMax.z * 0.85),
@@ -717,7 +720,7 @@ export class TankActor {
       // Vulnerable rear engine compartment
       {
         zone: 'engine',
-        multiplier: isIs2 ? 1.40 : isT34 ? 1.35 : 1.5,
+        multiplier: isHeavy ? 1.40 : isT34 ? 1.35 : 1.5,
         box: new THREE.Box3(
           new THREE.Vector3(hMax.x - hSize.x * 0.30, hMin.y + hSize.y * 0.12, hMin.z * 0.85),
           new THREE.Vector3(hMax.x + 0.08, hMin.y + hSize.y * 0.74, hMax.z * 0.85),
@@ -726,7 +729,7 @@ export class TankActor {
       // Left & right tracks
       {
         zone: 'tracks',
-        multiplier: isIs2 ? 0.80 : isT34 ? 0.75 : 0.85,
+        multiplier: isHeavy ? 0.80 : isT34 ? 0.75 : 0.85,
         box: new THREE.Box3(
           new THREE.Vector3(hMin.x - 0.04, hMin.y - 0.05, hMin.z - 0.06),
           new THREE.Vector3(hMax.x + 0.04, hMin.y + hSize.y * 0.42, hMin.z + hSize.z * 0.24),
@@ -734,7 +737,7 @@ export class TankActor {
       },
       {
         zone: 'tracks',
-        multiplier: isIs2 ? 0.80 : isT34 ? 0.75 : 0.85,
+        multiplier: isHeavy ? 0.80 : isT34 ? 0.75 : 0.85,
         box: new THREE.Box3(
           new THREE.Vector3(hMin.x - 0.04, hMin.y - 0.05, hMax.z - hSize.z * 0.24),
           new THREE.Vector3(hMax.x + 0.04, hMin.y + hSize.y * 0.42, hMax.z + 0.06),
@@ -755,7 +758,7 @@ export class TankActor {
       // Turret
       {
         zone: 'turret',
-        multiplier: isIs2 ? 0.64 : isT34 ? 0.68 : 0.85,
+        multiplier: isKv2 ? 0.72 : isSovietHeavy ? 0.64 : isTiger1 ? 0.68 : isT34 ? 0.74 : 0.85,
         frame: turretBounds.isEmpty() ? undefined : turret,
         box: turretBounds.isEmpty() ? new THREE.Box3(
           new THREE.Vector3(hCenter.x - hSize.x * 0.28, hMin.y + hSize.y * 0.62, hCenter.z - hSize.z * 0.36),
@@ -765,7 +768,7 @@ export class TankActor {
       // Mid-hull sides
       {
         zone: 'side',
-        multiplier: isIs2 ? 0.85 : isT34 ? 0.88 : 1.05,
+        multiplier: isSovietHeavy ? 0.85 : isTiger1 ? 0.90 : isT34 ? 0.92 : 1.05,
         box: new THREE.Box3(
           new THREE.Vector3(hMin.x + hSize.x * 0.26, hMin.y + hSize.y * 0.36, hMin.z - 0.04),
           new THREE.Vector3(hMax.x - hSize.x * 0.26, hMin.y + hSize.y * 0.74, hMax.z + 0.04),
