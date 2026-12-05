@@ -2076,10 +2076,26 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
                     onListRooms={rtc.listRooms}
                     preferredTeam={faction}
                     selectedTankId={selectedTankId}
+                    selectedPlaneId={selectedPlaneId}
                     onSelectTank={(tankId) => {
+                      setSelectedPlaneId(null);
                       setSelectedTankId(tankId);
                       setFaction(TANK_SPECS[tankId].faction);
                       rtc.setLocalTankId(tankId);
+                    }}
+                    onSelectPlane={(planeId) => {
+                      setSelectedPlaneId(planeId);
+                      if (planeId) {
+                        const planeFac = PLANE_SPECS[planeId].faction;
+                        setFaction(planeFac);
+                        if (TANK_SPECS[selectedTankId]?.faction !== planeFac) {
+                          const fallbackTank = Object.values(TANK_SPECS).find((spec) => spec.faction === planeFac);
+                          if (fallbackTank) {
+                            setSelectedTankId(fallbackTank.id);
+                            rtc.setLocalTankId(fallbackTank.id);
+                          }
+                        }
+                      }
                     }}
                     onCreateRoom={(options) => {
                       rtc.setLocalTankId(selectedTankId);

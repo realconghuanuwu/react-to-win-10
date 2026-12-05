@@ -9,6 +9,7 @@ import {
 } from '../../../api/rtcApi';
 import type { PeerConnectionKind } from './useCompactFieldMultiplayer';
 import { TANK_SPECS, type TankId } from './tankActor';
+import { PLANE_SPECS, type PlaneId } from './planeActor';
 import { getPlaneQuotaForTeamSize, TEAM_SIZE_OPTIONS, type TeamSize } from './compactFieldEngine';
 
 interface MultiplayerPanelProps {
@@ -23,7 +24,9 @@ interface MultiplayerPanelProps {
   myTeam: CompactFieldTeam;
   preferredTeam?: CompactFieldTeam;
   selectedTankId: TankId;
+  selectedPlaneId: PlaneId | null;
   onSelectTank: (tankId: TankId) => void;
+  onSelectPlane: (planeId: PlaneId | null) => void;
   peers: RtcPeerInfo[];
   connectedMap: Record<string, boolean>;
   pings: Record<string, number>;
@@ -47,6 +50,7 @@ interface MultiplayerPanelProps {
 }
 
 const ALL_TANKS = Object.values(TANK_SPECS);
+const ALL_PLANES = Object.values(PLANE_SPECS);
 
 function getRoomMaxTeamPlayers(info: { teamSize?: number; maxPlayers: number }): number {
   return info.teamSize ?? Math.max(1, Math.floor(info.maxPlayers / 2));
@@ -55,25 +59,43 @@ function getRoomMaxTeamPlayers(info: { teamSize?: number; maxPlayers: number }):
 function TeamTankPicker({
   team,
   selectedTankId,
+  selectedPlaneId,
   onSelectTank,
+  onSelectPlane,
 }: {
   team: CompactFieldTeam;
   selectedTankId: TankId;
+  selectedPlaneId: PlaneId | null;
   onSelectTank: (tankId: TankId) => void;
+  onSelectPlane: (planeId: PlaneId | null) => void;
 }) {
   const teamTanks = ALL_TANKS.filter((spec) => spec.faction === team);
+  const teamPlanes = ALL_PLANES.filter((spec) => spec.faction === team);
   return (
     <div className="mp-field">
-      <span>Choose your tank ({team === 'soviet' ? 'Soviet' : 'Germany'})</span>
+      <span>Choose your vehicle ({team === 'soviet' ? 'Soviet' : 'Germany'})</span>
       <div className="mp-toggle-row" style={{ flexWrap: 'wrap' }}>
         {teamTanks.map((spec) => (
           <button
             key={spec.id}
             type="button"
-            className={selectedTankId === spec.id ? 'active' : ''}
-            onClick={() => onSelectTank(spec.id)}
+            className={!selectedPlaneId && selectedTankId === spec.id ? 'active' : ''}
+            onClick={() => {
+              onSelectPlane(null);
+              onSelectTank(spec.id);
+            }}
           >
             {spec.label}
+          </button>
+        ))}
+        {teamPlanes.map((spec) => (
+          <button
+            key={spec.id}
+            type="button"
+            className={selectedPlaneId === spec.id ? 'active' : ''}
+            onClick={() => onSelectPlane(spec.id)}
+          >
+            ✈ {spec.label}
           </button>
         ))}
       </div>
@@ -93,7 +115,9 @@ export function MultiplayerPanel({
   myTeam,
   preferredTeam,
   selectedTankId,
+  selectedPlaneId,
   onSelectTank,
+  onSelectPlane,
   peers,
   connectedMap,
   pings,
@@ -126,12 +150,16 @@ export function MultiplayerPanel({
 
   const ensureTankForTeam = useCallback(
     (team: CompactFieldTeam) => {
+      if (selectedPlaneId && PLANE_SPECS[selectedPlaneId]?.faction !== team) {
+        const nextPlane = ALL_PLANES.find((spec) => spec.faction === team);
+        onSelectPlane(nextPlane ? nextPlane.id : null);
+      }
       if (TANK_SPECS[selectedTankId]?.faction !== team) {
         const first = ALL_TANKS.find((spec) => spec.faction === team);
         if (first) onSelectTank(first.id);
       }
     },
-    [selectedTankId, onSelectTank],
+    [selectedTankId, selectedPlaneId, onSelectTank, onSelectPlane],
   );
 
   const refreshRooms = useCallback(async () => {
@@ -293,7 +321,13 @@ export function MultiplayerPanel({
         </div>
 
         {roomStatus === 'lobby' && (
-          <TeamTankPicker team={myTeam} selectedTankId={selectedTankId} onSelectTank={onSelectTank} />
+          <TeamTankPicker
+            team={myTeam}
+            selectedTankId={selectedTankId}
+            selectedPlaneId={selectedPlaneId}
+            onSelectTank={onSelectTank}
+            onSelectPlane={onSelectPlane}
+          />
         )}
 
         <div className="briefing-actions">
@@ -381,7 +415,13 @@ export function MultiplayerPanel({
               );
             })}
           </div>
-          <TeamTankPicker team={selectedJoinTeam} selectedTankId={selectedTankId} onSelectTank={onSelectTank} />
+          <TeamTankPicker
+            team={selectedJoinTeam}
+            selectedTankId={selectedTankId}
+            selectedPlaneId={selectedPlaneId}
+            onSelectTank={onSelectTank}
+            onSelectPlane={onSelectPlane}
+          />
           <div className="briefing-actions">
             <button
               type="button"
@@ -555,7 +595,13 @@ export function MultiplayerPanel({
             </div>
           </div>
 
-          <TeamTankPicker team={newTeam} selectedTankId={selectedTankId} onSelectTank={onSelectTank} />
+          <TeamTankPicker
+            team={newTeam}
+            selectedTankId={selectedTankId}
+            selectedPlaneId={selectedPlaneId}
+            onSelectTank={onSelectTank}
+            onSelectPlane={onSelectPlane}
+          />
 
           <button
             type="button"
