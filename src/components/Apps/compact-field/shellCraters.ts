@@ -57,7 +57,7 @@ interface ActiveCrater {
  * Builds a high-detail irregular crater liner + rim clods whose vertices conform directly
  * to the freshly carved terrain heights, giving both real 3D physical depth and crisp jagged edges.
  */
-function buildConformingCraterGeometry(cx: number, cz: number, shape: CraterShapeParams): ConformingCraterData {
+function buildConformingCraterGeometry(cx: number, cz: number, shape: CraterShapeParams, scale = 1): ConformingCraterData {
   const cosY = Math.cos(shape.yaw);
   const sinY = Math.sin(shape.yaw);
 
@@ -136,9 +136,10 @@ function buildConformingCraterGeometry(cx: number, cz: number, shape: CraterShap
     }
   }
 
-  // Scattered blasted-earth clods perched along the raised rim
+  // Scattered blasted-earth clods perched along the raised rim (scaled by caliber; omitted for tiny rounds)
   const clodStarts: ConformingCraterData['clodStarts'] = [];
-  const clodCount = 4 + Math.floor(Math.random() * 3);
+  const clodScale = Math.min(1.25, Math.max(0.28, scale));
+  const clodCount = scale < 0.28 ? 0 : Math.max(2, Math.round((4 + Math.random() * 3) * clodScale));
   for (let c = 0; c < clodCount; c++) {
     const theta = Math.random() * Math.PI * 2;
     const segIdx = Math.floor((theta / (Math.PI * 2)) * RADIAL_SEGS) % RADIAL_SEGS;
@@ -148,8 +149,8 @@ function buildConformingCraterGeometry(cx: number, cz: number, shape: CraterShap
     const wx = cx + lx * cosY - lz * sinY;
     const wz = cz + lx * sinY + lz * cosY;
     const wy = getTerrainHeight(wx, wz);
-    const cw = 0.10 + Math.random() * 0.12;
-    const ch = 0.08 + Math.random() * 0.10;
+    const cw = (0.10 + Math.random() * 0.12) * clodScale;
+    const ch = (0.08 + Math.random() * 0.10) * clodScale;
     const baseIdx = positions.length / 3;
     const dy: [number, number, number, number] = [ch + 0.02, 0.004, 0.004, 0.004];
     clodStarts.push({ startIdx: baseIdx, wx, wz, dy });
@@ -295,30 +296,35 @@ export function createShellCraters(
   }
 
   function spawn(pos: THREE.Vector3, scale = 1) {
+    if (scale <= 0.01) return;
     const groundY = getTerrainHeight(pos.x, pos.z);
     if (Math.abs(pos.y - groundY) > 1.15) return;
 
     const shape = randomCraterShape(scale);
-    const bounds = carveTerrainCrater(pos.x, pos.z, shape);
-    if (!bounds) return;
-
-    syncTerrainPatch(bounds, pos.x, pos.z, shape);
-    onCraterCarved?.(pos.x, pos.z, shape.radius * Math.max(shape.stretchX, shape.stretchZ));
+    const shouldCarve = scale > 0.24;
+    if (shouldCarve) {
+      const bounds = carveTerrainCrater(pos.x, pos.z, shape);
+      if (!bounds) return;
+      syncTerrainPatch(bounds, pos.x, pos.z, shape);
+      onCraterCarved?.(pos.x, pos.z, shape.radius * Math.max(shape.stretchX, shape.stretchZ));
+    }
 
     const newOuterR = shape.radius * Math.max(shape.stretchX, shape.stretchZ) * 1.25;
 
     // Update or replace any existing craters whose underlying terrain just changed so
     // old crater liners/clods never float like a canopy above a newly deepened pit,
     // while keeping nearby deep craters completely intact.
-    for (let i = active.length - 1; i >= 0; i--) {
-      const existing = active[i];
-      const dist = Math.hypot(existing.cx - pos.x, existing.cz - pos.z);
-      if (dist < Math.min(existing.outerR, newOuterR) * 0.25 && newOuterR >= existing.outerR * 0.85) {
-        group.remove(existing.mesh);
-        existing.mesh.geometry.dispose();
-        active.splice(i, 1);
-      } else if (dist < existing.outerR + newOuterR + TERRAIN_STEP) {
-        reconformCrater(existing, pos.x, pos.z, shape);
+    if (shouldCarve) {
+      for (let i = active.length - 1; i >= 0; i--) {
+        const existing = active[i];
+        const dist = Math.hypot(existing.cx - pos.x, existing.cz - pos.z);
+        if (dist < Math.min(existing.outerR, newOuterR) * 0.25 && newOuterR >= existing.outerR * 0.85) {
+          group.remove(existing.mesh);
+          existing.mesh.geometry.dispose();
+          active.splice(i, 1);
+        } else if (dist < existing.outerR + newOuterR + TERRAIN_STEP) {
+          reconformCrater(existing, pos.x, pos.z, shape);
+        }
       }
     }
 
@@ -328,7 +334,7 @@ export function createShellCraters(
       oldest.mesh.geometry.dispose();
     }
 
-    const { geo, vertexLifts, clodStarts } = buildConformingCraterGeometry(pos.x, pos.z, shape);
+    const { geo, vertexLifts, clodStarts } = buildConformingCraterGeometry(pos.x, pos.z, shape, scale);
     const mesh = new THREE.Mesh(geo, material);
     mesh.castShadow = false;
     mesh.receiveShadow = true;

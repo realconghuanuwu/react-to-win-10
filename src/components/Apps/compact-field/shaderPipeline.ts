@@ -475,7 +475,7 @@ export function createShaderPipeline({
     },
   });
   const skyDome = new THREE.Mesh(skyGeo, skyMat);
-  skyDome.scale.setScalar(420);
+  skyDome.scale.setScalar(1250);
   skyDome.frustumCulled = false;
   skyDome.renderOrder = 100;
   skyDome.visible = false;
@@ -693,6 +693,12 @@ export function createShaderPipeline({
     setPreset(next: ShaderPreset) {
       if (next === activePreset) return;
       applyPreset(next);
+    },
+    setAirborneFogFactor(factor: number) {
+      if (scene.fog instanceof THREE.FogExp2) {
+        const clamped = Math.max(0.45, Math.min(1, factor));
+        scene.fog.density = config.fogDensity * clamped;
+      }
     },
     getSunOffset: () => sunOffsetVec,
     getSunDir: () => sunDir,

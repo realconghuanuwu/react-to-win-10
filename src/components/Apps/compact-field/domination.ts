@@ -46,6 +46,55 @@ function ownerColor(owner: ZoneOwner): THREE.Color {
   return COLOR_NEUTRAL;
 }
 
+function makeFlagTexture(owner: ZoneOwner): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 160;
+  const ctx = canvas.getContext('2d')!;
+  if (owner === 'soviet') {
+    // Matches main-screen Soviet flag: crimson field with gold 5-point star
+    ctx.fillStyle = '#9c2420';
+    ctx.fillRect(0, 0, 256, 160);
+    const cx = 74;
+    const cy = 62;
+    const outerR = 32;
+    const innerR = 13;
+    ctx.fillStyle = '#f5c542';
+    ctx.beginPath();
+    for (let i = 0; i < 10; i++) {
+      const r = i % 2 === 0 ? outerR : innerR;
+      const a = -Math.PI / 2 + (i * Math.PI) / 5;
+      const px = cx + Math.cos(a) * r;
+      const py = cy + Math.sin(a) * r;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    ctx.fill();
+  } else if (owner === 'germany') {
+    // Matches main-screen Germany flag: dark charcoal with red & white cross
+    ctx.fillStyle = '#232830';
+    ctx.fillRect(0, 0, 256, 160);
+    ctx.fillStyle = '#a8322a';
+    ctx.fillRect(0, 56, 256, 48);
+    ctx.fillRect(102, 0, 52, 160);
+    ctx.fillStyle = '#eef2f6';
+    ctx.fillRect(116, 12, 24, 136);
+    ctx.fillRect(48, 68, 160, 24);
+  } else {
+    // Neutral flag
+    ctx.fillStyle = '#dfe4d2';
+    ctx.fillRect(0, 0, 256, 160);
+    ctx.strokeStyle = 'rgba(28, 34, 28, 0.35)';
+    ctx.lineWidth = 8;
+    ctx.strokeRect(10, 10, 236, 140);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
 function makeLabelTexture(letter: string): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
   canvas.width = canvas.height = 128;
@@ -73,6 +122,11 @@ function makeLabelTexture(letter: string): THREE.CanvasTexture {
 export function createDominationSystem(scene: THREE.Scene) {
   const group = new THREE.Group();
   scene.add(group);
+  const flagTextures: Record<ZoneOwner, THREE.CanvasTexture> = {
+    neutral: makeFlagTexture('neutral'),
+    soviet: makeFlagTexture('soviet'),
+    germany: makeFlagTexture('germany'),
+  };
 
   const zones: ZoneState[] = CAPTURE_ZONES.map((z) => ({
     ...z,
@@ -102,9 +156,9 @@ export function createDominationSystem(scene: THREE.Scene) {
     pole.position.set(zone.x, y + 2.1, zone.z);
     pole.castShadow = true;
 
-    const flagMat = new THREE.MeshStandardMaterial({ color: COLOR_NEUTRAL.clone(), roughness: 0.7 });
-    const flag = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.65, 0.08), flagMat);
-    flag.position.set(zone.x + 0.58, y + 3.7, zone.z);
+    const flagMat = new THREE.MeshStandardMaterial({ map: flagTextures.neutral, color: '#ffffff', roughness: 0.7 });
+    const flag = new THREE.Mesh(new THREE.BoxGeometry(1.25, 0.78, 0.06), flagMat);
+    flag.position.set(zone.x + 0.65, y + 3.7, zone.z);
 
     const spriteMat = new THREE.SpriteMaterial({
       map: makeLabelTexture(zone.id),
@@ -168,7 +222,10 @@ export function createDominationSystem(scene: THREE.Scene) {
 
         const col = ownerColor(zone.owner);
         visuals[i].ringMat.color.copy(col);
-        visuals[i].flagMat.color.copy(col);
+        if (visuals[i].flagMat.map !== flagTextures[zone.owner]) {
+          visuals[i].flagMat.map = flagTextures[zone.owner];
+          visuals[i].flagMat.needsUpdate = true;
+        }
         const flagHeightRatio = Math.abs(zone.progress) / 100;
         visuals[i].flag.position.y = visuals[i].y + 1.8 + flagHeightRatio * 2.0;
       }
@@ -225,7 +282,10 @@ export function createDominationSystem(scene: THREE.Scene) {
         zones[i].contested = incoming.contested;
         const col = ownerColor(zones[i].owner);
         visuals[i].ringMat.color.copy(col);
-        visuals[i].flagMat.color.copy(col);
+        if (visuals[i].flagMat.map !== flagTextures[zones[i].owner]) {
+          visuals[i].flagMat.map = flagTextures[zones[i].owner];
+          visuals[i].flagMat.needsUpdate = true;
+        }
         const flagHeightRatio = Math.abs(zones[i].progress) / 100;
         visuals[i].flag.position.y = visuals[i].y + 1.8 + flagHeightRatio * 2.0;
       }
@@ -240,13 +300,19 @@ export function createDominationSystem(scene: THREE.Scene) {
         zones[i].progress = 0;
         zones[i].contested = false;
         visuals[i].ringMat.color.copy(COLOR_NEUTRAL);
-        visuals[i].flagMat.color.copy(COLOR_NEUTRAL);
+        if (visuals[i].flagMat.map !== flagTextures.neutral) {
+          visuals[i].flagMat.map = flagTextures.neutral;
+          visuals[i].flagMat.needsUpdate = true;
+        }
         visuals[i].flag.position.y = visuals[i].y + 1.8;
       }
     },
 
     dispose() {
       scene.remove(group);
+      flagTextures.neutral.dispose();
+      flagTextures.soviet.dispose();
+      flagTextures.germany.dispose();
     },
   };
 }

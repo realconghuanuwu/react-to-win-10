@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { InfantryActor } from './infantryActor';
+import type { PlaneActor, PlaneHitZone } from './planeActor';
 import {
   getShellBallistics,
   getShellZoneMultiplier,
@@ -7,7 +8,26 @@ import {
   type ArmorZone,
   type ShellType,
   type TankActor,
+  type TankId,
 } from './tankActor';
+
+/**
+ * Caliber-proportional terrain crater & blast scale (WORLD_SCALE = 3).
+ * Small rounds (MGs) = 0; 20/30mm autocannon = 0.18; 45-57mm = 0.28-0.52;
+ * 75-88mm = 0.42-0.74; 122-152mm = 0.58-1.08.
+ */
+export function getTankImpactScale(tankId: TankId, shellType: ShellType): number {
+  const isHe = shellType === 'he';
+  switch (tankId) {
+    case 'bt7': return isHe ? 0.44 : 0.28;
+    case 'puma': return isHe ? 0.48 : 0.30;
+    case 't34': return isHe ? 0.52 : 0.34;
+    case 'pz4h': return isHe ? 0.64 : 0.42;
+    case 'tiger1': return isHe ? 0.74 : 0.48;
+    case 'is2': return isHe ? 0.90 : 0.58;
+    case 'kv2': return isHe ? 1.08 : 0.68;
+  }
+}
 import type { BattlefieldTerrain } from './terrain';
 import { getTerrainHeight, intersectSegmentVerticalCylinder, isInFactionSafezone, MAP_HALF, type Faction, type ObstacleCollider } from './worldMap';
 
@@ -85,9 +105,39 @@ export function predictNearbyPlantImpact(
   }
   return null;
 }
-const MAX_FLIGHT_TIME = 4.8;
+const MAX_FLIGHT_TIME = 6.2;
 const IMPACT_TIME = 0.55;
 const FLASH_TIME = 0.08;
+
+export interface ShootableAirTarget {
+  id: string;
+  label: string;
+  faction: Faction;
+  alive: boolean;
+  position: THREE.Vector3;
+  hitRadius: number;
+  applyDamage: (amount: number) => boolean;
+}
+
+export interface PlaneShotHitEvent {
+  attackerId: string;
+  attackerFaction: Faction;
+  victim: PlaneActor;
+  killed: boolean;
+  damage: number;
+  zone: PlaneHitZone;
+  impactPoint: THREE.Vector3;
+  isTracer: boolean;
+}
+
+export interface AirTargetShotHitEvent {
+  attackerId: string;
+  attackerFaction: Faction;
+  target: ShootableAirTarget;
+  killed: boolean;
+  damage: number;
+  impactPoint: THREE.Vector3;
+}
 
 export interface ShotHitEvent {
   attackerId: string;
@@ -136,6 +186,8 @@ export function createRangeShots(scene: THREE.Scene) {
     ownerFaction: Faction;
     damage: number;
     isTracer: boolean;
+    isAutocannon: boolean;
+    impactScale: number;
     shellType: ShellType;
     visualOnly: boolean;
     trail: THREE.Mesh;
@@ -177,6 +229,8 @@ export function createRangeShots(scene: THREE.Scene) {
       ownerFaction: 'soviet',
       damage: 110,
       isTracer: false,
+      isAutocannon: false,
+      impactScale: 0.42,
       shellType: 'ap',
       visualOnly: false,
       trail,
@@ -240,15 +294,21 @@ export function createRangeShots(scene: THREE.Scene) {
       isTracer = false,
       visualOnly = false,
       shellType: ShellType = 'ap',
+      shooterVelocity?: THREE.Vector3,
+      isAutocannon = false,
+      impactScale?: number,
     ) {
       const shot = acquireShot();
       shot.origin.copy(origin);
       shot.velocity.copy(direction).normalize().multiplyScalar(muzzleSpeed);
-      shot.gravity = getShotGravity(isTracer);
+      if (shooterVelocity) shot.velocity.add(shooterVelocity);
+      shot.gravity = getShotGravity(isTracer || isAutocannon);
       shot.ownerId = ownerId;
       shot.ownerFaction = ownerFaction;
       shot.damage = damage;
       shot.isTracer = isTracer;
+      shot.isAutocannon = isAutocannon;
+      shot.impactScale = impactScale ?? (isTracer ? 0 : isAutocannon ? 0.18 : shellType === 'he' ? 0.64 : 0.42);
       shot.shellType = shellType;
       shot.visualOnly = visualOnly;
       shot.age = 0;
@@ -257,8 +317,10 @@ export function createRangeShots(scene: THREE.Scene) {
 
       const { trail, flash, impact } = shot;
       trail.position.copy(origin);
-      if (isTracer) {
-        trail.scale.set(0.022, 0.34, 0.022);
+      if (isAutocannon) {
+        trail.scale.set(0.042, 0.72, 0.042);
+      } else if (isTracer) {
+        trail.scale.set(0.022, 0.42, 0.022);
       } else if (shellType === 'he') {
         trail.scale.set(0.062, 0.52, 0.062);
       } else {
@@ -268,13 +330,13 @@ export function createRangeShots(scene: THREE.Scene) {
       trail.visible = true;
 
       flash.position.copy(origin);
-      flash.scale.setScalar(isTracer ? 0.035 : shellType === 'he' ? 0.115 : 0.09);
+      flash.scale.setScalar(isTracer ? 0.035 : isAutocannon ? 0.065 : shellType === 'he' ? 0.115 : 0.09);
       flash.visible = true;
 
       impact.visible = false;
       impact.material.opacity = 0.9;
 
-      if (!isTracer) {
+      if (!isTracer && !isAutocannon) {
         spawnBlast(origin, shellType === 'he' ? 0.24 : 0.18, 0.14);
       }
       shots.push(shot);
@@ -286,10 +348,14 @@ export function createRangeShots(scene: THREE.Scene) {
       tanks: ReadonlyArray<TankActor>,
       colliders: ShotColliders,
       onHit?: (hit: ShotHitEvent) => void,
-      onGroundImpact?: (pos: THREE.Vector3, isTracer: boolean, shellType: ShellType) => void,
+      onGroundImpact?: (pos: THREE.Vector3, isTracer: boolean, shellType: ShellType, impactScale: number) => void,
       testSoftObstacle?: BattlefieldTerrain['testSoftObstacleSegment'],
       infantry: ReadonlyArray<InfantryActor> = [],
       onInfantryHit?: (hit: InfantryShotHitEvent) => void,
+      planes: ReadonlyArray<PlaneActor> = [],
+      onPlaneHit?: (hit: PlaneShotHitEvent) => void,
+      airTargets: ReadonlyArray<ShootableAirTarget> = [],
+      onAirTargetHit?: (hit: AirTargetShotHitEvent) => void,
     ) {
       const hadActivity = shots.length > 0 || blasts.length > 0;
 
@@ -309,6 +375,115 @@ export function createRangeShots(scene: THREE.Scene) {
           shot.trail.position.set(nx, ny, nz);
           tangent.set(shot.velocity.x, shot.velocity.y - shot.gravity * t, shot.velocity.z).normalize();
           shot.trail.quaternion.setFromUnitVectors(up, tangent);
+
+          // Check hit against enemy planes along segment [prevPos -> newPos]
+          if (planes.length > 0) {
+            let hitPlane: PlaneActor | null = null;
+            let hitPlaneZone: PlaneHitZone = 'fuselage';
+            let hitPlaneMult = 1;
+            let hitPlanePt: THREE.Vector3 | null = null;
+            let bestPlaneDistSq = Infinity;
+            for (const plane of planes) {
+              if (!plane.alive || plane.id === shot.ownerId || plane.faction === shot.ownerFaction) continue;
+              const broadR = plane.spec.hitRadius * 2.1;
+              const segDxP = nx - prevPos.x;
+              const segDyP = ny - prevPos.y;
+              const segDzP = nz - prevPos.z;
+              const segLenSqP = segDxP * segDxP + segDyP * segDyP + segDzP * segDzP;
+              let tClosest = 0;
+              if (segLenSqP > 1e-8) {
+                tClosest = ((plane.position.x - prevPos.x) * segDxP + (plane.position.y - prevPos.y) * segDyP + (plane.position.z - prevPos.z) * segDzP) / segLenSqP;
+                tClosest = Math.max(0, Math.min(1, tClosest));
+              }
+              const cx = prevPos.x + segDxP * tClosest - plane.position.x;
+              const cy = prevPos.y + segDyP * tClosest - plane.position.y;
+              const cz = prevPos.z + segDzP * tClosest - plane.position.z;
+              if (cx * cx + cy * cy + cz * cz > broadR * broadR) continue;
+              const hit = plane.testSegmentHit(prevPos, shot.trail.position);
+              if (hit) {
+                const dSq = prevPos.distanceToSquared(hit.worldPoint);
+                if (dSq < bestPlaneDistSq) {
+                  bestPlaneDistSq = dSq;
+                  hitPlane = plane;
+                  hitPlaneZone = hit.zone;
+                  hitPlaneMult = hit.multiplier;
+                  hitPlanePt = hit.worldPoint;
+                }
+              }
+            }
+            if (hitPlane && hitPlanePt) {
+              const baseAirDmg = shot.isTracer ? Math.max(14, Math.min(24, shot.damage)) : shot.isAutocannon ? shot.damage : Math.max(540, shot.damage);
+              const dealtDamage = Math.max(1, Math.round(baseAirDmg * hitPlaneMult));
+              const killed = !shot.visualOnly ? hitPlane.takeDamage(dealtDamage) : false;
+              spawnBlast(hitPlanePt, killed ? 2.4 : shot.isAutocannon ? 0.72 : 0.34, killed ? 0.85 : 0.24);
+              if (!shot.visualOnly) {
+                onPlaneHit?.({
+                  attackerId: shot.ownerId,
+                  attackerFaction: shot.ownerFaction,
+                  victim: hitPlane,
+                  killed,
+                  damage: dealtDamage,
+                  zone: hitPlaneZone,
+                  impactPoint: hitPlanePt,
+                  isTracer: shot.isTracer,
+                });
+              }
+              shot.impacted = true;
+              shot.trail.visible = false;
+              shot.impact.visible = false;
+              shot.impactAge = IMPACT_TIME;
+              continue;
+            }
+          }
+
+          // Check hit against shootable air targets (e.g. Tu-2 carpet bombers)
+          if (airTargets.length > 0) {
+            let hitAir: ShootableAirTarget | null = null;
+            let hitAirPt: THREE.Vector3 | null = null;
+            for (const target of airTargets) {
+              if (!target.alive || target.faction === shot.ownerFaction) continue;
+              const segDxA = nx - prevPos.x;
+              const segDyA = ny - prevPos.y;
+              const segDzA = nz - prevPos.z;
+              const segLenSqA = segDxA * segDxA + segDyA * segDyA + segDzA * segDzA;
+              let tClosest = 0;
+              if (segLenSqA > 1e-8) {
+                tClosest = ((target.position.x - prevPos.x) * segDxA + (target.position.y - prevPos.y) * segDyA + (target.position.z - prevPos.z) * segDzA) / segLenSqA;
+                tClosest = Math.max(0, Math.min(1, tClosest));
+              }
+              const px = prevPos.x + segDxA * tClosest;
+              const py = prevPos.y + segDyA * tClosest;
+              const pz = prevPos.z + segDzA * tClosest;
+              const dx = px - target.position.x;
+              const dy = py - target.position.y;
+              const dz = pz - target.position.z;
+              if (dx * dx + dy * dy + dz * dz <= target.hitRadius * target.hitRadius) {
+                hitAir = target;
+                hitAirPt = new THREE.Vector3(px, py, pz);
+                break;
+              }
+            }
+            if (hitAir && hitAirPt) {
+              const dealtDamage = shot.isTracer ? Math.max(16, Math.min(24, shot.damage)) : shot.isAutocannon ? shot.damage : Math.max(450, shot.damage);
+              const killed = !shot.visualOnly ? hitAir.applyDamage(dealtDamage) : false;
+              spawnBlast(hitAirPt, killed ? 2.8 : shot.isAutocannon ? 0.82 : 0.36, killed ? 0.95 : 0.25);
+              if (!shot.visualOnly) {
+                onAirTargetHit?.({
+                  attackerId: shot.ownerId,
+                  attackerFaction: shot.ownerFaction,
+                  target: hitAir,
+                  killed,
+                  damage: dealtDamage,
+                  impactPoint: hitAirPt,
+                });
+              }
+              shot.impacted = true;
+              shot.trail.visible = false;
+              shot.impact.visible = false;
+              shot.impactAge = IMPACT_TIME;
+              continue;
+            }
+          }
 
           // Check hit against enemy tanks along segment [prevPos -> newPos]
           let hitTank: TankActor | null = null;
@@ -471,14 +646,21 @@ export function createRangeShots(scene: THREE.Scene) {
             const trackBroken = !shot.visualOnly && !inSafe && shot.isTracer && hitTrackSide !== undefined
               && tanks.some((tank) => tank.id === shot.ownerId) && hitTank.applyCoaxTrackHit(hitTrackSide);
             const effectiveMult = getShellZoneMultiplier(hitZone, hitMult, shot.shellType);
-            const dealtDamage = shot.isTracer || inSafe ? 0 : Math.max(1, Math.round(shot.damage * effectiveMult));
+            const autocannonFactor = hitZone === 'engine' ? 1.15 : hitZone === 'front' ? 0.35 : 0.8;
+            const dealtDamage = inSafe
+              ? 0
+              : shot.isAutocannon
+                ? Math.max(4, Math.round(shot.damage * autocannonFactor))
+                : shot.isTracer
+                  ? 0
+                  : Math.max(1, Math.round(shot.damage * effectiveMult));
             const killed = !shot.visualOnly && dealtDamage > 0
               ? hitTank.applyDamage(dealtDamage, hitZone, hitTrackSide)
               : false;
             spawnBlast(
               impactPoint,
-              killed ? 1.95 : shot.isTracer ? 0.28 : isHe ? 1.28 : 0.85,
-              killed ? 0.75 : shot.isTracer ? 0.18 : isHe ? 0.48 : 0.36,
+              killed ? 1.95 : shot.isAutocannon ? 0.56 : shot.isTracer ? 0.28 : isHe ? 1.28 : 0.85,
+              killed ? 0.75 : shot.isAutocannon ? 0.28 : shot.isTracer ? 0.18 : isHe ? 0.48 : 0.36,
             );
             if (!shot.visualOnly) {
               onHit?.({
@@ -506,13 +688,15 @@ export function createRangeShots(scene: THREE.Scene) {
             if (!shot.visualOnly) {
               softHit.onHit();
             }
-            spawnBlast(
-              softHit.point,
-              shot.isTracer ? 0.24 : isHe ? 1.18 : 0.68,
-              shot.isTracer ? 0.16 : isHe ? 0.42 : 0.28,
-            );
-            onGroundImpact?.(softHit.point, shot.isTracer, shot.shellType);
-            applyCannonSplash(softHit.point);
+            const blastMax = shot.isTracer
+              ? 0.18
+              : shot.isAutocannon
+                ? 0.30
+                : Math.max(0.42, shot.impactScale * (isHe ? 1.35 : 1.15));
+            const blastDur = shot.isTracer ? 0.14 : shot.isAutocannon ? 0.18 : Math.max(0.24, Math.min(0.52, 0.18 + shot.impactScale * 0.32));
+            spawnBlast(softHit.point, blastMax, blastDur);
+            onGroundImpact?.(softHit.point, shot.isTracer, shot.shellType, shot.impactScale);
+            if (!shot.isAutocannon) applyCannonSplash(softHit.point);
             shot.impacted = true;
             shot.trail.visible = false;
             shot.impact.visible = false;
@@ -526,13 +710,15 @@ export function createRangeShots(scene: THREE.Scene) {
               prevPos.y + segDy * obsT,
               prevPos.z + segDz * obsT,
             );
-            spawnBlast(
-              obsPoint,
-              shot.isTracer ? 0.24 : isHe ? 1.22 : 0.72,
-              shot.isTracer ? 0.16 : isHe ? 0.44 : 0.3,
-            );
-            onGroundImpact?.(obsPoint.clone(), shot.isTracer, shot.shellType);
-            applyCannonSplash(obsPoint);
+            const blastMax = shot.isTracer
+              ? 0.18
+              : shot.isAutocannon
+                ? 0.32
+                : Math.max(0.45, shot.impactScale * (isHe ? 1.38 : 1.18));
+            const blastDur = shot.isTracer ? 0.14 : shot.isAutocannon ? 0.18 : Math.max(0.24, Math.min(0.54, 0.18 + shot.impactScale * 0.32));
+            spawnBlast(obsPoint, blastMax, blastDur);
+            onGroundImpact?.(obsPoint.clone(), shot.isTracer, shot.shellType, shot.impactScale);
+            if (!shot.isAutocannon) applyCannonSplash(obsPoint);
             shot.impacted = true;
             shot.trail.visible = false;
             shot.impact.visible = false;
@@ -541,17 +727,23 @@ export function createRangeShots(scene: THREE.Scene) {
           }
 
           const groundY = getTerrainHeight(nx, nz);
-          const outOfBounds = Math.abs(nx) > MAP_HALF + 20 || Math.abs(nz) > MAP_HALF + 20;
+          const outOfBounds = Math.abs(nx) > MAP_HALF + 280 || Math.abs(nz) > MAP_HALF + 280;
           if (ny <= groundY + 0.03 || t >= MAX_FLIGHT_TIME || outOfBounds) {
             shot.impacted = true;
             shot.trail.visible = false;
             if (!outOfBounds && t < MAX_FLIGHT_TIME) {
               const impactPos = tmpImpactPos.set(nx, Math.max(ny, groundY), nz);
               if (!shot.isTracer) {
-                spawnBlast(impactPos, isHe ? 1.26 : 0.72, isHe ? 0.46 : 0.3);
+                const blastMax = shot.isAutocannon
+                  ? 0.32
+                  : Math.max(0.45, shot.impactScale * (isHe ? 1.38 : 1.18));
+                const blastDur = shot.isAutocannon
+                  ? 0.18
+                  : Math.max(0.24, Math.min(0.55, 0.18 + shot.impactScale * 0.32));
+                spawnBlast(impactPos, blastMax, blastDur);
               }
-              onGroundImpact?.(impactPos.clone(), shot.isTracer, shot.shellType);
-              applyCannonSplash(impactPos);
+              onGroundImpact?.(impactPos.clone(), shot.isTracer, shot.shellType, shot.impactScale);
+              if (!shot.isAutocannon) applyCannonSplash(impactPos);
             }
             if (ny <= groundY + 0.35 && !outOfBounds) {
               shot.impact.position.set(nx, groundY + 0.06, nz);
@@ -561,7 +753,8 @@ export function createRangeShots(scene: THREE.Scene) {
         } else {
           shot.impactAge += dt;
           const progress = shot.impactAge / IMPACT_TIME;
-          shot.impact.scale.setScalar(0.15 + progress * 0.85);
+          const ringScale = shot.isTracer ? 0.35 : shot.isAutocannon ? 0.48 : Math.max(0.55, Math.min(1.4, shot.impactScale * 1.35));
+          shot.impact.scale.setScalar((0.15 + progress * 0.85) * ringScale);
           shot.impact.material.opacity = Math.max(0, (1 - progress) * 0.9);
           if (progress >= 1) {
             releaseShot(shot);

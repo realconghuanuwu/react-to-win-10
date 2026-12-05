@@ -1,6 +1,7 @@
 import { memo } from 'react';
 import { INFANTRY_ENABLED, type MatchHudSnapshot } from './compactFieldEngine';
 import { keyLabel, type Keybinds } from './keybinds';
+import { PLANE_SPECS } from './planeActor';
 import { TANK_SPECS } from './tankActor';
 
 interface Props {
@@ -53,6 +54,95 @@ const TANK_ROLE_NAMES = {
 export const VehicleCombatHud = memo(function VehicleCombatHud({ hud, keybinds, touchMode }: Props) {
   const { player, aim } = hud;
   const isInfantry = player.mode === 'infantry';
+
+  if (player.mode === 'plane') {
+    const planeSpec = PLANE_SPECS[player.planeId ?? 'bf109k4'];
+    const mgSpec = planeSpec.weapons.mg;
+    const cannonSpec = planeSpec.weapons.cannon;
+    const isCannon = player.planeWeapon === 'cannon';
+    const reloading = player.planeCannonReloadLeft > 0;
+    const reloadRatio = player.planeCannonReloadSeconds > 0
+      ? 1 - Math.max(0, Math.min(1, player.planeCannonReloadLeft / player.planeCannonReloadSeconds))
+      : 1;
+    return (
+      <div className="vehicle-combat-hud is-tank is-plane" aria-label="Aircraft combat HUD">
+        {!touchMode && (
+          <div className="vc-hints">
+            <div className="vc-hint-row"><span>Throttle / WEP</span><kbd>{keyLabel(keybinds.plane.throttleUp)}</kbd><kbd>{keyLabel(keybinds.plane.throttleDown)}</kbd></div>
+            <div className="vc-hint-row"><span>Manual Roll</span><kbd>{keyLabel(keybinds.plane.rollLeft)}</kbd><kbd>{keyLabel(keybinds.plane.rollRight)}</kbd></div>
+            <div className="vc-hint-row"><span>Reload Cannons</span><kbd>{keyLabel(keybinds.plane.reload)}</kbd></div>
+            <div className="vc-hint-row"><span>Zoom / Cam</span><kbd>RMB</kbd><kbd>{keyLabel(keybinds.plane.view)}</kbd></div>
+            <div className="vc-seat-row">
+              <span>{player.driverName}</span>
+              <span className="vc-seat-badge">AIR</span>
+            </div>
+          </div>
+        )}
+
+        <div className="vc-vehicle-title">
+          <strong>{planeSpec.label.toUpperCase()} · {planeSpec.roleLabel}</strong>
+          <span>{Math.round(player.speedKmh)} KM/H · ALT {player.planeAltitudeMeters}M</span>
+        </div>
+
+        <div className="vc-bottom-row">
+          <div className="vc-weapon-card">
+            <div className="vc-weapon-tabs">
+              <span className={!isCannon ? 'active' : ''}>
+                <kbd>{keyLabel(keybinds.plane.primary)}</kbd> {mgSpec.shortLabel}
+              </span>
+              <span className={isCannon ? 'active' : ''}>
+                <kbd>{keyLabel(keybinds.plane.secondary)}</kbd> {cannonSpec.shortLabel}
+              </span>
+            </div>
+
+            {isCannon ? (
+              <>
+                <div className="vc-weapon-main">
+                  <div className="vc-shell-visual">
+                    <span className="vc-shell-badge is-he">HE</span>
+                  </div>
+                  <div className={`vc-ammo-readout${player.planeCannonAmmo <= 25 ? ' is-low' : ''}`}>
+                    <strong>{player.planeCannonAmmo}</strong>
+                    <span>/ {player.planeCannonMaxAmmo}</span>
+                  </div>
+                </div>
+                <div className="vc-weapon-foot">
+                  <span className="vc-caliber">{cannonSpec.label}</span>
+                  <span className={`vc-status${reloading ? ' is-reloading' : ''}`}>
+                    {reloading ? `RELOAD ${player.planeCannonReloadLeft.toFixed(1)}s` : 'READY'}
+                  </span>
+                </div>
+                <div className="vc-progress-track">
+                  <div className="vc-progress-fill" style={{ width: `${(reloading ? reloadRatio : 1) * 100}%` }} />
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="vc-weapon-main">
+                  <div className="vc-mg-label">{mgSpec.label}</div>
+                  <div className={`vc-ammo-readout${player.planeMgOverheated ? ' is-low' : ''}`}>
+                    <strong>{player.planeMgOverheated ? 'HOT' : '∞'}</strong>
+                  </div>
+                </div>
+                <div className="vc-weapon-foot">
+                  <span className="vc-caliber">{mgSpec.caliberLabel}</span>
+                  <span className={`vc-status${player.planeMgOverheated ? ' is-reloading' : ''}`}>
+                    {player.planeMgOverheated ? 'OVERHEATED' : `${Math.round(player.planeMgHeat * 100)}% HEAT`}
+                  </span>
+                </div>
+                <div className="vc-progress-track">
+                  <div
+                    className={`vc-progress-fill${player.planeMgOverheated ? ' is-danger' : ''}`}
+                    style={{ width: `${Math.min(100, player.planeMgHeat * 100)}%` }}
+                  />
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   if (isInfantry) {
     const rifleName = player.infantryId === 'azusa' ? 'AK-47 Assault Rifle' : 'M4A1 Carbine';
@@ -346,5 +436,13 @@ export const VehicleCombatHud = memo(function VehicleCombatHud({ hud, keybinds, 
     && (a.hp < a.maxHp) === (b.hp < b.maxHp)
     && a.infantryWeapon === b.infantryWeapon
     && a.infantryStance === b.infantryStance
-    && Math.round(a.infantryReloadLeft * 10) === Math.round(b.infantryReloadLeft * 10);
+    && Math.round(a.infantryReloadLeft * 10) === Math.round(b.infantryReloadLeft * 10)
+    && a.planeWeapon === b.planeWeapon
+    && a.planeAltitudeMeters === b.planeAltitudeMeters
+    && a.planeThrottlePct === b.planeThrottlePct
+    && a.planeWep === b.planeWep
+    && Math.round(a.planeMgHeat * 100) === Math.round(b.planeMgHeat * 100)
+    && a.planeMgOverheated === b.planeMgOverheated
+    && a.planeCannonAmmo === b.planeCannonAmmo
+    && Math.round(a.planeCannonReloadLeft * 10) === Math.round(b.planeCannonReloadLeft * 10);
 });

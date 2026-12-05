@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { GLTF } from 'three/addons/loaders/GLTFLoader.js';
+import { clone as cloneSkinned } from 'three/addons/utils/SkeletonUtils.js';
 import { TANK_SPECS, type TankActor, type TankId } from './tankActor';
 import { getTerrainHeight, getTerrainNormal, MAP_HALF, type ObstacleCollider } from './worldMap';
 
@@ -58,6 +59,55 @@ interface TankWreck {
   detachedObjects: THREE.Object3D[];
 }
 
+interface PlaneWreck {
+  root: THREE.Group;
+  position: THREE.Vector3;
+  velocity: THREE.Vector3;
+  rx: number;
+  ry: number;
+  rz: number;
+  settled: boolean;
+  age: number;
+  fireSpawnTimer: number;
+  smokeSpawnTimer: number;
+  fireOrigin: THREE.Vector3;
+  emberMesh: THREE.Mesh;
+  attachedFlame: THREE.Sprite;
+  scaleMult: number;
+  onGroundCrash?: (pos: THREE.Vector3) => void;
+}
+
+interface SoftPlumeParticle {
+  sprite: THREE.Sprite;
+  vx: number;
+  vy: number;
+  vz: number;
+  age: number;
+  maxAge: number;
+  baseScale: number;
+  growScale: number;
+  baseOpacity: number;
+  isFire: boolean;
+}
+
+function createSoftPlumeTexture(inner: string, mid: string, outer: string): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 64;
+  canvas.height = 64;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    const grad = ctx.createRadialGradient(32, 32, 2, 32, 32, 31);
+    grad.addColorStop(0, inner);
+    grad.addColorStop(0.45, mid);
+    grad.addColorStop(1, outer);
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 64, 64);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.needsUpdate = true;
+  return tex;
+}
+
 export interface WreckSnapshot {
   tankId: TankId;
   x: number;
@@ -71,6 +121,57 @@ export interface WreckSnapshot {
 export function createTankWrecks(scene: THREE.Scene) {
   const templates: Partial<Record<TankId, GLTF>> = {};
   const wrecks: TankWreck[] = [];
+  const planeWrecks: PlaneWreck[] = [];
+  const softPlumes: SoftPlumeParticle[] = [];
+  const softPlumePool: SoftPlumeParticle[] = [];
+  const softSmokeTex = createSoftPlumeTexture('rgba(24,26,30,0.85)', 'rgba(42,44,48,0.45)', 'rgba(42,44,48,0)');
+  const softFireTex = createSoftPlumeTexture('rgba(255,248,195,0.98)', 'rgba(255,112,26,0.78)', 'rgba(200,38,8,0)');
+
+  function spawnSoftPlume(
+    x: number,
+    y: number,
+    z: number,
+    vx: number,
+    vy: number,
+    vz: number,
+    baseScale: number,
+    growScale: number,
+    maxAge: number,
+    isFire: boolean,
+  ) {
+    let p = softPlumePool.pop();
+    if (!p) {
+      const mat = new THREE.SpriteMaterial({
+        map: isFire ? softFireTex : softSmokeTex,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+      });
+      const sprite = new THREE.Sprite(mat);
+      sprite.frustumCulled = false;
+      particlesGroup.add(sprite);
+      p = { sprite, vx: 0, vy: 0, vz: 0, age: 0, maxAge: 1, baseScale: 1, growScale: 2, baseOpacity: 0.7, isFire };
+    }
+    const mat = p.sprite.material;
+    mat.map = isFire ? softFireTex : softSmokeTex;
+    mat.blending = isFire ? THREE.AdditiveBlending : THREE.NormalBlending;
+    mat.rotation = Math.random() * Math.PI * 2;
+    mat.opacity = isFire ? 0.94 : 0.72;
+    mat.needsUpdate = true;
+    p.sprite.position.set(x, y, z);
+    p.sprite.scale.setScalar(baseScale);
+    p.sprite.visible = true;
+    p.vx = vx;
+    p.vy = vy;
+    p.vz = vz;
+    p.age = 0;
+    p.maxAge = maxAge;
+    p.baseScale = baseScale;
+    p.growScale = growScale;
+    p.baseOpacity = isFire ? 0.94 : 0.72;
+    p.isFire = isFire;
+    softPlumes.push(p);
+  }
   const particles: FireParticle[] = [];
   const particlePool: FireParticle[] = [];
   const particlesGroup = new THREE.Group();
@@ -574,6 +675,93 @@ export function createTankWrecks(scene: THREE.Scene) {
       );
     },
 
+    spawnPlaneWreck(
+      templateScene: THREE.Object3D,
+      position: THREE.Vector3,
+      quaternion: THREE.Quaternion,
+      velocity: THREE.Vector3,
+      modelScale: number,
+      scaleMult = 1,
+      onGroundCrash?: (pos: THREE.Vector3) => void,
+    ) {
+      if (planeWrecks.length >= 12) {
+        const oldest = planeWrecks.shift()!;
+        scene.remove(oldest.root);
+        (oldest.emberMesh.material as THREE.Material).dispose();
+        oldest.attachedFlame.material.dispose();
+      }
+      const root = new THREE.Group();
+      root.name = 'PlaneWreck';
+      const clone = cloneSkinned(templateScene);
+      clone.scale.setScalar(modelScale);
+      const wreckMat = charredMats[Math.floor(Math.random() * charredMats.length)];
+      let matIdx = 0;
+      clone.traverse((obj) => {
+        if (obj instanceof THREE.Mesh) {
+          obj.material = charredMats[matIdx++ % charredMats.length];
+          obj.castShadow = true;
+          obj.receiveShadow = true;
+          obj.frustumCulled = false;
+        }
+      });
+      root.add(clone);
+
+      const ember = new THREE.Mesh(emberGeo, emberMatTemplate.clone());
+      ember.scale.setScalar(0.95 * scaleMult);
+      ember.position.set(0, 0.35, 0.4 * scaleMult);
+      root.add(ember);
+
+      // Attached live burning engine flame that rides with the falling plane all the way to the ground
+      const flameSpriteMat = new THREE.SpriteMaterial({
+        map: softFireTex,
+        transparent: true,
+        opacity: 0.95,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      });
+      const attachedFlame = new THREE.Sprite(flameSpriteMat);
+      attachedFlame.scale.setScalar(2.6 * scaleMult);
+      attachedFlame.position.set(0, 0.38, 0.55 * scaleMult);
+      root.add(attachedFlame);
+
+      root.position.copy(position);
+      root.quaternion.copy(quaternion);
+      scene.add(root);
+
+      const groundY = getTerrainHeight(position.x, position.z);
+      const alreadyOnGround = position.y <= groundY + 1.2;
+      if (alreadyOnGround) {
+        root.position.y = groundY + 0.28;
+        getTerrainNormal(position.x, position.z, tmpNormal);
+        tmpTilt.setFromUnitVectors(tmpUp, tmpNormal);
+        tmpYaw.setFromAxisAngle(tmpUp, root.rotation.y);
+        tmpEuler.set((Math.random() - 0.5) * 0.32, 0, (Math.random() - 0.5) * 0.42);
+        tmpHullTilt.setFromEuler(tmpEuler);
+        root.quaternion.copy(tmpTilt).multiply(tmpYaw).multiply(tmpHullTilt);
+      }
+
+      spawnExplosionBurst(root.position, 1.2 * scaleMult);
+      spawnMetalDebris(root.position, wreckMat, true);
+
+      planeWrecks.push({
+        root,
+        position: root.position.clone(),
+        velocity: alreadyOnGround ? new THREE.Vector3() : velocity.clone().multiplyScalar(0.62),
+        rx: (Math.random() - 0.5) * 2.1,
+        ry: (Math.random() - 0.5) * 1.1,
+        rz: (Math.random() > 0.5 ? 1 : -1) * (1.8 + Math.random() * 1.6),
+        settled: alreadyOnGround,
+        age: 0,
+        fireSpawnTimer: 0,
+        smokeSpawnTimer: 0,
+        fireOrigin: root.position.clone().add(new THREE.Vector3(0, 0.45, 0)),
+        emberMesh: ember,
+        attachedFlame,
+        scaleMult,
+        onGroundCrash: alreadyOnGround ? undefined : onGroundCrash,
+      });
+    },
+
     exportWrecks(): WreckSnapshot[] {
       return wrecks.map((w) => ({
         tankId: w.tankId,
@@ -861,6 +1049,143 @@ export function createTankWrecks(scene: THREE.Scene) {
         }
       }
 
+      for (const pw of planeWrecks) {
+        pw.age += dt;
+        // Flicker attached engine flame continuously while falling and burning
+        const flamePulse = 0.85 + 0.32 * Math.sin(pw.age * 24 + pw.position.x);
+        if (!pw.settled) {
+          pw.velocity.multiplyScalar(1 - Math.min(0.25, 0.14 * dt));
+          pw.velocity.y -= GRAVITY * 0.95 * dt;
+          pw.position.addScaledVector(pw.velocity, dt);
+          pw.root.position.copy(pw.position);
+          pw.root.rotation.x += pw.rx * dt;
+          pw.root.rotation.y += pw.ry * dt;
+          pw.root.rotation.z += pw.rz * dt;
+          pw.fireOrigin.copy(pw.position);
+          pw.attachedFlame.visible = true;
+          pw.attachedFlame.scale.setScalar(2.8 * pw.scaleMult * flamePulse);
+
+          // Dense continuous fire & billowing dark smoke ribbon following the plane down to the ground
+          pw.fireSpawnTimer -= dt;
+          if (pw.fireSpawnTimer <= 0) {
+            pw.fireSpawnTimer = 0.022;
+            spawnSoftPlume(
+              pw.position.x + (Math.random() - 0.5) * 0.5,
+              pw.position.y + (Math.random() - 0.5) * 0.35,
+              pw.position.z + (Math.random() - 0.5) * 0.5,
+              pw.velocity.x * 0.12 + (Math.random() - 0.5) * 1.0,
+              0.9 + Math.random() * 0.7,
+              pw.velocity.z * 0.12 + (Math.random() - 0.5) * 1.0,
+              (1.6 + Math.random() * 0.6) * pw.scaleMult,
+              1.6 * pw.scaleMult,
+              0.42 + Math.random() * 0.18,
+              true,
+            );
+          }
+          pw.smokeSpawnTimer -= dt;
+          if (pw.smokeSpawnTimer <= 0) {
+            pw.smokeSpawnTimer = 0.028;
+            spawnSoftPlume(
+              pw.position.x + (Math.random() - 0.5) * 0.6,
+              pw.position.y + 0.15,
+              pw.position.z + (Math.random() - 0.5) * 0.6,
+              pw.velocity.x * 0.08 + (Math.random() - 0.5) * 1.1,
+              1.1 + Math.random() * 0.8,
+              pw.velocity.z * 0.08 + (Math.random() - 0.5) * 1.1,
+              (1.9 + Math.random() * 0.7) * pw.scaleMult,
+              4.6 * pw.scaleMult,
+              1.8 + Math.random() * 0.7,
+              false,
+            );
+          }
+
+          const gY = getTerrainHeight(pw.position.x, pw.position.z);
+          if (pw.position.y <= gY + 0.45) {
+            pw.position.y = gY + 0.28;
+            pw.root.position.copy(pw.position);
+            getTerrainNormal(pw.position.x, pw.position.z, tmpNormal);
+            tmpTilt.setFromUnitVectors(tmpUp, tmpNormal);
+            tmpYaw.setFromAxisAngle(tmpUp, pw.root.rotation.y);
+            tmpEuler.set((Math.random() - 0.5) * 0.35, 0, (Math.random() - 0.5) * 0.42);
+            tmpHullTilt.setFromEuler(tmpEuler);
+            pw.root.quaternion.copy(tmpTilt).multiply(tmpYaw).multiply(tmpHullTilt);
+            pw.fireOrigin.set(pw.position.x, gY + 0.55, pw.position.z);
+            pw.settled = true;
+            spawnExplosionBurst(pw.position, 1.45 * pw.scaleMult);
+            pw.onGroundCrash?.(pw.position.clone());
+            pw.onGroundCrash = undefined;
+          }
+          continue;
+        }
+
+        const camDistSq = camera
+          ? (pw.position.x - camera.position.x) ** 2 + (pw.position.z - camera.position.z) ** 2
+          : 0;
+        const emberMat = pw.emberMesh.material as THREE.MeshBasicMaterial;
+        if (pw.age >= WRECK_FIRE_SECONDS) {
+          pw.emberMesh.visible = false;
+          pw.attachedFlame.visible = false;
+          continue;
+        }
+        pw.emberMesh.visible = true;
+        pw.attachedFlame.visible = true;
+        const cool = Math.max(0, 1 - pw.age / WRECK_FIRE_SECONDS);
+        emberMat.opacity = cool * (0.65 + 0.25 * Math.sin(pw.age * 9));
+        pw.attachedFlame.material.opacity = cool * 0.9;
+        pw.attachedFlame.scale.setScalar(2.3 * pw.scaleMult * flamePulse * Math.max(0.35, cool));
+
+        const intensity = Math.min(1, (WRECK_FIRE_SECONDS - pw.age) / 5);
+        const farScale = camDistSq > 130 * 130 ? 2.2 : 1;
+        pw.fireSpawnTimer -= dt;
+        if (pw.fireSpawnTimer <= 0 && intensity > 0.1 && camDistSq <= 190 * 190) {
+          pw.fireSpawnTimer = (0.075 + Math.random() * 0.05) * farScale;
+          spawnSoftPlume(
+            pw.fireOrigin.x + (Math.random() - 0.5) * 0.85 * pw.scaleMult,
+            pw.fireOrigin.y + Math.random() * 0.2,
+            pw.fireOrigin.z + (Math.random() - 0.5) * 0.85 * pw.scaleMult,
+            (Math.random() - 0.5) * 0.35,
+            1.4 + Math.random() * 0.9,
+            (Math.random() - 0.5) * 0.35,
+            (1.3 + Math.random() * 0.5) * intensity * pw.scaleMult,
+            1.2 * pw.scaleMult,
+            0.48 + Math.random() * 0.22,
+            true,
+          );
+        }
+        pw.smokeSpawnTimer -= dt;
+        if (pw.smokeSpawnTimer <= 0 && intensity > 0.1) {
+          pw.smokeSpawnTimer = (0.14 + Math.random() * 0.08) * farScale;
+          spawnSoftPlume(
+            pw.fireOrigin.x + (Math.random() - 0.5) * 0.65 * pw.scaleMult,
+            pw.fireOrigin.y + 0.35,
+            pw.fireOrigin.z + (Math.random() - 0.5) * 0.65 * pw.scaleMult,
+            (Math.random() - 0.5) * 0.45,
+            1.6 + Math.random() * 0.75,
+            (Math.random() - 0.5) * 0.45,
+            (1.7 + Math.random() * 0.6) * intensity * pw.scaleMult,
+            4.2 * pw.scaleMult,
+            2.1 + Math.random() * 0.9,
+            false,
+          );
+        }
+      }
+
+      for (let i = softPlumes.length - 1; i >= 0; i--) {
+        const sp = softPlumes[i];
+        sp.age += dt;
+        const t = Math.min(1, sp.age / sp.maxAge);
+        sp.sprite.position.x += sp.vx * dt;
+        sp.sprite.position.y += sp.vy * dt;
+        sp.sprite.position.z += sp.vz * dt;
+        sp.sprite.scale.setScalar(sp.baseScale + t * sp.growScale);
+        sp.sprite.material.opacity = Math.max(0, sp.baseOpacity * (1 - t) * (1 - t * 0.25));
+        if (t >= 1) {
+          sp.sprite.visible = false;
+          softPlumePool.push(sp);
+          softPlumes.splice(i, 1);
+        }
+      }
+
       for (let i = particles.length - 1; i >= 0; i--) {
         const p = particles[i];
         p.age += dt;
@@ -894,6 +1219,17 @@ export function createTankWrecks(scene: THREE.Scene) {
         }
       }
       wrecks.length = 0;
+      for (const pw of planeWrecks) {
+        scene.remove(pw.root);
+        (pw.emberMesh.material as THREE.Material).dispose();
+        pw.attachedFlame.material.dispose();
+      }
+      planeWrecks.length = 0;
+      for (const sp of softPlumes) {
+        sp.sprite.visible = false;
+        softPlumePool.push(sp);
+      }
+      softPlumes.length = 0;
       for (const d of looseDebris) {
         scene.remove(d);
       }
@@ -908,6 +1244,10 @@ export function createTankWrecks(scene: THREE.Scene) {
       scene.remove(particlesGroup);
       for (const p of particlePool) p.mesh.material.dispose();
       particlePool.length = 0;
+      for (const sp of softPlumePool) sp.sprite.material.dispose();
+      softPlumePool.length = 0;
+      softSmokeTex.dispose();
+      softFireTex.dispose();
       sphereGeo.dispose();
       emberGeo.dispose();
       for (const g of debrisGeos) g.dispose();

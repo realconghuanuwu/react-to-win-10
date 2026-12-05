@@ -26,7 +26,16 @@ import type {
   TreeKnockPacket,
   WorldStatePacket,
 } from './multiplayerTypes';
-import { createRangeShots, COAX_MUZZLE_SPEED, predictNearbyPlantImpact } from './rangeShots';
+import { createRangeShots, COAX_MUZZLE_SPEED, getTankImpactScale, predictNearbyPlantImpact, type ShootableAirTarget } from './rangeShots';
+import {
+  AIRSPACE_SOFT_BOUND,
+  isPlaneId,
+  PLANE_SPECS,
+  PlaneActor,
+  type PlaneId,
+  type PlaneWeaponSlot,
+} from './planeActor';
+import { computePlaneAiCommand, resetPlaneAiState, type AirTargetCandidate } from './planeAi';
 import { createRenderBudget, hasCoarsePointer, renderPixelRatio, TOUCH_PIXEL_RATIO } from './renderBudget';
 import { createShellCraters } from './shellCraters';
 import { defaultGraphicsQuality, GRAPHICS_PRESETS, type GraphicsQuality } from './graphicsQuality';
@@ -63,6 +72,8 @@ import {
 import { pickAiTankPaint, type TankPaint } from './tankPaint';
 
 export type { ShellType, TankId } from './tankActor';
+export type { PlaneId, PlaneWeaponSlot } from './planeActor';
+export type SelectableVehicleId = TankId | PlaneId;
 export type { Faction } from './worldMap';
 export type { BattleSlot, FullSyncPacket, HitEventPacket, NetworkRole, RemoteClientInput, ShotFiredPacket, TreeKnockPacket, WorldStatePacket } from './multiplayerTypes';
 
@@ -90,7 +101,7 @@ export interface MinimapUnit {
   x: number;
   z: number;
   yaw: number;
-  kind?: 'tank' | 'infantry';
+  kind?: 'tank' | 'infantry' | 'plane';
   occupied?: boolean;
 }
 
@@ -162,6 +173,14 @@ export interface AimHudState {
   hitKilled: boolean;
   hitTargetName: string | null;
   hitZone: ArmorZone | null;
+  airTargetScreen: {
+    x: number;
+    y: number;
+    distanceMeters: number;
+    label: string;
+    leadX: number;
+    leadY: number;
+  } | null;
 }
 
 export interface TargetDamageCamHud {
@@ -205,8 +224,21 @@ export interface MatchHudSnapshot {
   domination: DominationSnapshot;
   aim: AimHudState;
   player: {
-    mode: 'infantry' | 'tank';
+    mode: 'infantry' | 'tank' | 'plane';
     driverName: string;
+    planeId: PlaneId | null;
+    planeWeapon: PlaneWeaponSlot;
+    planeAltitudeMeters: number;
+    planeThrottlePct: number;
+    planeWep: boolean;
+    planeMgHeat: number;
+    planeMgOverheated: boolean;
+    planeCannonAmmo: number;
+    planeCannonMaxAmmo: number;
+    planeCannonReloadLeft: number;
+    planeCannonReloadSeconds: number;
+    planeOutOfBounds: boolean;
+    nextSpawnVehicle: SelectableVehicleId;
     infantryId: InfantryId;
     infantryHp: number;
     infantryMaxHp: number;
@@ -298,6 +330,7 @@ interface FieldOptions {
   viewport: HTMLDivElement;
   faction: Faction;
   playerTankId?: TankId;
+  playerPlaneId?: PlaneId | null;
   tankPaints?: Readonly<Record<TankId, TankPaint>>;
   roomPaintSeed?: string;
   fpsLimit?: FpsLimit;
@@ -349,6 +382,7 @@ export function createCompactField({
   viewport,
   faction,
   playerTankId: requestedTankId,
+  playerPlaneId: requestedPlaneId = null,
   tankPaints,
   roomPaintSeed,
   fpsLimit = DEFAULT_FPS_LIMIT,
@@ -589,6 +623,25 @@ export function createCompactField({
   let bomberKillProgress = 0;
   let bomberCharges = 0;
   let bomberTemplate: THREE.Object3D | null = null;
+  const planeTemplates: Partial<Record<PlaneId, GLTF>> = {};
+  let tankTemplates: Record<TankId, GLTF> | null = null;
+  const planes: PlaneActor[] = [];
+  let playerPlane: PlaneActor | null = null;
+  let aiGermanPlane: PlaneActor | null = null;
+  let aiSovietPlane: PlaneActor | null = null;
+  let playerInPlane = false;
+  let planeRespawnTimer = 0;
+  let nextSpawnVehicle: SelectableVehicleId = requestedPlaneId ?? requestedTankId ?? (faction === 'soviet' ? 't34' : 'tiger1');
+  const planeCamUp = new THREE.Vector3(0, 1, 0);
+  const planeForwardTmp = new THREE.Vector3();
+  const planeUpTmp = new THREE.Vector3();
+  const planeTargetProj = new THREE.Vector3();
+  const planeLeadProj = new THREE.Vector3();
+  const aiAaCooldowns = new Map<string, { cd: number; burstLeft: number }>();
+  const planeFlybyState = new Map<string, { prevDist: number; cooldown: number }>();
+  const aiAaLeadTmp = new THREE.Vector3();
+  const aiAaDirTmp = new THREE.Vector3();
+  let airTargetScreen: AimHudState['airTargetScreen'] = null;
   const artilleryStrikes: Array<{
     faction: Faction;
     callerTankId: string;
@@ -631,6 +684,9 @@ export function createCompactField({
     perpZ: number;
     baseY: number;
     planeS: number;
+    hp: number;
+    maxHp: number;
+    alive: boolean;
     flybyPlayed: boolean;
     planeMesh: THREE.Group;
     propLeft: THREE.Object3D | null;
@@ -848,13 +904,204 @@ export function createCompactField({
     for (const inf of infantryList) {
       inf.setMarkerVisible(!inf.isPlayer && inf.faction === myFaction);
     }
+    for (const pl of planes) {
+      pl.setMarkerVisible(pl !== playerPlane && pl.faction === myFaction);
+    }
+  }
+
+  function isPlayerInPlane(): boolean {
+    return Boolean(playerInPlane && playerPlane && playerPlane.alive);
   }
 
   function isPlayerInTank(): boolean {
+    if (playerInPlane) return false;
     if (!INFANTRY_ENABLED) {
       return Boolean(player && player.alive);
     }
     return Boolean(localInfantry && localInfantry.inVehicleId !== null && player && player.alive);
+  }
+
+  function activatePlayerAsPlane(planeId: PlaneId) {
+    const planeGltf = planeTemplates[planeId];
+    if (!player || !planeGltf) return;
+    const spec = PLANE_SPECS[planeId];
+    if (!playerPlane || playerPlane.spec.id !== planeId) {
+      if (playerPlane) {
+        const idx = planes.indexOf(playerPlane);
+        if (idx >= 0) planes.splice(idx, 1);
+        playerPlane.dispose();
+      }
+      playerPlane = new PlaneActor(
+        `${player.id}-plane`,
+        spec,
+        planeGltf,
+        `You (${spec.label})`,
+        true,
+        player.spawnIndex,
+      );
+      playerPlane.attachToScene(scene);
+      planes.push(playerPlane);
+    }
+    // Deactivate player's ground tank while airborne
+    player.alive = false;
+    player.root.visible = false;
+    player.occupiedBy = null;
+    player.respawnTimer = 0;
+    playerInPlane = true;
+    planeRespawnTimer = 0;
+    nextSpawnVehicle = planeId;
+    playerPlane.spawnMidAir(0);
+    // Align camera aim with spawn heading: Germany spawns East flying West (-X => aimYaw=0); Soviet West flying East (+X => aimYaw=PI)
+    targetAimYaw = aimYaw = spec.faction === 'germany' ? 0 : Math.PI;
+    targetAimPitch = aimPitch = -0.04;
+    planeCamUp.copy(worldUpVec);
+    viewMode = '3p';
+    zoomed = false;
+    shaderPipeline.setAirborneFogFactor(0.58);
+    sound.updateEngine(0);
+    sound.updateTurret(0);
+    sound.setCoaxFiring(false);
+    syncMarkerVisibility();
+    updateFov();
+    syncSun();
+    frameCamera(1, 0);
+    emitHud();
+  }
+
+  function activatePlayerAsTank(tankId: TankId) {
+    if (!player) return;
+    if (playerPlane) {
+      playerPlane.deactivate();
+    }
+    playerInPlane = false;
+    planeRespawnTimer = 0;
+    nextSpawnVehicle = tankId;
+    if (tankId !== player.spec.id && tankTemplates?.[tankId]) {
+      const idx = tanks.indexOf(player);
+      const old = player;
+      const newSpec = TANK_SPECS[tankId];
+      const replacement = new TankActor(
+        old.id,
+        `You (${newSpec.label})`,
+        newSpec,
+        tankTemplates[tankId],
+        true,
+        old.spawnIndex,
+        old.peerId,
+      );
+      replacement.kills = old.kills;
+      replacement.deaths = old.deaths;
+      replacement.assists = old.assists;
+      syncTankPaint(replacement);
+      scene.add(replacement.root);
+      old.dispose();
+      if (idx >= 0) tanks[idx] = replacement;
+      player = replacement;
+    }
+    player.occupiedBy = INFANTRY_ENABLED ? null : 'player';
+    player.spawn();
+    player.root.visible = true;
+    syncMarkerVisibility();
+    targetAimYaw = aimYaw = mapMode === 'debug' || player.faction === 'soviet' ? Math.PI : 0;
+    targetAimPitch = aimPitch = -0.04;
+    viewMode = '3p';
+    zoomed = false;
+    activeWeapon = 'cannon';
+    shaderPipeline.setAirborneFogFactor(1.0);
+    sound.updatePlaneEngine(false, 0, 0);
+    sound.setPlaneGunFiring(null);
+    updateFov();
+    syncSun();
+    frameCamera(1, 0);
+    emitHud();
+  }
+
+  function evaluatePlaneAim() {
+    airTargetScreen = null;
+    if (!playerPlane || !playerPlane.alive) return;
+    // Project aircraft nose boresight onto screen for live gun crosshair
+    const nosePt = playerPlane.getNoseWorldPoint(180, aimPoint);
+    planeTargetProj.copy(nosePt).project(camera);
+    if (planeTargetProj.z < 1) {
+      gunScreenX = (planeTargetProj.x * 0.5 + 0.5) * 100;
+      gunScreenY = (-planeTargetProj.y * 0.5 + 0.5) * 100;
+      barrelAligned = Math.hypot(gunScreenX - 50, gunScreenY - 50) < 2.2;
+    } else {
+      barrelAligned = false;
+    }
+
+    // Find best enemy target in forward 26-deg cone for Delta Force target bracket + lead pipper
+    playerPlane.getForward(planeForwardTmp);
+    let bestScore = Infinity;
+    let bestPos: THREE.Vector3 | null = null;
+    let bestVel: THREE.Vector3 | null = null;
+    let bestLabel = '';
+    let bestDist = 0;
+
+    const consider = (pos: THREE.Vector3, vel: THREE.Vector3 | null, label: string, priorityBonus: number) => {
+      const dx = pos.x - playerPlane!.position.x;
+      const dy = pos.y - playerPlane!.position.y;
+      const dz = pos.z - playerPlane!.position.z;
+      const dist = Math.hypot(dx, dy, dz);
+      if (dist < 12 || dist > 380) return;
+      const dot = (dx * planeForwardTmp.x + dy * planeForwardTmp.y + dz * planeForwardTmp.z) / dist;
+      if (dot < 0.89) return; // ~27 deg cone
+      const score = (1 - dot) * 320 + dist * 0.15 - priorityBonus;
+      if (score < bestScore) {
+        bestScore = score;
+        bestPos = pos;
+        bestVel = vel;
+        bestLabel = label;
+        bestDist = dist;
+      }
+    };
+
+    for (const p of planes) {
+      if (!p.alive || p === playerPlane || p.faction === playerPlane.faction) continue;
+      consider(p.position, p.velocity, p.spec.label, 45);
+    }
+    for (const r of bomberRuns) {
+      if (!r.alive || r.faction === playerPlane.faction) continue;
+      const bPos = new THREE.Vector3(r.targetX + r.dirX * r.planeS, r.baseY + BOMBER_ALTITUDE, r.targetZ + r.dirZ * r.planeS);
+      const bVel = new THREE.Vector3(r.dirX * BOMBER_SPEED, 0, r.dirZ * BOMBER_SPEED);
+      consider(bPos, bVel, 'TU-2 BOMBER', 55);
+    }
+    for (const t of tanks) {
+      if (!t.alive || t.faction === playerPlane.faction) continue;
+      const ty = getTerrainHeight(t.pose.x, t.pose.z) + 1.1;
+      consider(new THREE.Vector3(t.pose.x, ty, t.pose.z), null, t.name, 0);
+    }
+
+    if (bestPos) {
+      const posRef: THREE.Vector3 = bestPos;
+      planeTargetProj.copy(posRef).project(camera);
+      if (planeTargetProj.z < 1) {
+        const tx = (planeTargetProj.x * 0.5 + 0.5) * 100;
+        const ty = (-planeTargetProj.y * 0.5 + 0.5) * 100;
+        let lx = tx;
+        let ly = ty;
+        if (bestVel) {
+          const wSpec = playerPlane.spec.weapons[playerPlane.activeWeapon];
+          const tFlight = Math.min(1.6, bestDist / Math.max(100, wSpec.muzzleSpeed + playerPlane.speed));
+          planeLeadProj.copy(posRef).addScaledVector(bestVel, tFlight).project(camera);
+          if (planeLeadProj.z < 1) {
+            lx = (planeLeadProj.x * 0.5 + 0.5) * 100;
+            ly = (-planeLeadProj.y * 0.5 + 0.5) * 100;
+          }
+        }
+        airTargetScreen = {
+          x: tx,
+          y: ty,
+          distanceMeters: Math.round(bestDist * 3),
+          label: bestLabel,
+          leadX: lx,
+          leadY: ly,
+        };
+        aimDistanceMeters = Math.round(bestDist * 3);
+      }
+    } else {
+      aimDistanceMeters = Math.round(playerPlane.getAltitudeMeters());
+    }
   }
 
   function findNearbyEnterableTank(inf: InfantryActor): TankActor | null {
@@ -1087,6 +1334,19 @@ export function createCompactField({
   }
 
   function updateFov() {
+    if (playerInPlane) {
+      if (zoomed) {
+        camera.fov = 26;
+      } else if (viewMode === '1p') {
+        camera.fov = camera.aspect < 0.85 ? 60 : 54;
+      } else {
+        const wepBoost = playerPlane && playerPlane.throttle > 1.0 ? 6 : 0;
+        camera.fov = (camera.aspect < 0.85 ? 58 : 52) + wepBoost;
+      }
+      camera.far = 1400;
+      camera.updateProjectionMatrix();
+      return;
+    }
     if (localInfantry && localInfantry.inVehicleId === null) {
       if (infantryAimMode === 'ads') {
         camera.fov = 22;
@@ -1115,15 +1375,21 @@ export function createCompactField({
   }
 
   function getMaxAimPitch(): number {
+    if (playerInPlane) return 1.42;
     if (isPlayerInTank() && player?.hasRoofMachineGun && activeWeapon === 'coax') {
       return 1.24; // ~71 deg upward elevation for IS-2 roof AA DShK
     }
     return 0.58;
   }
 
+  function getMinAimPitch(): number {
+    return playerInPlane ? -1.42 : -0.36;
+  }
+
   function getLookDir(out: THREE.Vector3): THREE.Vector3 {
     const maxPitch = getMaxAimPitch() + 0.07;
-    const effectivePitch = THREE.MathUtils.clamp(aimPitch + recoilPitchKick, -0.45, maxPitch);
+    const minPitch = playerInPlane ? -1.46 : -0.45;
+    const effectivePitch = THREE.MathUtils.clamp(aimPitch + recoilPitchKick, minPitch, maxPitch);
     const cosP = Math.cos(effectivePitch);
     return out
       .set(-Math.cos(aimYaw) * cosP, Math.sin(effectivePitch), Math.sin(aimYaw) * cosP)
@@ -1142,6 +1408,44 @@ export function createCompactField({
     getLookDir(lookDirVec);
     const shakeX = recoilShake > 0.001 ? Math.sin(performance.now() * 0.09) * recoilShake * 0.016 : 0;
     const shakeY = recoilShake > 0.001 ? Math.cos(performance.now() * 0.12) * recoilShake * 0.018 : 0;
+
+    if (playerInPlane && playerPlane) {
+      player.root.visible = false;
+      playerPlane.root.visible = playerPlane.alive && viewMode !== '1p' && !zoomed;
+      playerPlane.getForward(planeForwardTmp);
+      playerPlane.getUp(planeUpTmp);
+      if (playerPlane.alive && (viewMode === '1p' || zoomed)) {
+        const upBlend = dt > 0 ? 1 - Math.exp(-10 * dt) : 1;
+        planeCamUp.lerp(planeUpTmp, upBlend).normalize();
+        targetCamPos
+          .copy(playerPlane.position)
+          .addScaledVector(planeUpTmp, 0.58 + shakeY)
+          .addScaledVector(planeForwardTmp, 0.32);
+        camera.position.copy(targetCamPos);
+        camera.up.copy(planeCamUp);
+        lookTarget.copy(camera.position).addScaledVector(planeForwardTmp, 180);
+        camera.lookAt(lookTarget);
+        return;
+      }
+      // Delta Force-style dynamic 3rd-person chase cam that banks partially with the aircraft
+      const desiredUp = hullUpVec.copy(worldUpVec).lerp(planeUpTmp, playerPlane.alive ? 0.34 : 0).normalize();
+      const upBlend = dt > 0 ? 1 - Math.exp(-7 * dt) : 1;
+      planeCamUp.lerp(desiredUp, upBlend).normalize();
+      const chaseDist = playerPlane.alive ? (playerPlane.throttle > 1.0 ? 8.4 : 7.6) : 12.0;
+      targetCamPos
+        .copy(playerPlane.position)
+        .addScaledVector(lookDirVec, -chaseDist)
+        .addScaledVector(planeCamUp, 1.95)
+        .addScaledVector(worldUpVec, shakeY);
+      const minCamY = getTerrainHeight(targetCamPos.x, targetCamPos.z) + 1.2;
+      if (targetCamPos.y < minCamY) targetCamPos.y = minCamY;
+      const posBlend = dt > 0 ? 1 - Math.exp(-14 * dt) : 1;
+      camera.position.lerp(targetCamPos, posBlend);
+      camera.up.copy(planeCamUp);
+      lookTarget.copy(playerPlane.position).addScaledVector(lookDirVec, 90);
+      camera.lookAt(lookTarget);
+      return;
+    }
 
     if (onFoot && localInfantry) {
       camera.up.copy(worldUpVec);
@@ -1255,9 +1559,13 @@ export function createCompactField({
 
   function syncSun() {
     if (!player) return;
-    const focusPose = localInfantry && localInfantry.inVehicleId === null ? localInfantry.pose : player.pose;
-    const py = getTerrainHeight(focusPose.x, focusPose.z);
-    sunFocusTmp.set(focusPose.x, py, focusPose.z);
+    if (playerInPlane && playerPlane) {
+      sunFocusTmp.copy(playerPlane.position);
+    } else {
+      const focusPose = localInfantry && localInfantry.inVehicleId === null ? localInfantry.pose : player.pose;
+      const py = getTerrainHeight(focusPose.x, focusPose.z);
+      sunFocusTmp.set(focusPose.x, py, focusPose.z);
+    }
 
     // Snap orthographic shadow frustum to exact texel increments in light-view space
     // to eliminate sub-texel shadow edge swimming while driving over hills.
@@ -1280,6 +1588,9 @@ export function createCompactField({
     clearInput();
     fireHeld = false;
     sound.setCoaxFiring(false);
+    sound.setPlaneGunFiring(null);
+    sound.updatePlaneEngine(false, 0, 0);
+    sound.updateRemotePlaneEngine(999, 0, 0);
     sound.updateTurret(0);
     if (player) {
       player.leftSpeed = player.rightSpeed = 0;
@@ -1302,14 +1613,19 @@ export function createCompactField({
 
   function emitHud() {
     if (!player || !onMatchUpdate) return;
+    const inPlane = playerInPlane && Boolean(playerPlane);
     const inTank = isPlayerInTank();
     const myInf = localInfantry;
     const myFaction = myInf?.faction ?? player.faction;
-    const myAlive = myInf ? myInf.alive : player.alive;
-    const myRespawn = myInf ? myInf.respawnTimer : player.respawnTimer;
-    const myKills = myInf ? myInf.kills : player.kills;
-    const myDeaths = myInf ? myInf.deaths : player.deaths;
-    const myAssists = myInf ? myInf.assists : player.assists;
+    const myAlive = inPlane
+      ? Boolean(playerPlane && playerPlane.alive)
+      : (myInf ? myInf.alive : player.alive);
+    const myRespawn = inPlane
+      ? planeRespawnTimer
+      : (myInf ? myInf.respawnTimer : player.respawnTimer);
+    const myKills = (myInf ? myInf.kills : player.kills) + (playerPlane?.kills ?? 0);
+    const myDeaths = (myInf ? myInf.deaths : player.deaths) + (playerPlane?.deaths ?? 0);
+    const myAssists = (myInf ? myInf.assists : player.assists) + (playerPlane?.assists ?? 0);
     const nearbyEnterTank = myInf && myInf.alive && !inTank ? findNearbyEnterableTank(myInf) : null;
     const nearbyRepairTank = myInf && myInf.alive && !inTank ? findNearbyRepairableTank(myInf) : null;
     const nearbyAmmoCrate = inTank && player.alive
@@ -1340,6 +1656,19 @@ export function createCompactField({
         z: inf.pose.z,
         yaw: inf.pose.yaw,
         kind: 'infantry',
+      });
+    }
+    for (const pl of planes) {
+      if (!pl.alive) continue;
+      hudUnits.push({
+        id: pl.id,
+        faction: pl.faction,
+        isPlayer: pl === playerPlane,
+        alive: pl.alive,
+        x: pl.position.x,
+        z: pl.position.z,
+        yaw: pl.getYawRadians(),
+        kind: 'plane',
       });
     }
 
@@ -1437,10 +1766,24 @@ export function createCompactField({
         hitKilled,
         hitTargetName,
         hitZone,
+        airTargetScreen: inPlane ? airTargetScreen : null,
       },
       player: {
-        mode: inTank ? 'tank' : 'infantry',
-        driverName: player.name,
+        mode: inPlane ? 'plane' : inTank ? 'tank' : 'infantry',
+        driverName: inPlane && playerPlane ? playerPlane.driverName : player.name,
+        planeId: inPlane && playerPlane ? playerPlane.spec.id : null,
+        planeWeapon: playerPlane?.activeWeapon ?? 'mg',
+        planeAltitudeMeters: inPlane && playerPlane ? Math.round(playerPlane.getAltitudeMeters()) : 0,
+        planeThrottlePct: inPlane && playerPlane ? Math.round(playerPlane.throttle * 100) : 0,
+        planeWep: Boolean(inPlane && playerPlane && playerPlane.throttle > 1.0),
+        planeMgHeat: playerPlane?.mgHeat ?? 0,
+        planeMgOverheated: playerPlane?.mgOverheated ?? false,
+        planeCannonAmmo: playerPlane?.cannonAmmo ?? 180,
+        planeCannonMaxAmmo: playerPlane?.cannonMaxAmmo ?? 180,
+        planeCannonReloadLeft: playerPlane?.cannonReloadLeft ?? 0,
+        planeCannonReloadSeconds: playerPlane?.spec.weapons.cannon.reloadSeconds ?? 4.5,
+        planeOutOfBounds: Boolean(inPlane && playerPlane && Math.max(Math.abs(playerPlane.position.x), Math.abs(playerPlane.position.z)) > AIRSPACE_SOFT_BOUND),
+        nextSpawnVehicle,
         infantryId: myInf?.spec.id ?? (myFaction === 'soviet' ? 'azusa' : 'koharu'),
         infantryHp: myInf?.hp ?? 100,
         infantryMaxHp: myInf?.spec.maxHp ?? 100,
@@ -1466,8 +1809,8 @@ export function createCompactField({
         ammoEmptySeq,
         ammoNeedCrateSeq,
         smokeUsed: player.smoke.used,
-        hp: player.hp,
-        maxHp: player.spec.maxHp,
+        hp: inPlane && playerPlane ? Math.round(playerPlane.hp) : player.hp,
+        maxHp: inPlane && playerPlane ? playerPlane.maxHp : player.spec.maxHp,
         reloadLeft: player.reloadLeft,
         reloadSeconds: player.spec.reloadSeconds,
         alive: myAlive,
@@ -1476,10 +1819,10 @@ export function createCompactField({
         deaths: myDeaths,
         assists: myAssists,
         damageDealt: playerDamageDealt,
-        yaw: inTank ? player.pose.yaw : (myInf?.pose.yaw ?? player.pose.yaw),
+        yaw: inPlane && playerPlane ? playerPlane.getYawRadians() : inTank ? player.pose.yaw : (myInf?.pose.yaw ?? player.pose.yaw),
         turretYaw: player.getTurretWorldYaw(),
         camYaw: aimYaw,
-        speedKmh: currentSpeedKmh,
+        speedKmh: inPlane && playerPlane ? playerPlane.getSpeedKmh() : currentSpeedKmh,
         fuel: fuelLevel,
         engineOn,
         lightsOn,
@@ -1811,7 +2154,7 @@ export function createCompactField({
         artilleryShellPool.push(shell.mesh);
         artilleryShells.splice(i, 1);
 
-        craters?.spawn(shell.end, 1.55);
+        craters?.spawn(shell.end, 1.20);
         const sp = getSpatialAudio(shell.end);
         sound.playArtilleryImpact(sp.distance, sp.pan);
 
@@ -1833,6 +2176,14 @@ export function createCompactField({
     // Update Tu-2 carpet bombing runs & falling bombs
     for (let i = bomberRuns.length - 1; i >= 0; i--) {
       const run = bomberRuns[i];
+      if (!run.alive) {
+        scene.remove(run.planeMesh);
+        scene.remove(run.stripMesh);
+        run.stripMesh.geometry.dispose();
+        (run.stripMesh.material as THREE.MeshBasicMaterial).dispose();
+        bomberRuns.splice(i, 1);
+        continue;
+      }
       run.planeS += BOMBER_SPEED * dt;
       const px = run.targetX + run.dirX * run.planeS;
       const pz = run.targetZ + run.dirZ * run.planeS;
@@ -1923,7 +2274,7 @@ export function createCompactField({
         fallingBombPool.push(bomb.mesh);
         fallingBombs.splice(i, 1);
 
-        craters?.spawn(bomb.end, 2.15);
+        craters?.spawn(bomb.end, 1.55);
         const sp = getSpatialAudio(bomb.end);
         sound.playBombImpact(sp.distance, sp.pan);
 
@@ -1978,6 +2329,9 @@ export function createCompactField({
     domination.reset();
     battlefield?.resetTrees();
     resetAiState();
+    resetPlaneAiState();
+    aiAaCooldowns.clear();
+    planeFlybyState.clear();
     killfeed.length = 0;
     damageContributors.clear();
     playerDamageDealt = 0;
@@ -2024,6 +2378,55 @@ export function createCompactField({
     lightsOn = false;
     locksOn = false;
     cancelRepair();
+    for (const pl of planes) pl.deactivate();
+    playerInPlane = false;
+    planeRespawnTimer = 0;
+    shaderPipeline.setAirborneFogFactor(1.0);
+    if (isPlaneId(nextSpawnVehicle) && planeTemplates[nextSpawnVehicle] && PLANE_SPECS[nextSpawnVehicle].faction === myFaction) {
+      activatePlayerAsPlane(nextSpawnVehicle);
+    }
+    // Spawn 1 AI German Bf-109 K-4 & 1 AI Soviet La-11 in offline domination so both skies dogfight!
+    const playerFlyingGermany = playerInPlane && playerPlane?.faction === 'germany';
+    const playerFlyingSoviet = playerInPlane && playerPlane?.faction === 'soviet';
+    if (networkRole === 'offline' && mapMode !== 'debug' && planeTemplates.bf109k4 && !playerFlyingGermany) {
+      if (!aiGermanPlane) {
+        aiGermanPlane = new PlaneActor(
+          'germany-air-0',
+          PLANE_SPECS.bf109k4,
+          planeTemplates.bf109k4,
+          'Bf 109 K-4 Ace',
+          false,
+          1,
+        );
+        aiGermanPlane.attachToScene(scene);
+        planes.push(aiGermanPlane);
+      }
+      aiGermanPlane.kills = 0;
+      aiGermanPlane.deaths = 0;
+      aiGermanPlane.spawnMidAir(1);
+    } else if (aiGermanPlane) {
+      aiGermanPlane.deactivate();
+    }
+    if (networkRole === 'offline' && mapMode !== 'debug' && planeTemplates.la11 && !playerFlyingSoviet) {
+      if (!aiSovietPlane) {
+        aiSovietPlane = new PlaneActor(
+          'soviet-air-0',
+          PLANE_SPECS.la11,
+          planeTemplates.la11,
+          'La-11 Ace',
+          false,
+          1,
+        );
+        aiSovietPlane.attachToScene(scene);
+        planes.push(aiSovietPlane);
+      }
+      aiSovietPlane.kills = 0;
+      aiSovietPlane.deaths = 0;
+      aiSovietPlane.spawnMidAir(1);
+    } else if (aiSovietPlane) {
+      aiSovietPlane.deactivate();
+    }
+    syncMarkerVisibility();
     updateFov();
     onViewChange?.(viewMode, zoomed);
     prevReloadLeft = 0;
@@ -2223,7 +2626,8 @@ export function createCompactField({
     shellType: ShellType = 'ap',
   ) {
     const visualOnly = networkRole === 'client';
-    shots.fire(origin, direction, muzzleSpeed, shooter.id, shooter.faction, damage, isTracer, visualOnly, shellType);
+    const impactScale = isTracer ? 0 : getTankImpactScale(shooter.spec.id, shellType);
+    shots.fire(origin, direction, muzzleSpeed, shooter.id, shooter.faction, damage, isTracer, visualOnly, shellType, undefined, false, impactScale);
     if (networkRole === 'host') {
       onHostShotFired?.({
         type: 'shot_fired',
@@ -2431,7 +2835,7 @@ export function createCompactField({
         .normalize();
       const visualOnly = networkRole === 'client';
       const specId: TankId = localInfantry.faction === 'soviet' ? 't34' : 'tiger1';
-      shots.fire(origin, shotDir, 72, localInfantry.id, localInfantry.faction, 220, false, visualOnly);
+      shots.fire(origin, shotDir, 72, localInfantry.id, localInfantry.faction, 220, false, visualOnly, 'he', undefined, false, 0.58);
       if (networkRole === 'host') {
         onHostShotFired?.({
           type: 'shot_fired',
@@ -2723,7 +3127,7 @@ export function createCompactField({
             inf.at4ReloadLeft = 4.5;
             const { origin, direction } = inf.getWeaponMuzzleWorld(aimVec);
             const specId: TankId = inf.faction === 'soviet' ? 't34' : 'tiger1';
-            shots.fire(origin, direction, 72, inf.id, inf.faction, 220, false, false);
+            shots.fire(origin, direction, 72, inf.id, inf.faction, 220, false, false, 'he', undefined, false, 0.58);
             onHostShotFired?.({
               type: 'shot_fired',
               tankId: inf.id,
@@ -3154,11 +3558,15 @@ export function createCompactField({
           tanks,
           queryCollidersWithWrecks,
           undefined,
-          (pos, isTracer, shellType) => {
-            if (!isTracer) {
-              craters?.spawn(pos, shellType === 'he' ? 1.45 : 1);
+          (pos, isTracer, _shellType, impactScale) => {
+            if (!isTracer && impactScale > 0) {
+              craters?.spawn(pos, impactScale);
               const sp = getSpatialAudio(pos);
-              sound.playGroundExplosion(sp.distance, sp.pan);
+              if (impactScale >= 0.25) {
+                sound.playGroundExplosion(sp.distance, sp.pan);
+              } else {
+                sound.playHit(0.18, true, sp.distance, sp.pan);
+              }
             }
           },
           battlefield.testSoftObstacleSegment,
@@ -3217,7 +3625,99 @@ export function createCompactField({
       aimYaw = Math.atan2(Math.sin(aimYaw + yawDelta * aimFactor), Math.cos(aimYaw + yawDelta * aimFactor));
       aimPitch = THREE.MathUtils.lerp(aimPitch, targetAimPitch, aimFactor);
 
-      // 1. Player infantry / tank step + repair + 2-axis stabilized turret aim
+      // 1. Player plane / infantry / tank step + repair + 2-axis stabilized turret aim
+      if (playerInPlane && playerPlane) {
+        if (playerPlane.alive) {
+          const throttleDelta = inputActive ? Number(isPressed('KeyW')) - Number(isPressed('KeyS')) : 0;
+          const manualRoll = inputActive ? Number(isPressed('KeyD')) - Number(isPressed('KeyA')) : 0;
+          const wep = inputActive && isPressed('KeyW') && (isPressed('ShiftLeft') || isPressed('ShiftRight') || playerPlane.throttle >= 0.99);
+          getLookDir(lookDirVec);
+          const crashed = playerPlane.step(
+            dt,
+            { aimDir: lookDirVec, throttleDelta, manualRoll, wep },
+            battlefield.queryColliders(playerPlane.position.x, playerPlane.position.z, 24),
+          );
+          if (crashed) {
+            shots.spawnExplosion(playerPlane.position);
+            craters?.spawn(playerPlane.position, 1.15);
+            const pTpl = planeTemplates[playerPlane.spec.id];
+            if (pTpl) {
+              wrecks.spawnPlaneWreck(
+                pTpl.scene,
+                playerPlane.position,
+                playerPlane.quaternion,
+                playerPlane.velocity,
+                playerPlane.spec.scale,
+                1.0,
+              );
+            }
+            sound.playExplosion(0.85, 0, 0);
+            sound.setPlaneGunFiring(null);
+            sound.updatePlaneEngine(false, 0, 0);
+            planeRespawnTimer = RESPAWN_SECONDS;
+            killfeed.unshift({
+              id: killSeq++,
+              killer: 'TERRAIN',
+              victim: playerPlane.driverName,
+              killerFaction: playerPlane.faction,
+            });
+            if (killfeed.length > 4) killfeed.pop();
+          } else {
+            if (playerPlane.lastScrapeDamage > 0) {
+              sound.playHit(0.26, true, 0, 0);
+              recoilShake = Math.min(0.24, recoilShake + 0.09);
+            }
+            currentSpeedKmh = playerPlane.getSpeedKmh();
+            const spdNorm = playerPlane.getSpeedKmh() / playerPlane.spec.wepSpeedKmh;
+            sound.updatePlaneEngine(true, playerPlane.throttle, spdNorm);
+            if (inputActive && fireHeld) {
+              const fired = playerPlane.tryFire();
+              if (fired) {
+                shots.fire(
+                  fired.origin,
+                  fired.direction,
+                  fired.muzzleSpeed,
+                  playerPlane.id,
+                  playerPlane.faction,
+                  fired.isAutocannon ? fired.damageGround : fired.damageAir,
+                  fired.isTracer,
+                  false,
+                  fired.isAutocannon ? 'he' : 'ap',
+                  fired.shooterVelocity,
+                  fired.isAutocannon,
+                  fired.isAutocannon ? 0.18 : 0,
+                );
+                recoilShake = Math.min(0.35, recoilShake + (fired.isAutocannon ? 0.12 : 0.04));
+              }
+              const firingOk = playerPlane.activeWeapon === 'mg'
+                ? !playerPlane.mgOverheated
+                : (!playerPlane.cannonOverheated && playerPlane.cannonReloadLeft <= 0 && playerPlane.cannonAmmo > 0);
+              sound.setPlaneGunFiring(firingOk ? playerPlane.activeWeapon : null);
+            } else {
+              sound.setPlaneGunFiring(null);
+            }
+            updateFov();
+            frameCamera(1 - Math.exp(-14 * dt), dt);
+            camera.updateMatrixWorld();
+            evaluatePlaneAim();
+          }
+        } else {
+          fireHeld = false;
+          sound.setPlaneGunFiring(null);
+          sound.updatePlaneEngine(false, 0, 0);
+          currentSpeedKmh = 0;
+          planeRespawnTimer = Math.max(0, planeRespawnTimer - dt);
+          if (planeRespawnTimer <= 0) {
+            if (isPlaneId(nextSpawnVehicle)) {
+              activatePlayerAsPlane(nextSpawnVehicle);
+            } else {
+              activatePlayerAsTank(nextSpawnVehicle);
+            }
+          }
+          frameCamera(1 - Math.exp(-8 * dt), dt);
+          camera.updateMatrixWorld();
+        }
+      } else {
       const localAlive = INFANTRY_ENABLED
         ? Boolean(localInfantry && localInfantry.alive)
         : Boolean(player && player.alive);
@@ -3350,22 +3850,140 @@ export function createCompactField({
         if (localInfantry) {
           localInfantry.step(dt, 0, 0, aimYaw, false, battlefield.queryColliders, tanks, infantryList);
           if (!localInfantry.alive && localInfantry.respawnTimer === 0) {
-            const assigned = tanks.find((t) => t.id === localInfantry!.assignedTankId) ?? player;
-            if (!assigned.alive || assigned.occupiedBy === null) {
-              assigned.spawn();
-              assigned.occupiedBy = null;
+            if (isPlaneId(nextSpawnVehicle)) {
+              localInfantry.alive = true;
+              localInfantry.inVehicleId = player.id;
+              localInfantry.root.visible = false;
+              activatePlayerAsPlane(nextSpawnVehicle);
+            } else {
+              if (nextSpawnVehicle !== player.spec.id) {
+                activatePlayerAsTank(nextSpawnVehicle);
+              }
+              const assigned = tanks.find((t) => t.id === localInfantry!.assignedTankId) ?? player;
+              if (!assigned.alive || assigned.occupiedBy === null) {
+                assigned.spawn();
+                assigned.occupiedBy = null;
+              }
+              player = assigned;
+              localInfantry.spawnNearTank(assigned.pose);
+              const resetYaw = mapMode === 'debug' || localInfantry.faction === 'soviet' ? Math.PI : 0;
+              targetAimYaw = aimYaw = resetYaw;
             }
-            player = assigned;
-            localInfantry.spawnNearTank(assigned.pose);
-            const resetYaw = mapMode === 'debug' || localInfantry.faction === 'soviet' ? Math.PI : 0;
-            targetAimYaw = aimYaw = resetYaw;
           }
         }
         if (player.occupiedBy !== null) {
+          const wasDead = !player.alive;
           player.step(dt, 0, 0, 0, 0, battlefield.queryColliders, tanks);
+          // If player switched respawn vehicle (e.g. to Bf 109 K-4 or another tank) during death countdown
+          if (wasDead && player.alive) {
+            if (isPlaneId(nextSpawnVehicle)) {
+              activatePlayerAsPlane(nextSpawnVehicle);
+            } else if (nextSpawnVehicle !== player.spec.id) {
+              activatePlayerAsTank(nextSpawnVehicle);
+            }
+          }
         }
         frameCamera(1 - Math.exp(-8 * dt), dt);
         camera.updateMatrixWorld();
+      }
+      }
+
+      // 1b. AI Planes step
+      if (planes.length > 0 && networkRole !== 'client') {
+        const airCandidates: AirTargetCandidate[] = [
+          ...planes.map((p) => ({ position: p.position, velocity: p.velocity, alive: p.alive, faction: p.faction })),
+          ...bomberRuns.filter((r) => r.alive).map((r) => ({
+            position: new THREE.Vector3(r.targetX + r.dirX * r.planeS, r.baseY + BOMBER_ALTITUDE, r.targetZ + r.dirZ * r.planeS),
+            velocity: new THREE.Vector3(r.dirX * BOMBER_SPEED, 0, r.dirZ * BOMBER_SPEED),
+            alive: r.alive,
+            faction: r.faction,
+          })),
+        ];
+        for (const pl of planes) {
+          if (pl === playerPlane) continue;
+          if (!pl.alive) {
+            pl.stepEffects(dt);
+            if (pl.respawnTimer > 0) {
+              pl.respawnTimer = Math.max(0, pl.respawnTimer - dt);
+              if (pl.respawnTimer === 0) pl.spawnMidAir(pl.spawnIndex);
+            }
+            continue;
+          }
+          const decision = computePlaneAiCommand(pl, dt, airCandidates, tanks);
+          const crashed = pl.step(dt, decision.command, battlefield.queryColliders(pl.position.x, pl.position.z, 24));
+          if (crashed) {
+            shots.spawnExplosion(pl.position);
+            craters?.spawn(pl.position, 1.15);
+            const aiTpl = planeTemplates[pl.spec.id];
+            if (aiTpl) {
+              wrecks.spawnPlaneWreck(
+                aiTpl.scene,
+                pl.position,
+                pl.quaternion,
+                pl.velocity,
+                pl.spec.scale,
+                1.0,
+              );
+            }
+            const sp = getSpatialAudio(pl.position);
+            sound.playExplosion(0.65, sp.distance, sp.pan);
+          } else if (decision.fireSlot) {
+            const fired = pl.tryFire(decision.fireSlot);
+            if (fired) {
+              shots.fire(
+                fired.origin,
+                fired.direction,
+                fired.muzzleSpeed,
+                pl.id,
+                pl.faction,
+                fired.isAutocannon ? fired.damageGround : fired.damageAir,
+                fired.isTracer,
+                false,
+                fired.isAutocannon ? 'he' : 'ap',
+                fired.shooterVelocity,
+                fired.isAutocannon,
+              );
+              const sp = getSpatialAudio(pl.position);
+              sound.playRemotePlaneGun(decision.fireSlot, sp.distance, sp.pan);
+            }
+          }
+        }
+      }
+
+      // 1c. Spatial Doppler engine & movie-style swooping flyby whoosh for planes passing near the listener
+      {
+        let closestDist = 999;
+        let closestPan = 0;
+        let closestClosing = 0;
+        for (let pIdx = 0; pIdx < planes.length; pIdx++) {
+          const pl = planes[pIdx];
+          if (!pl.alive || (playerInPlane && pl === playerPlane)) {
+            planeFlybyState.delete(pl.id);
+            continue;
+          }
+          const sp = getSpatialAudio(pl.position);
+          let st = planeFlybyState.get(pl.id);
+          if (!st) {
+            st = { prevDist: sp.distance, cooldown: 0 };
+            planeFlybyState.set(pl.id, st);
+          }
+          const closingSpeed = dt > 0 ? (st.prevDist - sp.distance) / dt : 0;
+          st.prevDist = sp.distance;
+          st.cooldown = Math.max(0, st.cooldown - dt);
+
+          if (sp.distance < closestDist) {
+            closestDist = sp.distance;
+            closestPan = sp.pan;
+            closestClosing = closingSpeed;
+          }
+
+          // Trigger cinematic piston roar + wind whoosh when an aircraft swoops close overhead
+          if (st.cooldown <= 0 && ((sp.distance < 68 && closingSpeed > 7) || sp.distance < 46)) {
+            sound.playFighterFlyby(sp.distance, sp.pan);
+            st.cooldown = 4.4;
+          }
+        }
+        sound.updateRemotePlaneEngine(closestDist, closestPan, closestClosing);
       }
 
       // 2. Remote Humans + AI bots step
@@ -3423,6 +4041,93 @@ export function createCompactField({
             emitTankShot(bot, origin, direction, ballistics.muzzleSpeed, ballistics.damage, false, shellType);
             const sp = getSpatialAudio(origin);
             sound.playFire(bot.spec.id, sp.distance, sp.pan);
+          }
+        }
+
+        // AI Anti-Air Machine Gun: balanced WW2 flak-style tracers with moderate lead, spread & burst pauses
+        if (bot.alive && (planes.length > 0 || bomberRuns.length > 0)) {
+          const maxAaRange = bot.hasRoofMachineGun ? 215 : 145;
+          const maxAaRangeSq = maxAaRange * maxAaRange;
+          const botY = getTerrainHeight(bot.pose.x, bot.pose.z) + 1.1;
+          let bestAirPos: THREE.Vector3 | null = null;
+          let bestAirVel: THREE.Vector3 | null = null;
+          let bestDistSq = maxAaRangeSq;
+
+          for (let pIdx = 0; pIdx < planes.length; pIdx++) {
+            const pl = planes[pIdx];
+            if (!pl.alive || pl.faction === bot.faction) continue;
+            const dx = pl.position.x - bot.pose.x;
+            const dy = pl.position.y - botY;
+            const dz = pl.position.z - bot.pose.z;
+            const dSq = dx * dx + dy * dy + dz * dz;
+            if (dSq < bestDistSq && dy > 2) {
+              bestDistSq = dSq;
+              bestAirPos = pl.position;
+              bestAirVel = pl.velocity;
+            }
+          }
+          for (let rIdx = 0; rIdx < bomberRuns.length; rIdx++) {
+            const r = bomberRuns[rIdx];
+            if (!r.alive || r.faction === bot.faction) continue;
+            const bx = r.targetX + r.dirX * r.planeS;
+            const by = r.baseY + BOMBER_ALTITUDE;
+            const bz = r.targetZ + r.dirZ * r.planeS;
+            const dx = bx - bot.pose.x;
+            const dy = by - botY;
+            const dz = bz - bot.pose.z;
+            const dSq = dx * dx + dy * dy + dz * dz;
+            if (dSq < bestDistSq) {
+              bestDistSq = dSq;
+              bestAirPos = new THREE.Vector3(bx, by, bz);
+              bestAirVel = new THREE.Vector3(r.dirX * BOMBER_SPEED, 0, r.dirZ * BOMBER_SPEED);
+            }
+          }
+
+          if (bestAirPos && bestAirVel) {
+            const dist = Math.sqrt(bestDistSq);
+            // Balanced lead (0.68x) + moderate drift so flying straight at tanks is risky, evading works well
+            const tFlight = Math.min(1.4, (dist / COAX_MUZZLE_SPEED) * 0.68);
+            const driftT = matchElapsedSeconds * 1.1 + botIdx * 2.1;
+            aiAaLeadTmp
+              .copy(bestAirPos)
+              .addScaledVector(bestAirVel, tFlight);
+            aiAaLeadTmp.x += Math.sin(driftT) * 3.8;
+            aiAaLeadTmp.y += Math.cos(driftT * 0.8) * 2.6 + 0.35 * 0.675 * tFlight * tFlight;
+            aiAaLeadTmp.z += Math.cos(driftT * 1.3) * 3.8;
+
+            bot.aimMachineGunAtWorldPoint(dt, aiAaLeadTmp, 'coax');
+            let aaState = aiAaCooldowns.get(bot.id);
+            if (!aaState) {
+              aaState = { cd: 0.7 + Math.random() * 1.0, burstLeft: 0 };
+              aiAaCooldowns.set(bot.id, aaState);
+            }
+            aaState.cd = Math.max(0, aaState.cd - dt);
+
+            if (aaState.cd <= 0) {
+              const mgAim = bot.getMachineGunMuzzleWorld(aiAaLeadTmp, 'coax');
+              aiAaDirTmp.copy(aiAaLeadTmp).sub(mgAim.origin).normalize();
+              if (mgAim.withinArc && mgAim.direction.dot(aiAaDirTmp) > 0.955) {
+                if (aaState.burstLeft <= 0) {
+                  aaState.burstLeft = 4 + Math.floor(Math.random() * 3); // 4-6 round burst
+                }
+                const spread = bot.hasRoofMachineGun ? 0.052 : 0.068;
+                const fireDir = mgAim.direction.clone();
+                fireDir.x += (Math.random() - 0.5) * spread;
+                fireDir.y += (Math.random() - 0.5) * spread;
+                fireDir.z += (Math.random() - 0.5) * spread;
+                fireDir.normalize();
+                const aaDmg = bot.spec.id === 'is2' ? 10 : 7;
+                emitTankShot(bot, mgAim.origin, fireDir, COAX_MUZZLE_SPEED, aaDmg, true, 'ap');
+                aaState.burstLeft -= 1;
+                aaState.cd = aaState.burstLeft > 0
+                  ? (bot.hasRoofMachineGun ? 0.16 : 0.21)
+                  : (1.5 + Math.random() * 1.1);
+                const sp = getSpatialAudio(mgAim.origin);
+                sound.playRemotePlaneGun('mg', sp.distance, sp.pan);
+              }
+            }
+          } else {
+            bot.aimMachineGunAtWorldPoint(dt, null, 'coax');
           }
         }
       }
@@ -3534,7 +4239,9 @@ export function createCompactField({
           const sp = getSpatialAudio(hit.impactPoint);
           const soundDist = involvedPlayer ? 0 : sp.distance;
           const soundPan = hit.victim.id === player?.id ? 0 : sp.pan;
-          const isLocalAttacker = hit.attackerId === player?.id || (localInfantry !== undefined && hit.attackerId === localInfantry.id);
+          const isLocalAttacker = hit.attackerId === player?.id
+            || hit.attackerId === playerPlane?.id
+            || (localInfantry !== undefined && hit.attackerId === localInfantry.id);
           if (isLocalAttacker) {
             hitSeq++;
             hitKilled = hit.killed;
@@ -3570,11 +4277,15 @@ export function createCompactField({
             sound.playHit(hitVol, hit.isTracer, soundDist, soundPan);
           }
         },
-        (pos, isTracer, shellType) => {
-          if (!isTracer) {
-            craters?.spawn(pos, shellType === 'he' ? 1.45 : 1);
+        (pos, isTracer, _shellType, impactScale) => {
+          if (!isTracer && impactScale > 0) {
+            craters?.spawn(pos, impactScale);
             const sp = getSpatialAudio(pos);
-            sound.playGroundExplosion(sp.distance, sp.pan);
+            if (impactScale >= 0.25) {
+              sound.playGroundExplosion(sp.distance, sp.pan);
+            } else {
+              sound.playHit(0.18, true, sp.distance, sp.pan);
+            }
           }
         },
         battlefield.testSoftObstacleSegment,
@@ -3597,6 +4308,139 @@ export function createCompactField({
           const isLocalVictim = infHit.victim === localInfantry;
           sound.playInfantryHit(isLocalVictim ? 0 : sp.distance, isLocalVictim ? 0 : sp.pan);
         },
+        planes,
+        (planeHit) => {
+          const attackerTank = tanks.find((t) => t.id === planeHit.attackerId);
+          const attackerPlane = planes.find((p) => p.id === planeHit.attackerId);
+          const isLocalAttacker = planeHit.attackerId === player?.id || planeHit.attackerId === playerPlane?.id;
+          if (isLocalAttacker) {
+            playerDamageDealt += planeHit.damage;
+            hitSeq++;
+            hitKilled = planeHit.killed;
+            hitTargetName = planeHit.victim.driverName;
+            hitZone = 'engine';
+            activePopups.push({
+              id: popupSeq++,
+              worldPos: planeHit.impactPoint.clone().add(new THREE.Vector3(0, 0.9, 0)),
+              amount: planeHit.damage,
+              zone: 'engine',
+              killed: planeHit.killed,
+              age: 0,
+            });
+            if (activePopups.length > 8) activePopups.shift();
+          }
+          if (planeHit.killed) {
+            if (attackerTank) attackerTank.kills++;
+            if (attackerPlane) attackerPlane.kills++;
+            recordPlayerArtilleryKill(isLocalAttacker ? player?.id : attackerTank?.id);
+            if (planeHit.victim === playerPlane) {
+              planeRespawnTimer = RESPAWN_SECONDS;
+              sound.setPlaneGunFiring(null);
+              sound.updatePlaneEngine(false, 0, 0);
+            }
+            const vicTpl = planeTemplates[planeHit.victim.spec.id];
+            if (vicTpl) {
+              wrecks.spawnPlaneWreck(
+                vicTpl.scene,
+                planeHit.victim.position,
+                planeHit.victim.quaternion,
+                planeHit.victim.velocity,
+                planeHit.victim.spec.scale,
+                1.0,
+                (crashPos) => {
+                  craters?.spawn(crashPos, 1.15);
+                  const csp = getSpatialAudio(crashPos);
+                  sound.playExplosion(0.75, csp.distance, csp.pan);
+                },
+              );
+            }
+            killfeed.unshift({
+              id: killSeq++,
+              killer: attackerPlane?.driverName ?? attackerTank?.name ?? planeHit.attackerFaction,
+              victim: planeHit.victim.driverName,
+              killerFaction: planeHit.attackerFaction,
+            });
+            if (killfeed.length > 4) killfeed.pop();
+          }
+          const sp = getSpatialAudio(planeHit.impactPoint);
+          if (planeHit.killed) {
+            sound.playExplosion(0.78, planeHit.victim === playerPlane ? 0 : sp.distance, sp.pan);
+          } else {
+            sound.playHit(0.36, planeHit.isTracer, planeHit.victim === playerPlane ? 0 : sp.distance, sp.pan);
+          }
+        },
+        bomberRuns.filter((r) => r.alive).map((r): ShootableAirTarget => ({
+          id: `bomber-${r.callerTankId}`,
+          label: 'TU-2 BOMBER',
+          faction: r.faction,
+          alive: r.alive,
+          position: new THREE.Vector3(r.targetX + r.dirX * r.planeS, r.baseY + BOMBER_ALTITUDE, r.targetZ + r.dirZ * r.planeS),
+          hitRadius: 5.5,
+          applyDamage(amount: number) {
+            r.hp = Math.max(0, r.hp - amount);
+            if (r.hp <= 0) {
+              r.alive = false;
+              r.scheduledBombs.length = 0;
+              return true;
+            }
+            return false;
+          },
+        })),
+        (airHit) => {
+          const isLocalAttacker = airHit.attackerId === player?.id || airHit.attackerId === playerPlane?.id;
+          if (isLocalAttacker) {
+            playerDamageDealt += airHit.damage;
+            hitSeq++;
+            hitKilled = airHit.killed;
+            hitTargetName = airHit.target.label;
+            hitZone = 'engine';
+            activePopups.push({
+              id: popupSeq++,
+              worldPos: airHit.impactPoint.clone().add(new THREE.Vector3(0, 1.2, 0)),
+              amount: airHit.damage,
+              zone: 'engine',
+              killed: airHit.killed,
+              age: 0,
+            });
+            if (activePopups.length > 8) activePopups.shift();
+          }
+          if (airHit.killed) {
+            const attackerTank = tanks.find((t) => t.id === airHit.attackerId);
+            const attackerPlane = planes.find((p) => p.id === airHit.attackerId);
+            if (attackerTank) attackerTank.kills++;
+            if (attackerPlane) attackerPlane.kills++;
+            if (bomberTemplate) {
+              const run = bomberRuns.find((r) => `bomber-${r.callerTankId}` === airHit.target.id);
+              const q = new THREE.Quaternion().setFromAxisAngle(worldUpVec, run ? Math.atan2(run.dirX, run.dirZ) : 0);
+              const vel = run ? new THREE.Vector3(run.dirX * BOMBER_SPEED * 0.45, -4, run.dirZ * BOMBER_SPEED * 0.45) : new THREE.Vector3();
+              wrecks.spawnPlaneWreck(
+                bomberTemplate,
+                airHit.target.position,
+                q,
+                vel,
+                0.5,
+                1.45,
+                (crashPos) => {
+                  craters?.spawn(crashPos, 1.45);
+                  const csp = getSpatialAudio(crashPos);
+                  sound.playExplosion(0.88, csp.distance, csp.pan);
+                },
+              );
+            }
+            killfeed.unshift({
+              id: killSeq++,
+              killer: attackerPlane?.driverName ?? attackerTank?.name ?? airHit.attackerFaction,
+              victim: airHit.target.label,
+              killerFaction: airHit.attackerFaction,
+            });
+            if (killfeed.length > 4) killfeed.pop();
+            const sp = getSpatialAudio(airHit.impactPoint);
+            sound.playExplosion(0.88, sp.distance, sp.pan);
+          } else {
+            const sp = getSpatialAudio(airHit.impactPoint);
+            sound.playHit(0.38, false, sp.distance, sp.pan);
+          }
+        },
       );
 
       // 4. Domination capture zones and score (paused in debug mode)
@@ -3609,6 +4453,9 @@ export function createCompactField({
       }
     } else {
       sound.setCoaxFiring(false);
+      sound.setPlaneGunFiring(null);
+      sound.updatePlaneEngine(false, 0, 0);
+      sound.updateRemotePlaneEngine(999, 0, 0);
       sound.updateTurret(0);
       sound.updateEngine(0);
       frameCamera(1, 0);
@@ -3712,7 +4559,7 @@ export function createCompactField({
       return gltf;
     };
 
-    const [t34Gltf, is2Gltf, bt7Gltf, kv2Gltf, pz4hGltf, tigerGltf, pumaGltf, ruralGltf, ammoCrateGltf, tu2Gltf] = await Promise.all([
+    const [t34Gltf, is2Gltf, bt7Gltf, kv2Gltf, pz4hGltf, tigerGltf, pumaGltf, ruralGltf, ammoCrateGltf, tu2Gltf, bf109Gltf, la11Gltf] = await Promise.all([
       trackLoad(`${base}${TANK_SPECS.t34.url}`),
       trackLoad(`${base}${TANK_SPECS.is2.url}`),
       trackLoad(`${base}${TANK_SPECS.bt7.url}`),
@@ -3723,7 +4570,11 @@ export function createCompactField({
       trackLoad(`${base}assets/compact-field/rural-buildings.glb`),
       trackLoad(`${base}assets/compact-field/ammo-crate.glb`),
       trackLoad(`${base}assets/compact-field/tu2.glb`),
+      trackLoad(`${base}${PLANE_SPECS.bf109k4.url}`),
+      trackLoad(`${base}${PLANE_SPECS.la11.url}`),
     ]);
+    planeTemplates.bf109k4 = bf109Gltf;
+    planeTemplates.la11 = la11Gltf;
     {
       const innerNode = tu2Gltf.scene.getObjectByName('tu2.WRL.cleaner.materialmerger.gles')
         ?? tu2Gltf.scene.children[0]?.children[0]
@@ -3777,6 +4628,7 @@ export function createCompactField({
     if (controller.signal.aborted) return;
 
     const templates: Record<TankId, GLTF> = { t34: t34Gltf, is2: is2Gltf, bt7: bt7Gltf, kv2: kv2Gltf, pz4h: pz4hGltf, tiger1: tigerGltf, puma: pumaGltf };
+    tankTemplates = templates;
     wrecks.setTemplates(templates);
 
     if (mapMode === 'debug') {
@@ -4066,7 +4918,15 @@ export function createCompactField({
 
   return {
     reset: resetMatch,
-    getCombatMode: () => isPlayerInTank() ? 'tank' as const : 'infantry' as const,
+    getCombatMode: () => playerInPlane ? 'plane' as const : isPlayerInTank() ? 'tank' as const : 'infantry' as const,
+    setNextSpawnVehicle(vehicleId: SelectableVehicleId) {
+      if (!player) return;
+      const myFaction = localInfantry?.faction ?? player.faction;
+      const targetFaction = isPlaneId(vehicleId) ? PLANE_SPECS[vehicleId].faction : TANK_SPECS[vehicleId].faction;
+      if (targetFaction !== myFaction) return;
+      nextSpawnVehicle = vehicleId;
+      emitHud();
+    },
     setGraphicsQuality(next: GraphicsQuality) {
       if (next === quality) return;
       quality = next;
@@ -4115,10 +4975,20 @@ export function createCompactField({
           : (viewMode === '1p' ? 0.0036 : 0.0044);
       }
       targetAimYaw = Math.atan2(Math.sin(targetAimYaw - cdx * sens), Math.cos(targetAimYaw - cdx * sens));
-      targetAimPitch = THREE.MathUtils.clamp(targetAimPitch - cdy * sens, -0.36, getMaxAimPitch());
+      targetAimPitch = THREE.MathUtils.clamp(targetAimPitch - cdy * sens, getMinAimPitch(), getMaxAimPitch());
     },
     togglePerspective() {
       if (!isActive()) return viewMode;
+      if (playerInPlane) {
+        viewMode = viewMode === '3p' ? '1p' : '3p';
+        if (zoomed) zoomed = false;
+        updateFov();
+        frameCamera(1, 0);
+        renderScene();
+        onViewChange?.(viewMode, zoomed);
+        emitHud();
+        return viewMode;
+      }
       if (!isPlayerInTank()) {
         if (localInfantry && localInfantry.alive) {
           cancelRepair();
@@ -4139,6 +5009,15 @@ export function createCompactField({
     },
     toggleZoom() {
       if (!isActive()) return zoomed;
+      if (playerInPlane) {
+        zoomed = !zoomed;
+        updateFov();
+        frameCamera(1, 0);
+        renderScene();
+        onViewChange?.(viewMode, zoomed);
+        emitHud();
+        return zoomed;
+      }
       if (!isPlayerInTank()) {
         if (localInfantry && localInfantry.alive) {
           if (localInfantry.activeWeapon === 'at4') {
@@ -4213,6 +5092,15 @@ export function createCompactField({
     },
     setWeapon(slot: WeaponSlot) {
       if (!isActive()) return;
+      if (playerInPlane && playerPlane) {
+        const nextPlaneSlot: PlaneWeaponSlot = slot === 'coax' ? 'cannon' : 'mg';
+        if (playerPlane.activeWeapon !== nextPlaneSlot) {
+          playerPlane.activeWeapon = nextPlaneSlot;
+          sound.setPlaneGunFiring(null);
+          emitHud();
+        }
+        return;
+      }
       if (!isPlayerInTank()) {
         if (localInfantry && localInfantry.alive) {
           const nextInfSlot: InfantryWeaponSlot = slot === 'coax' ? 'at4' : 'rifle';
@@ -4349,6 +5237,11 @@ export function createCompactField({
     },
     toggleRepair() {
       if (!isActive()) return;
+      if (playerInPlane && playerPlane) {
+        playerPlane.startCannonReload();
+        emitHud();
+        return;
+      }
       if (INFANTRY_ENABLED && (!localInfantry || !localInfantry.alive)) return;
       if (!INFANTRY_ENABLED && (!player || !player.alive)) return;
       if (networkRole === 'client') {
@@ -4777,7 +5670,8 @@ export function createCompactField({
       }
       const origin = new THREE.Vector3(packet.ox, packet.oy, packet.oz);
       const direction = new THREE.Vector3(packet.dx, packet.dy, packet.dz).normalize();
-      shots.fire(origin, direction, packet.muzzleSpeed, packet.tankId, packet.faction, packet.damage, packet.isTracer, true, packet.shellType ?? 'ap');
+      const remoteImpactScale = packet.isTracer ? 0 : getTankImpactScale(packet.specId, packet.shellType ?? 'ap');
+      shots.fire(origin, direction, packet.muzzleSpeed, packet.tankId, packet.faction, packet.damage, packet.isTracer, true, packet.shellType ?? 'ap', undefined, false, remoteImpactScale);
       if (!packet.isTracer) {
         const sp = getSpatialAudio(origin);
         sound.playFire(packet.specId, sp.distance, sp.pan);
@@ -5017,6 +5911,9 @@ export function createCompactField({
         perpZ,
         baseY,
         planeS: startS,
+        hp: 420,
+        maxHp: 420,
+        alive: true,
         flybyPlayed: false,
         planeMesh: planeGroup,
         propLeft,
@@ -5051,6 +5948,7 @@ export function createCompactField({
       aerialBombFinGeo.dispose();
       aerialBombMat.dispose();
       for (const t of tanks) t.dispose();
+      for (const pl of planes) pl.dispose();
       for (const inf of infantryList) inf.mixer.stopAllAction();
       battlefield?.dispose();
       domination.dispose();

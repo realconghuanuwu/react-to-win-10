@@ -9,6 +9,7 @@ import {
 import { prefetchGltfModels } from './gltfCache';
 import { hasCoarsePointer } from './renderBudget';
 import { INFANTRY_SPECS, INFANTRY_WEAPON_URLS } from './infantryActor';
+import { isPlaneId, PLANE_SPECS, type PlaneId } from './planeActor';
 import { TANK_SPECS, type TankId } from './tankActor';
 import { fabricAlbedo, isFabricPaint, isPaintedArmor, TANK_PAINTS, TANK_PAINT_VARYING, type TankPaint } from './tankPaint';
 import { usePlayCanvasRenderBudget } from './usePlayCanvasRenderBudget';
@@ -107,8 +108,8 @@ function HangarOrbit({ previewOffset = 0 }: { previewOffset?: number }) {
   );
 }
 
-function HangarTank({ url, modelScale, paint, onStatus }: {
-  url: string; modelScale: number; paint: TankPaint; onStatus: (status: ModelStatus) => void;
+function HangarTank({ url, modelScale, paint, isPlane, onStatus }: {
+  url: string; modelScale: number; paint: TankPaint; isPlane: boolean; onStatus: (status: ModelStatus) => void;
 }) {
   const app = useApp();
   const { asset, error } = useModel(url);
@@ -157,9 +158,16 @@ function HangarTank({ url, modelScale, paint, onStatus }: {
     };
   }, [app, paint, ready]);
 
-  useAppEvent('update', () => {
+  useAppEvent('update', (dt) => {
     const root = model.current;
-    if (calibrated.current || !root) return;
+    if (!root) return;
+    if (calibrated.current) {
+      if (isPlane) {
+        const prop = root.findByName('Propeller');
+        prop?.rotateLocal(0, dt * 210, 0);
+      }
+      return;
+    }
     const renders = root.findComponents('render');
     if (!renders.length) return;
     const bounds = new BoundingBox();
@@ -181,7 +189,7 @@ function HangarTank({ url, modelScale, paint, onStatus }: {
     root.setLocalScale(scale, scale, scale);
     root.setLocalPosition(
       -bounds.center.x * scale,
-      0.1 - (bounds.center.y - bounds.halfExtents.y) * scale,
+      (isPlane ? 0.58 : 0.1) - (bounds.center.y - bounds.halfExtents.y) * scale,
       -bounds.center.z * scale,
     );
     calibrated.current = true;
@@ -192,8 +200,8 @@ function HangarTank({ url, modelScale, paint, onStatus }: {
   return <Entity name="Hangar tank display" ref={model}>{asset && <Gltf asset={asset} />}</Entity>;
 }
 
-function HangarStage({ url, modelScale, paint, onStatus, touchGraphics, previewOffset }: {
-  url: string; modelScale: number; paint: TankPaint; onStatus: (status: ModelStatus) => void; touchGraphics: boolean; previewOffset: number;
+function HangarStage({ url, modelScale, paint, isPlane, onStatus, touchGraphics, previewOffset }: {
+  url: string; modelScale: number; paint: TankPaint; isPlane: boolean; onStatus: (status: ModelStatus) => void; touchGraphics: boolean; previewOffset: number;
 }) {
   const app = useApp();
   usePlayCanvasRenderBudget(2);
@@ -275,15 +283,17 @@ function HangarStage({ url, modelScale, paint, onStatus, touchGraphics, previewO
           ))}
         </>
       )}
-      <HangarTank key={url} url={url} modelScale={modelScale} paint={paint} onStatus={onStatus} />
+      <HangarTank key={url} url={url} modelScale={modelScale} paint={paint} isPlane={isPlane} onStatus={onStatus} />
     </>
   );
 }
 
-export function HangarScene({ tankId, paint, previewOffset = 0 }: { tankId: TankId; paint: TankPaint; previewOffset?: number }) {
+export function HangarScene({ tankId, paint, previewOffset = 0 }: { tankId: TankId | PlaneId; paint: TankPaint; previewOffset?: number }) {
   const [touchGraphics] = useState(hasCoarsePointer);
-  const spec = TANK_SPECS[tankId];
+  const planeMode = isPlaneId(tankId);
+  const spec = planeMode ? PLANE_SPECS[tankId] : TANK_SPECS[tankId];
   const url = BASE + spec.url;
+  const displayScale = planeMode ? spec.scale * 1.15 : spec.scale;
   const [result, setResult] = useState<{ url: string; status: ModelStatus }>();
   const onStatus = useCallback((status: ModelStatus) => setResult({ url, status }), [url]);
   const status = result?.url === url ? result.status : 'loading';
@@ -291,6 +301,7 @@ export function HangarScene({ tankId, paint, previewOffset = 0 }: { tankId: Tank
   useEffect(() => {
     const prefetch = window.setTimeout(() => prefetchGltfModels([
       ...Object.values(TANK_SPECS).map((tank) => tank.url),
+      ...Object.values(PLANE_SPECS).map((plane) => plane.url),
       INFANTRY_SPECS.azusa.url,
       INFANTRY_SPECS.koharu.url,
       INFANTRY_WEAPON_URLS.ak47,
@@ -302,12 +313,12 @@ export function HangarScene({ tankId, paint, previewOffset = 0 }: { tankId: Tank
   }, []);
 
   return (
-    <div className="hangar-viewport" aria-label="3D tank hangar">
+    <div className="hangar-viewport" aria-label="3D vehicle hangar">
       <Application
         graphicsDeviceOptions={touchGraphics ? TOUCH_GRAPHICS_OPTIONS : GRAPHICS_OPTIONS}
         autoRender={!touchGraphics} maxDeltaTime={0.05} style={CANVAS_STYLE}
       >
-        <HangarStage url={url} modelScale={spec.scale} paint={paint} onStatus={onStatus} touchGraphics={touchGraphics} previewOffset={previewOffset} />
+        <HangarStage url={url} modelScale={displayScale} paint={planeMode ? 'factory' : paint} isPlane={planeMode} onStatus={onStatus} touchGraphics={touchGraphics} previewOffset={previewOffset} />
       </Application>
       {status !== 'ready' && (
         <div className="hangar-loading-pill">

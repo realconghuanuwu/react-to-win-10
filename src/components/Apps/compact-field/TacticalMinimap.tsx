@@ -271,9 +271,44 @@ export function TacticalMinimap({
     // Units (only allies and local player — enemies hidden)
     if (hud) {
       for (const u of hud.units) {
-        if (!u.alive || u.faction !== playerFaction) continue;
-        const ux = worldToMap(u.x, size);
-        const uy = worldToMap(u.z, size);
+        if (!u.alive || (u.faction !== playerFaction && u.kind !== 'plane')) continue;
+        const clampedX = Math.max(-MAP_HALF + 6, Math.min(MAP_HALF - 6, u.x));
+        const clampedZ = Math.max(-MAP_HALF + 6, Math.min(MAP_HALF - 6, u.z));
+        const ux = worldToMap(clampedX, size);
+        const uy = worldToMap(clampedZ, size);
+
+        if (u.kind === 'plane') {
+          // Plane yaw is atan2(fwdX, fwdZ) where +Z is down on minimap and +X is right
+          const pAng = Math.atan2(Math.cos(u.yaw), Math.sin(u.yaw));
+          ctx.save();
+          ctx.translate(ux, uy);
+          ctx.rotate(pAng);
+          ctx.fillStyle = u.isPlayer ? '#d8ec94' : (u.faction === playerFaction ? '#4fa3ff' : '#ff5a3c');
+          ctx.strokeStyle = '#141814';
+          ctx.lineWidth = Math.max(1, scale);
+          ctx.beginPath();
+          ctx.moveTo(7 * scale, 0);
+          ctx.lineTo(1.5 * scale, -1.6 * scale);
+          ctx.lineTo(-1 * scale, -6.5 * scale);
+          ctx.lineTo(-2.6 * scale, -6.5 * scale);
+          ctx.lineTo(-1.5 * scale, -1.4 * scale);
+          ctx.lineTo(-5.5 * scale, -1.0 * scale);
+          ctx.lineTo(-6.5 * scale, -3.0 * scale);
+          ctx.lineTo(-7.2 * scale, -3.0 * scale);
+          ctx.lineTo(-6.6 * scale, 0);
+          ctx.lineTo(-7.2 * scale, 3.0 * scale);
+          ctx.lineTo(-6.5 * scale, 3.0 * scale);
+          ctx.lineTo(-5.5 * scale, 1.0 * scale);
+          ctx.lineTo(-1.5 * scale, 1.4 * scale);
+          ctx.lineTo(-2.6 * scale, 6.5 * scale);
+          ctx.lineTo(-1 * scale, 6.5 * scale);
+          ctx.lineTo(1.5 * scale, 1.6 * scale);
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+          ctx.restore();
+          continue;
+        }
 
         if (u.isPlayer) {
           // Camera FOV cone

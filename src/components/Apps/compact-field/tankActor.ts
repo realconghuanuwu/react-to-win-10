@@ -340,11 +340,11 @@ export function getBattleTankId(faction: Faction, index: number): TankId {
   return index < 4 ? 'pz4h' : 'puma';
 }
 
-function makeMarkerTexture(faction: Faction): THREE.CanvasTexture {
+function makeMarkerTexture(_faction: Faction): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
   canvas.width = canvas.height = 64;
   const ctx = canvas.getContext('2d')!;
-  ctx.fillStyle = faction === 'soviet' ? '#4fa3ff' : '#ff5d52';
+  ctx.fillStyle = '#4fa3ff';
   ctx.beginPath();
   ctx.moveTo(32, 54);
   ctx.lineTo(12, 16);
@@ -804,7 +804,7 @@ export class TankActor {
     this.marker = new THREE.Sprite(mat);
     this.marker.raycast = () => {};
     this.marker.position.set(0, 1.55, 0);
-    this.marker.scale.set(0.55, 0.55, 0.55);
+    this.marker.scale.set(0.38, 0.38, 0.38);
     this.marker.visible = false;
     for (const side of ['L', 'R']) {
       const track = model.getObjectByName(`Track_${side}`);

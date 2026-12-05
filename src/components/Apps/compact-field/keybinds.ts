@@ -28,6 +28,16 @@ export const KEYBIND_GROUPS = {
     vehicle: ['Enter tank', 'KeyF'],
     repair: ['Repair nearby tank', 'KeyR'],
   },
+  plane: {
+    throttleUp: ['Throttle up / WEP', 'KeyW'],
+    throttleDown: ['Throttle down', 'KeyS'],
+    rollLeft: ['Roll left', 'KeyA'],
+    rollRight: ['Roll right', 'KeyD'],
+    view: ['Switch camera view', 'KeyC'],
+    primary: ['Select 13mm MG 131', 'Digit1'],
+    secondary: ['Select 30/20mm cannons', 'Digit2'],
+    reload: ['Reload cannon belt', 'KeyR'],
+  },
   shared: {
     map: ['Toggle map', 'KeyM'],
     bomber: ['Carpet bomber', 'Digit9'],
@@ -43,7 +53,7 @@ export type CombatMode = Exclude<KeybindGroup, 'shared'>;
 type KeybindAction<G extends KeybindGroup> = keyof (typeof KEYBIND_GROUPS)[G];
 export type Keybinds = { [G in KeybindGroup]: Record<KeybindAction<G>, string> };
 
-const GROUP_NAMES: Record<KeybindGroup, string> = { tank: 'Tank', infantry: 'Infantry', shared: 'Shared' };
+const GROUP_NAMES: Record<KeybindGroup, string> = { tank: 'Tank', infantry: 'Infantry', plane: 'Aircraft', shared: 'Shared' };
 export const KEYBIND_TABS = Object.entries(GROUP_NAMES) as [KeybindGroup, string][];
 
 const STORAGE_KEY = 'compact-field-keybinds';

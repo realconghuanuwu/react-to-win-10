@@ -54,6 +54,79 @@ export function DeltaForceReticle({ hud }: Props) {
     return () => window.clearTimeout(id);
   }, [player.ammoNeedCrateSeq]);
 
+  if (player.mode === 'plane') {
+    const target = aim.airTargetScreen;
+    const wep = player.planeWep;
+    const isCannon = player.planeWeapon === 'cannon';
+    const heatPct = Math.round(player.planeMgHeat * 100);
+    return (
+      <div className={`df-reticle-layer is-plane ${aim.zoomed ? 'is-zoomed' : aim.viewMode === '1p' ? 'is-1p' : 'is-3p'}`} aria-hidden="true">
+        {/* Delta Force style Mouse-Aim virtual director ring at screen center */}
+        <div className="df-center-reticle df-plane-director">
+          <svg width="56" height="56" viewBox="0 0 56 56">
+            <circle cx="28" cy="28" r="22" fill="none" stroke="rgba(255,255,255,0.42)" strokeWidth="1.2" strokeDasharray="6 4" />
+            <circle cx="28" cy="28" r="2.2" fill="rgba(255,255,255,0.88)" />
+          </svg>
+        </div>
+
+        {/* Live nose boresight crosshair (follows where the aircraft guns actually point) */}
+        <div
+          className="df-gun-lag df-plane-boresight"
+          style={{ left: `${Math.max(4, Math.min(96, aim.gunX))}%`, top: `${Math.max(4, Math.min(96, aim.gunY))}%` }}
+        >
+          <svg width="34" height="34" viewBox="0 0 34 34">
+            <line x1="17" y1="3" x2="17" y2="11" stroke={isCannon ? '#ffb84d' : '#ffffff'} strokeWidth="1.5" />
+            <line x1="17" y1="23" x2="17" y2="31" stroke={isCannon ? '#ffb84d' : '#ffffff'} strokeWidth="1.5" />
+            <line x1="3" y1="17" x2="11" y2="17" stroke={isCannon ? '#ffb84d' : '#ffffff'} strokeWidth="1.5" />
+            <line x1="23" y1="17" x2="31" y2="17" stroke={isCannon ? '#ffb84d' : '#ffffff'} strokeWidth="1.5" />
+            <circle cx="17" cy="17" r="2" fill={isCannon ? '#ffb84d' : '#6ee86e'} />
+          </svg>
+          {hitFlash && (
+            <svg className={`df-hitmarker${aim.hitKilled ? ' is-kill' : ''}`} width="28" height="28" viewBox="0 0 28 28">
+              <line x1="5" y1="5" x2="11" y2="11" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" />
+              <line x1="23" y1="5" x2="17" y2="11" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" />
+              <line x1="5" y1="23" x2="11" y2="17" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" />
+              <line x1="23" y1="23" x2="17" y2="17" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" />
+            </svg>
+          )}
+        </div>
+
+        {/* Delta Force style red target tracking bracket + range + lead pipper */}
+        {target && target.x >= 2 && target.x <= 98 && target.y >= 2 && target.y <= 98 && (
+          <>
+            <div className="df-plane-target-box" style={{ left: `${target.x}%`, top: `${target.y}%` }}>
+              <span className="df-plane-target-bracket" />
+              <span className="df-plane-target-meta">{target.label} · {target.distanceMeters}M</span>
+            </div>
+            {(Math.abs(target.leadX - target.x) > 0.6 || Math.abs(target.leadY - target.y) > 0.6) && (
+              <div className="df-plane-lead-pip" style={{ left: `${Math.max(3, Math.min(97, target.leadX))}%`, top: `${Math.max(3, Math.min(97, target.leadY))}%` }} />
+            )}
+          </>
+        )}
+
+        {/* Side flight telemetry: IAS / THR on left, ALT on right */}
+        <div className="df-plane-telemetry is-left">
+          <div><span>IAS</span><strong>{Math.round(player.speedKmh)}</strong><small>KM/H</small></div>
+          <div className={wep ? 'is-wep' : ''}><span>THR</span><strong>{wep ? 'WEP' : `${player.planeThrottlePct}%`}</strong></div>
+        </div>
+        <div className="df-plane-telemetry is-right">
+          <div><span>ALT</span><strong>{player.planeAltitudeMeters}</strong><small>M</small></div>
+          <div><span>{isCannon ? '30MM' : '13MM'}</span><strong>{isCannon ? player.planeCannonAmmo : `${heatPct}%`}</strong></div>
+        </div>
+
+        {player.planeOutOfBounds && (
+          <div className="df-plane-oob-warn">RETURN TO BATTLEFIELD — AUTO TURNBACK ENGAGED</div>
+        )}
+
+        {hitLabelVisible && aim.hitTargetName && (
+          <div className={`df-hit-banner${aim.hitKilled ? ' is-kill' : ''}`}>
+            {aim.hitKilled ? `TARGET DESTROYED · ${aim.hitTargetName}` : `HIT · ${aim.hitTargetName}`}
+          </div>
+        )}
+      </div>
+    );
+  }
+
   if (player.mode === 'infantry') {
     const aimMode = player.infantryAimMode;
     return (

@@ -97,16 +97,16 @@ export interface InfantryNetSnapshot {
   assists: number;
 }
 
-function makeInfantryMarkerTexture(faction: Faction): THREE.CanvasTexture {
+function makeInfantryMarkerTexture(_faction: Faction): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
   canvas.width = canvas.height = 64;
   const ctx = canvas.getContext('2d')!;
-  ctx.fillStyle = faction === 'soviet' ? '#7ec3ff' : '#ff8c7a';
+  ctx.fillStyle = '#4fa3ff';
   ctx.beginPath();
   ctx.arc(32, 32, 16, 0, Math.PI * 2);
   ctx.fill();
   ctx.lineWidth = 5;
-  ctx.strokeStyle = '#141814';
+  ctx.strokeStyle = '#101820';
   ctx.stroke();
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;

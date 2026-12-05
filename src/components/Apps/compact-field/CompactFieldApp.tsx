@@ -48,6 +48,7 @@ import {
   type ShaderPreset,
 } from './shaderPipeline';
 import { keyLabel, loadKeybinds, normalizeKeyCode, saveKeybinds, type CombatMode, type Keybinds } from './keybinds';
+import { isPlaneId, PLANE_SPECS, type PlaneId } from './planeActor';
 import { KeybindSettings } from './KeybindSettings';
 import { TouchBattleControls } from './TouchBattleControls';
 import { useCompactFieldMultiplayer } from './useCompactFieldMultiplayer';
@@ -58,7 +59,10 @@ import './compactField.css';
 const MOVEMENT_ACTIONS = {
   KeyW: 'forward', KeyS: 'backward', KeyA: 'left', KeyD: 'right', ShiftLeft: 'sprint', ShiftRight: 'sprint',
 } as const;
-type MovementAction = (typeof MOVEMENT_ACTIONS)[keyof typeof MOVEMENT_ACTIONS];
+const PLANE_MOVEMENT_ACTIONS = {
+  KeyW: 'throttleUp', KeyS: 'throttleDown', KeyA: 'rollLeft', KeyD: 'rollRight',
+} as const;
+type MovementAction = (typeof MOVEMENT_ACTIONS)[keyof typeof MOVEMENT_ACTIONS] | (typeof PLANE_MOVEMENT_ACTIONS)[keyof typeof PLANE_MOVEMENT_ACTIONS];
 const PlayCanvasPreview = import.meta.env.DEV ? lazy(() => import('./PlayCanvasFieldPreview')) : null;
 const TANK_PAINT_GROUPS = [
   { label: 'Solid', paints: ['factory', 'gray', 'olive', 'sand'] },
@@ -115,6 +119,7 @@ const FACTION_CARDS: ReadonlyArray<{
   id: Faction;
   title: string;
   tankId: TankId;
+  planeId?: PlaneId;
   gun: string;
   stats: {
     firepower: number;
@@ -192,6 +197,23 @@ const FACTION_CARDS: ReadonlyArray<{
     },
   },
   {
+    id: 'soviet',
+    title: 'SOVIET',
+    tankId: 't34',
+    planeId: 'la11',
+    gun: '3× 23mm NS-23',
+    stats: {
+      firepower: 68,
+      hp: 46,
+      hpLabel: '560',
+      dmgLabel: '38/hit',
+      speed: 100,
+      speedLabel: '420 km/h',
+      reload: 86,
+      reloadLabel: '5.2s',
+    },
+  },
+  {
     id: 'germany',
     title: 'GERMANY',
     tankId: 'puma',
@@ -237,6 +259,23 @@ const FACTION_CARDS: ReadonlyArray<{
       speedLabel: '38.0 km/h',
       reload: 76,
       reloadLabel: '8.2s',
+    },
+  },
+  {
+    id: 'germany',
+    title: 'GERMANY',
+    tankId: 'tiger1',
+    planeId: 'bf109k4',
+    gun: '2× 13mm MG 131 + 30/20mm',
+    stats: {
+      firepower: 66,
+      hp: 42,
+      hpLabel: '520',
+      dmgLabel: '42/hit',
+      speed: 100,
+      speedLabel: '405 km/h',
+      reload: 84,
+      reloadLabel: '5.5s',
     },
   },
 ];
@@ -344,6 +383,7 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
   const keybindsRef = useRef(keybinds);
   const [faction, setFaction] = useState<Faction>('soviet');
   const [selectedTankId, setSelectedTankId] = useState<TankId>('t34');
+  const [selectedPlaneId, setSelectedPlaneId] = useState<PlaneId | null>(null);
   const [tankSelectorOpen, setTankSelectorOpen] = useState(false);
   const [tankNationFilter, setTankNationFilter] = useState<'all' | Faction>('all');
   const [tankPaints, setTankPaints] = useState<Record<TankId, TankPaint>>(() => ({
@@ -381,6 +421,8 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
   const [loadProgress, setLoadProgress] = useState(0);
   const [loadLabel, setLoadLabel] = useState('Initializing...');
   const [hud, setHud] = useState<MatchHudSnapshot | null>(null);
+  const playerAliveRef = useRef(true);
+  playerAliveRef.current = hud?.player.alive ?? true;
   const [attempt, setAttempt] = useState(0);
   const authUser = useAuthStore((state) => state.user);
   const [careerSummary, setCareerSummary] = useState<CompactFieldCareerSummary>(() => loadLocalCareerState().summary);
@@ -772,6 +814,7 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
       viewport: viewport.current,
       faction,
       playerTankId: selectedTankId,
+      playerPlaneId: selectedPlaneId,
       tankPaints,
       roomPaintSeed: rtcRef.current.roomCode ?? undefined,
       fpsLimit: fpsLimitRef.current,
@@ -786,8 +829,11 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
       isPressed: (key) => {
         if (touchKeys.current.has(key)) return true;
         if (!keyboard.current.size) return false;
-        const action = MOVEMENT_ACTIONS[key as keyof typeof MOVEMENT_ACTIONS];
         const mode = game.current?.getCombatMode();
+        const action = mode === 'plane'
+          ? PLANE_MOVEMENT_ACTIONS[key as keyof typeof PLANE_MOVEMENT_ACTIONS]
+          : MOVEMENT_ACTIONS[key as keyof typeof MOVEMENT_ACTIONS];
+        if (!action) return false;
         for (const held of keyboard.current.values()) {
           if (held.action === action && held.mode === mode) return true;
         }
@@ -1026,6 +1072,17 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
         }
         return;
       }
+      // Allow quick 1..5 vehicle switching while dead on the respawn screen
+      if (!playerAliveRef.current && /^Digit[1-9]$/.test(code)) {
+        const idx = Number(code.slice(5)) - 1;
+        const factionCards = FACTION_CARDS.filter((c) => c.id === faction);
+        const picked = factionCards[idx];
+        if (picked) {
+          event.preventDefault();
+          game.current?.setNextSpawnVehicle(picked.planeId ?? picked.tankId);
+        }
+        return;
+      }
       const action = Object.entries(bindings[mode]).find(([, key]) => key === code)?.[0];
       if (!action) return;
       event.preventDefault();
@@ -1035,7 +1092,12 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
         case 'backward':
         case 'left':
         case 'right':
-        case 'sprint': keyboard.current.set(event.code, { mode, action }); break;
+        case 'sprint':
+        case 'throttleUp':
+        case 'throttleDown':
+        case 'rollLeft':
+        case 'rollRight': keyboard.current.set(event.code, { mode, action }); break;
+        case 'reload':
         case 'repair': game.current?.toggleRepair(); break;
         case 'smoke': game.current?.deploySmoke(); break;
         case 'switchAmmo': game.current?.switchAmmo(); break;
@@ -1067,7 +1129,7 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
     }, options);
     document.addEventListener('pointerlockchange', () => {
       const lockedNow = document.pointerLockElement === viewport.current;
-      if (wasLockedRef.current && !lockedNow && loaded && !debugConsoleOpenRef.current && !chatOpenRef.current && !showArtilleryMapRef.current && !showBomberMapRef.current) {
+      if (wasLockedRef.current && !lockedNow && loaded && playerAliveRef.current && !debugConsoleOpenRef.current && !chatOpenRef.current && !showArtilleryMapRef.current && !showBomberMapRef.current) {
         clearInputState();
         setPaused(true);
       }
@@ -1083,6 +1145,7 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
   }, [attempt, faction, mapMode, started, tankPaints, windowId]);
 
   const isInfantryMode = hud?.player.mode === 'infantry';
+  const isPlaneMode = hud?.player.mode === 'plane';
   const touchReload = hud ? (isInfantryMode ? hud.player.infantryReloadLeft : hud.player.reloadLeft) : 0;
   const touchFireStatus = hud && hud.aim.activeWeapon !== 'cannon' && !isInfantryMode
     ? (hud.aim.coaxOverheated ? 'Hot' : `${Math.round(hud.aim.coaxHeat * 100)}% heat`)
@@ -1096,8 +1159,19 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
             ? `${hud.player.ammoCount}/${hud.player.maxAmmo}`
             : 'Ready');
   const winner = hud?.domination.winner ?? null;
-  const activeFactionCard = FACTION_CARDS.find((card) => card.tankId === selectedTankId) ?? FACTION_CARDS[0];
+
+  // Release pointer lock automatically when dead so player can click any vehicle on the respawn picker
+  useEffect(() => {
+    if (!started || !hud || winner) return;
+    if (!hud.player.alive && document.pointerLockElement === viewport.current) {
+      document.exitPointerLock?.();
+    }
+  }, [started, hud?.player.alive, winner]);
+  const activeFactionCard = selectedPlaneId
+    ? (FACTION_CARDS.find((card) => card.planeId === selectedPlaneId) ?? FACTION_CARDS[0])
+    : (FACTION_CARDS.find((card) => !card.planeId && card.tankId === selectedTankId) ?? FACTION_CARDS[0]);
   const activeTank = TANK_SPECS[activeFactionCard.tankId];
+  const activePlane = activeFactionCard.planeId ? PLANE_SPECS[activeFactionCard.planeId] : null;
   const activePaint = tankPaints[activeTank.id];
   const smokeStatus = hud?.player.smokeUsed ? 'Used' : 'Ready';
   const careerRank = resolveValorantRank(careerSummary.rating, careerSummary.matchesPlayed);
@@ -1595,7 +1669,7 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
         {!started && (
           <div className="hangar-shell">
             <HangarScene
-              tankId={selectedTankId}
+              tankId={selectedPlaneId ?? selectedTankId}
               paint={activePaint}
               previewOffset={menuScreen === 'multiplayer' && !rtc.roomCode ? 1.85 : 0}
             />
@@ -1719,7 +1793,7 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
               aria-label="Tank stats"
             >
               <div className="hangar-spec-head">
-                <strong>{TANK_CLASS_LABELS[activeTank.tankClass]}</strong>
+                <strong>{activePlane ? `${activePlane.label} · ${activePlane.roleLabel}` : TANK_CLASS_LABELS[activeTank.tankClass]}</strong>
                 <span className={`hangar-spec-nation ${activeFactionCard.id}`}>
                   {activeFactionCard.title}
                 </span>
@@ -1813,17 +1887,27 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
                       </svg>
                     </button>
                   </div>
-                  <div className="hangar-carousel-grid" role="group" aria-label="Tank list">
+                  <div className="hangar-carousel-grid" role="group" aria-label="Vehicle list">
                     {FACTION_CARDS.filter((card) => tankNationFilter === 'all' || card.id === tankNationFilter).map((card) => {
+                      const planeSpec = card.planeId ? PLANE_SPECS[card.planeId] : null;
                       const spec = TANK_SPECS[card.tankId];
+                      const isSelected = planeSpec
+                        ? selectedPlaneId === planeSpec.id
+                        : (!selectedPlaneId && selectedTankId === card.tankId);
                       return (
                         <button
-                          key={card.tankId}
+                          key={card.planeId ?? card.tankId}
                           type="button"
-                          className={`hangar-tank-card${selectedTankId === card.tankId ? ' selected' : ''}`}
-                          aria-pressed={selectedTankId === card.tankId}
+                          className={`hangar-tank-card${isSelected ? ' selected' : ''}${planeSpec ? ' is-aircraft' : ''}`}
+                          aria-pressed={isSelected}
                           onClick={() => {
-                            setSelectedTankId(card.tankId);
+                            if (planeSpec) {
+                              setSelectedPlaneId(planeSpec.id);
+                              setSelectedTankId(card.tankId);
+                            } else {
+                              setSelectedPlaneId(null);
+                              setSelectedTankId(card.tankId);
+                            }
                             setFaction(card.id);
                           }}
                         >
@@ -1831,8 +1915,8 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
                             <TankFlagIcon faction={card.id} />
                           </div>
                           <div className="hangar-tank-meta">
-                            <strong>{spec.label}</strong>
-                            <span>{TANK_CLASS_LABELS[spec.tankClass].replace(' Tank', '')} · {card.stats.hpLabel} HP</span>
+                            <strong>{planeSpec ? planeSpec.label : spec.label}</strong>
+                            <span>{planeSpec ? `AIR · ${card.stats.hpLabel} HP` : `${TANK_CLASS_LABELS[spec.tankClass].replace(' Tank', '')} · ${card.stats.hpLabel} HP`}</span>
                           </div>
                         </button>
                       );
@@ -1850,8 +1934,8 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
                   <span className="hangar-tank-flag is-mini" aria-hidden="true">
                     <TankFlagIcon faction={activeFactionCard.id} />
                   </span>
-                  <strong className="hangar-tank-toggle-name">{activeTank.label}</strong>
-                  <span className="hangar-tank-toggle-count">{FACTION_CARDS.length} tanks</span>
+                  <strong className="hangar-tank-toggle-name">{activePlane ? activePlane.label : activeTank.label}</strong>
+                  <span className="hangar-tank-toggle-count">{FACTION_CARDS.length} units</span>
                   <svg className="hangar-tank-arrow" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                     <path d="m18 15-6-6-6 6" />
                   </svg>
@@ -2467,9 +2551,31 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
 
         {started && hud && !hud.player.alive && !winner && (
           <div className="respawn-overlay">
-            <div className="respawn-card">
-              <h3>{isInfantryMode ? 'SOLDIER KILLED' : 'TANK DESTROYED'}</h3>
-              <p>Respawning at base in <b>{Math.ceil(hud.player.respawnTimer)}s</b></p>
+            <div className="respawn-card is-deploy-picker">
+              <h3>{isPlaneMode ? 'AIRCRAFT DESTROYED' : isInfantryMode ? 'SOLDIER KILLED' : 'TANK DESTROYED'}</h3>
+              <p>
+                {isPlaneId(hud.player.nextSpawnVehicle)
+                  ? <>Air-spawning from base sector in <b>{Math.ceil(hud.player.respawnTimer)}s</b></>
+                  : <>Respawning at base in <b>{Math.ceil(hud.player.respawnTimer)}s</b></>}
+              </p>
+              <div className="respawn-unit-picker" role="group" aria-label="Choose next respawn unit">
+                {FACTION_CARDS.filter((c) => c.id === faction).map((card, idx) => {
+                  const vehicleId = card.planeId ?? card.tankId;
+                  const active = hud.player.nextSpawnVehicle === vehicleId;
+                  const label = card.planeId ? PLANE_SPECS[card.planeId].label : TANK_SPECS[card.tankId].label;
+                  return (
+                    <button
+                      key={vehicleId}
+                      type="button"
+                      className={`respawn-unit-btn${active ? ' is-selected' : ''}${card.planeId ? ' is-air' : ''}`}
+                      onClick={() => game.current?.setNextSpawnVehicle(vehicleId)}
+                    >
+                      <strong><kbd>{idx + 1}</kbd> {label}</strong>
+                      <span>{card.planeId ? 'AIR SPAWN' : TANK_CLASS_LABELS[TANK_SPECS[card.tankId].tankClass].replace(' Tank', '').toUpperCase()}</span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           </div>
         )}
@@ -2897,8 +3003,29 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
           <SquadRosterHud hud={hud} playerFaction={faction} />
         )}
 
-        {/* Bottom-Center: Tank Orientation & Component Damage Diagram */}
-        {started && hud && !isInfantryMode && hud.player.alive && !winner && (
+        {/* Bottom-Center: Tank Orientation Diagram or Delta Force Aircraft Silhouette + HP Bar */}
+        {started && hud && isPlaneMode && hud.player.alive && !winner && (
+          <div className="plane-silhouette-hud" aria-label="Aircraft integrity">
+            <svg className="plane-silhouette-svg" viewBox="0 0 64 64" width="54" height="54" aria-hidden="true">
+              <path
+                d="M32 4 L35 16 L36 24 L59 30 L59 35 L36 34 L34 50 L43 54 L43 58 L33 56 L32 60 L31 56 L21 58 L21 54 L30 50 L28 34 L5 35 L5 30 L28 24 L29 16 Z"
+                fill="rgba(255,255,255,0.88)"
+                stroke="rgba(16,20,24,0.65)"
+                strokeWidth="1.2"
+              />
+            </svg>
+            <div className="plane-silhouette-hp">
+              <div className="plane-silhouette-hp-head">
+                <strong>{Math.max(0, Math.round((hud.player.hp / Math.max(1, hud.player.maxHp)) * 100))}</strong>
+                <span>{hud.player.hp} / {hud.player.maxHp} HP</span>
+              </div>
+              <div className="plane-silhouette-hp-track">
+                <i style={{ width: `${Math.max(0, Math.min(100, (hud.player.hp / Math.max(1, hud.player.maxHp)) * 100))}%` }} />
+              </div>
+            </div>
+          </div>
+        )}
+        {started && hud && !isInfantryMode && !isPlaneMode && hud.player.alive && !winner && (
           <TankDamageDiagram hud={hud} keybinds={keybinds} touchMode={touchMode} />
         )}
 

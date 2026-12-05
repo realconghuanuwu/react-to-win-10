@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { PLANE_SPECS, isPlaneId } from './planeActor';
 import { TANK_SPECS } from './tankActor';
 import {
   fetchCompactFieldHistory,
@@ -265,7 +266,7 @@ export function CareerModal({
                         </span>
                         <div className="mh-tags">
                           <span className={`mh-tag faction-${match.faction}`}>
-                            {TANK_SPECS[match.tankId]?.label ?? match.tankId}
+                            {isPlaneId(match.tankId) ? PLANE_SPECS[match.tankId].label : (TANK_SPECS[match.tankId]?.label ?? match.tankId)}
                           </span>
                           <span className="mh-tag">
                             {match.mode === 'multiplayer' ? '6v6 ONLINE' : '4v4 AI'}
