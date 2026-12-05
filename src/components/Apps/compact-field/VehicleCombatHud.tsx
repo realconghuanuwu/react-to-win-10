@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import { INFANTRY_ENABLED, type MatchHudSnapshot } from './compactFieldEngine';
 import { keyLabel, type Keybinds } from './keybinds';
 import { TANK_SPECS } from './tankActor';
@@ -49,7 +50,7 @@ const TANK_ROLE_NAMES = {
   tiger1: 'Tiger I Heavy Tank',
 } as const;
 
-export function VehicleCombatHud({ hud, keybinds, touchMode }: Props) {
+export const VehicleCombatHud = memo(function VehicleCombatHud({ hud, keybinds, touchMode }: Props) {
   const { player, aim } = hud;
   const isInfantry = player.mode === 'infantry';
 
@@ -316,4 +317,34 @@ export function VehicleCombatHud({ hud, keybinds, touchMode }: Props) {
       </div>
     </div>
   );
-}
+}, (prev, next) => {
+  if (prev.touchMode !== next.touchMode || prev.keybinds !== next.keybinds) return false;
+  const a = prev.hud.player;
+  const b = next.hud.player;
+  const aa = prev.hud.aim;
+  const ba = next.hud.aim;
+  return a.mode === b.mode
+    && a.tankId === b.tankId
+    && a.driverName === b.driverName
+    && Math.round(Math.abs(a.speedKmh)) === Math.round(Math.abs(b.speedKmh))
+    && aa.activeWeapon === ba.activeWeapon
+    && a.shellType === b.shellType
+    && a.ammoCount === b.ammoCount
+    && a.maxAmmo === b.maxAmmo
+    && Math.round(a.reloadLeft * 20) === Math.round(b.reloadLeft * 20)
+    && a.reloadSeconds === b.reloadSeconds
+    && Math.round(aa.coaxHeat * 100) === Math.round(ba.coaxHeat * 100)
+    && aa.coaxOverheated === ba.coaxOverheated
+    && a.smokeUsed === b.smokeUsed
+    && a.repairing === b.repairing
+    && Math.round(a.repairProgress * 100) === Math.round(b.repairProgress * 100)
+    && a.engineDamaged === b.engineDamaged
+    && a.leftTrackDamaged === b.leftTrackDamaged
+    && a.rightTrackDamaged === b.rightTrackDamaged
+    && a.turretDamaged === b.turretDamaged
+    && a.barrelDamaged === b.barrelDamaged
+    && (a.hp < a.maxHp) === (b.hp < b.maxHp)
+    && a.infantryWeapon === b.infantryWeapon
+    && a.infantryStance === b.infantryStance
+    && Math.round(a.infantryReloadLeft * 10) === Math.round(b.infantryReloadLeft * 10);
+});

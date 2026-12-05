@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import type { MatchHudSnapshot } from './compactFieldEngine';
 import type { Faction } from './worldMap';
 
@@ -12,7 +13,7 @@ function hpTier(pct: number) {
   return 'is-ok';
 }
 
-export function SquadRosterHud({ hud, playerFaction }: Props) {
+export const SquadRosterHud = memo(function SquadRosterHud({ hud, playerFaction }: Props) {
   const { player } = hud;
   const isInfantry = player.mode === 'infantry';
   const hp = isInfantry ? player.infantryHp : player.hp;
@@ -58,4 +59,20 @@ export function SquadRosterHud({ hud, playerFaction }: Props) {
       </div>
     </div>
   );
-}
+}, (prev, next) => {
+  if (prev.playerFaction !== next.playerFaction) return false;
+  const a = prev.hud.player;
+  const b = next.hud.player;
+  return a.alive === b.alive
+    && a.mode === b.mode
+    && Math.ceil(a.hp) === Math.ceil(b.hp)
+    && a.maxHp === b.maxHp
+    && Math.ceil(a.infantryHp) === Math.ceil(b.infantryHp)
+    && a.infantryMaxHp === b.infantryMaxHp
+    && a.engineDamaged === b.engineDamaged
+    && a.tracked === b.tracked
+    && a.turretDamaged === b.turretDamaged
+    && a.barrelDamaged === b.barrelDamaged
+    && a.driverName === b.driverName
+    && a.infantryId === b.infantryId;
+});

@@ -52,8 +52,9 @@ export function predictNearbyPlantImpact(
   const speed = isTracer ? COAX_MUZZLE_SPEED : getShellBallistics(shooter.spec, shooter.shellType).muzzleSpeed;
   const endTime = NEARBY_BLOCK_DISTANCE / speed;
   const gravity = getShotGravity(isTracer);
-  const previous = origin.clone();
+  const previous = new THREE.Vector3();
   const next = new THREE.Vector3();
+  previous.copy(origin);
   for (let time = 0; time < endTime;) {
     time = Math.min(time + PREVIEW_STEP_SECONDS, endTime);
     next.copy(origin).addScaledVector(direction, speed * time);
@@ -120,8 +121,14 @@ export function createRangeShots(scene: THREE.Scene) {
   const dust = new THREE.MeshBasicMaterial({ color: '#ffd484', transparent: true, depthWrite: false });
   const up = new THREE.Vector3(0, 1, 0);
   const tangent = new THREE.Vector3();
+  const tmpPrevPos = new THREE.Vector3();
+  const tmpObsPoint = new THREE.Vector3();
+  const tmpImpactPos = new THREE.Vector3();
+  const shotsGroup = new THREE.Group();
+  shotsGroup.name = 'PooledRangeShots';
+  scene.add(shotsGroup);
 
-  const shots: Array<{
+  interface ShotItem {
     origin: THREE.Vector3;
     velocity: THREE.Vector3;
     gravity: number;
@@ -137,35 +144,84 @@ export function createRangeShots(scene: THREE.Scene) {
     age: number;
     impactAge: number;
     impacted: boolean;
-  }> = [];
+  }
 
-  const blasts: Array<{
+  interface BlastItem {
     mesh: THREE.Mesh<THREE.SphereGeometry, THREE.MeshBasicMaterial>;
     age: number;
     maxAge: number;
     maxScale: number;
-  }> = [];
+  }
 
-  function removeShot(shot: (typeof shots)[number]) {
-    scene.remove(shot.trail, shot.flash, shot.impact);
-    shot.impact.material.dispose();
+  const shots: ShotItem[] = [];
+  const shotPool: ShotItem[] = [];
+  const blasts: BlastItem[] = [];
+  const blastPool: BlastItem[] = [];
+
+  function acquireShot(): ShotItem {
+    const pooled = shotPool.pop();
+    if (pooled) return pooled;
+    const trail = new THREE.Mesh(sphere, tracer);
+    trail.visible = false;
+    const flash = new THREE.Mesh(sphere, flare);
+    flash.visible = false;
+    const impact = new THREE.Mesh(ring, dust.clone());
+    impact.rotation.x = -Math.PI / 2;
+    impact.visible = false;
+    shotsGroup.add(trail, flash, impact);
+    return {
+      origin: new THREE.Vector3(),
+      velocity: new THREE.Vector3(),
+      gravity: GRAVITY,
+      ownerId: 'player',
+      ownerFaction: 'soviet',
+      damage: 110,
+      isTracer: false,
+      shellType: 'ap',
+      visualOnly: false,
+      trail,
+      flash,
+      impact,
+      age: 0,
+      impactAge: 0,
+      impacted: false,
+    };
+  }
+
+  function releaseShot(shot: ShotItem) {
+    shot.trail.visible = false;
+    shot.flash.visible = false;
+    shot.impact.visible = false;
+    shotPool.push(shot);
   }
 
   function spawnBlast(pos: THREE.Vector3, maxScale: number, maxAge = 0.5) {
-    const mesh = new THREE.Mesh(sphere, blastMat.clone());
-    mesh.position.copy(pos);
-    mesh.scale.setScalar(0.2);
-    scene.add(mesh);
-    blasts.push({ mesh, age: 0, maxAge, maxScale });
+    let item = blastPool.pop();
+    if (!item) {
+      const mesh = new THREE.Mesh(sphere, blastMat.clone());
+      shotsGroup.add(mesh);
+      item = { mesh, age: 0, maxAge, maxScale };
+    } else {
+      item.age = 0;
+      item.maxAge = maxAge;
+      item.maxScale = maxScale;
+    }
+    item.mesh.position.copy(pos);
+    item.mesh.scale.setScalar(0.2);
+    item.mesh.material.opacity = 0.85;
+    item.mesh.visible = true;
+    blasts.push(item);
+  }
+
+  function releaseBlast(b: BlastItem) {
+    b.mesh.visible = false;
+    blastPool.push(b);
   }
 
   function reset() {
-    for (const shot of shots) removeShot(shot);
+    for (const shot of shots) releaseShot(shot);
     shots.length = 0;
-    for (const b of blasts) {
-      scene.remove(b.mesh);
-      b.mesh.material.dispose();
-    }
+    for (const b of blasts) releaseBlast(b);
     blasts.length = 0;
   }
 
@@ -185,8 +241,21 @@ export function createRangeShots(scene: THREE.Scene) {
       visualOnly = false,
       shellType: ShellType = 'ap',
     ) {
-      const velocity = direction.clone().normalize().multiplyScalar(muzzleSpeed);
-      const trail = new THREE.Mesh(sphere, tracer);
+      const shot = acquireShot();
+      shot.origin.copy(origin);
+      shot.velocity.copy(direction).normalize().multiplyScalar(muzzleSpeed);
+      shot.gravity = getShotGravity(isTracer);
+      shot.ownerId = ownerId;
+      shot.ownerFaction = ownerFaction;
+      shot.damage = damage;
+      shot.isTracer = isTracer;
+      shot.shellType = shellType;
+      shot.visualOnly = visualOnly;
+      shot.age = 0;
+      shot.impactAge = 0;
+      shot.impacted = false;
+
+      const { trail, flash, impact } = shot;
       trail.position.copy(origin);
       if (isTracer) {
         trail.scale.set(0.022, 0.34, 0.022);
@@ -196,33 +265,19 @@ export function createRangeShots(scene: THREE.Scene) {
         trail.scale.set(0.048, 0.46, 0.048);
       }
       trail.quaternion.setFromUnitVectors(up, direction);
-      const flash = new THREE.Mesh(sphere, flare);
+      trail.visible = true;
+
       flash.position.copy(origin);
       flash.scale.setScalar(isTracer ? 0.035 : shellType === 'he' ? 0.115 : 0.09);
-      const impact = new THREE.Mesh(ring, dust.clone());
-      impact.rotation.x = -Math.PI / 2;
+      flash.visible = true;
+
       impact.visible = false;
-      scene.add(trail, flash, impact);
+      impact.material.opacity = 0.9;
+
       if (!isTracer) {
         spawnBlast(origin, shellType === 'he' ? 0.24 : 0.18, 0.14);
       }
-      shots.push({
-        origin: origin.clone(),
-        velocity,
-        gravity: getShotGravity(isTracer),
-        ownerId,
-        ownerFaction,
-        damage,
-        isTracer,
-        shellType,
-        visualOnly,
-        trail,
-        flash,
-        impact,
-        age: 0,
-        impactAge: 0,
-        impacted: false,
-      });
+      shots.push(shot);
       return true;
     },
 
@@ -247,7 +302,7 @@ export function createRangeShots(scene: THREE.Scene) {
 
         if (!shot.impacted) {
           const t = shot.age;
-          const prevPos = shot.trail.position.clone();
+          const prevPos = tmpPrevPos.copy(shot.trail.position);
           const nx = shot.origin.x + shot.velocity.x * t;
           const ny = shot.origin.y + shot.velocity.y * t - 0.5 * shot.gravity * t * t;
           const nz = shot.origin.z + shot.velocity.z * t;
@@ -466,7 +521,7 @@ export function createRangeShots(scene: THREE.Scene) {
           }
 
           if (obsT <= 1) {
-            const obsPoint = new THREE.Vector3(
+            const obsPoint = tmpObsPoint.set(
               prevPos.x + segDx * obsT,
               prevPos.y + segDy * obsT,
               prevPos.z + segDz * obsT,
@@ -476,7 +531,7 @@ export function createRangeShots(scene: THREE.Scene) {
               shot.isTracer ? 0.24 : isHe ? 1.22 : 0.72,
               shot.isTracer ? 0.16 : isHe ? 0.44 : 0.3,
             );
-            onGroundImpact?.(obsPoint, shot.isTracer, shot.shellType);
+            onGroundImpact?.(obsPoint.clone(), shot.isTracer, shot.shellType);
             applyCannonSplash(obsPoint);
             shot.impacted = true;
             shot.trail.visible = false;
@@ -491,11 +546,11 @@ export function createRangeShots(scene: THREE.Scene) {
             shot.impacted = true;
             shot.trail.visible = false;
             if (!outOfBounds && t < MAX_FLIGHT_TIME) {
-              const impactPos = new THREE.Vector3(nx, Math.max(ny, groundY), nz);
+              const impactPos = tmpImpactPos.set(nx, Math.max(ny, groundY), nz);
               if (!shot.isTracer) {
                 spawnBlast(impactPos, isHe ? 1.26 : 0.72, isHe ? 0.46 : 0.3);
               }
-              onGroundImpact?.(impactPos, shot.isTracer, shot.shellType);
+              onGroundImpact?.(impactPos.clone(), shot.isTracer, shot.shellType);
               applyCannonSplash(impactPos);
             }
             if (ny <= groundY + 0.35 && !outOfBounds) {
@@ -509,7 +564,7 @@ export function createRangeShots(scene: THREE.Scene) {
           shot.impact.scale.setScalar(0.15 + progress * 0.85);
           shot.impact.material.opacity = Math.max(0, (1 - progress) * 0.9);
           if (progress >= 1) {
-            removeShot(shot);
+            releaseShot(shot);
             shots.splice(i, 1);
           }
         }
@@ -522,8 +577,7 @@ export function createRangeShots(scene: THREE.Scene) {
         b.mesh.scale.setScalar(0.2 + p * b.maxScale);
         b.mesh.material.opacity = Math.max(0, (1 - p) * 0.85);
         if (p >= 1) {
-          scene.remove(b.mesh);
-          b.mesh.material.dispose();
+          releaseBlast(b);
           blasts.splice(i, 1);
         }
       }
@@ -535,6 +589,11 @@ export function createRangeShots(scene: THREE.Scene) {
 
     dispose() {
       reset();
+      scene.remove(shotsGroup);
+      for (const shot of shotPool) shot.impact.material.dispose();
+      shotPool.length = 0;
+      for (const b of blastPool) b.mesh.material.dispose();
+      blastPool.length = 0;
       for (const resource of [sphere, ring, tracer, flare, blastMat, dust]) resource.dispose();
     },
   };

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { MatchHudSnapshot } from './compactFieldEngine';
-import { AMMO_CRATES, BASE_SAFEZONES, CAPTURE_ZONES, COMPOUND_BUILDINGS, DIRT_HALF_WIDTH, DIRT_SEGMENTS, FARMLAND_RECTS, getRoadCenterX, MAP_HALF, type Faction } from './worldMap';
+import { BASE_SAFEZONES, CAPTURE_ZONES, COMPOUND_BUILDINGS, DIRT_HALF_WIDTH, DIRT_SEGMENTS, FARMLAND_RECTS, getRoadCenterX, MAP_HALF, type Faction } from './worldMap';
 
 interface Props {
   hud: MatchHudSnapshot | null;
@@ -15,13 +15,13 @@ interface Props {
   onSelectArtilleryTarget?: (worldX: number, worldZ: number) => void;
   bomberMode?: boolean;
   bomberTarget?: { x: number; z: number; angle: number } | null;
-  onSelectBomberTarget?: (worldX: number, worldZ: number) => void;
+  onSelectBomberTarget?: (worldX: number, worldZ: number, angle?: number) => void;
   onRotateBomberAngle?: (deltaRad: number) => void;
 }
 
 const ARTILLERY_BARRAGE_RADIUS = 13.5;
 const BOMBER_LINE_LENGTH = 112;
-const BOMBER_LINE_WIDTH = 16;
+const BOMBER_LINE_WIDTH = 32;
 
 function drawCarpetCorridor(
   ctx: CanvasRenderingContext2D,
@@ -209,6 +209,8 @@ export function TacticalMinimap({
 }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const bgRef = useRef<HTMLCanvasElement | null>(null);
+  const lastDrawAtRef = useRef(0);
+  const bomberDragRef = useRef<{ x: number; z: number; px: number; py: number; rotated: boolean } | null>(null);
   const [hoverPos, setHoverPos] = useState<{ x: number; z: number } | null>(null);
 
   const getPointerWorld = (e: React.MouseEvent<HTMLCanvasElement>) => {
@@ -224,6 +226,11 @@ export function TacticalMinimap({
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
+    if (!artilleryMode && !bomberMode && !expanded) {
+      const now = performance.now();
+      if (now - lastDrawAtRef.current < 95) return;
+      lastDrawAtRef.current = now;
+    }
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
@@ -259,21 +266,6 @@ export function TacticalMinimap({
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText(zDef.id, x, y + 0.5 * scale);
-    }
-
-    // Ammo supply crates (A, B, C, D + own base)
-    for (const crate of AMMO_CRATES) {
-      if (crate.faction !== null && crate.faction !== playerFaction) continue;
-      const cx = worldToMap(crate.x, size);
-      const cy = worldToMap(crate.z, size);
-      const r = Math.max(2.6, 3.2 * scale);
-      ctx.fillStyle = '#1b2116';
-      ctx.fillRect(cx - r, cy - r, r * 2, r * 2);
-      ctx.strokeStyle = '#e5c85c';
-      ctx.lineWidth = Math.max(1, 1.1 * scale);
-      ctx.strokeRect(cx - r, cy - r, r * 2, r * 2);
-      ctx.fillStyle = '#e5c85c';
-      ctx.fillRect(cx - r * 0.45, cy - r * 0.45, r * 0.9, r * 0.9);
     }
 
     // Units (only allies and local player — enemies hidden)
@@ -477,29 +469,55 @@ export function TacticalMinimap({
         ref={canvasRef}
         width={size}
         height={size}
-        onClick={(e) => {
+        onPointerDown={(e) => {
           if (!interactiveTargeting) return;
           const world = getPointerWorld(e);
-          if (bomberMode) onSelectBomberTarget?.(world.x, world.z);
-          else onSelectArtilleryTarget?.(world.x, world.z);
+          if (bomberMode) {
+            e.currentTarget.setPointerCapture(e.pointerId);
+            bomberDragRef.current = { x: world.x, z: world.z, px: e.clientX, py: e.clientY, rotated: false };
+            onSelectBomberTarget?.(world.x, world.z);
+          } else {
+            onSelectArtilleryTarget?.(world.x, world.z);
+          }
+        }}
+        onPointerMove={(e) => {
+          if (!interactiveTargeting) return;
+          const world = getPointerWorld(e);
+          setHoverPos(world);
+          const drag = bomberDragRef.current;
+          if (bomberMode && drag) {
+            const distPx = Math.hypot(e.clientX - drag.px, e.clientY - drag.py);
+            if (distPx >= 6) {
+              drag.rotated = true;
+              const angle = Math.atan2(world.z - drag.z, world.x - drag.x);
+              onSelectBomberTarget?.(drag.x, drag.z, angle);
+            }
+          }
+        }}
+        onPointerUp={(e) => {
+          if (bomberDragRef.current) {
+            if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+              e.currentTarget.releasePointerCapture(e.pointerId);
+            }
+            bomberDragRef.current = null;
+          }
+        }}
+        onPointerCancel={() => {
+          bomberDragRef.current = null;
         }}
         onWheel={(e) => {
           if (!bomberMode || !onRotateBomberAngle) return;
           e.preventDefault();
           onRotateBomberAngle(e.deltaY > 0 ? Math.PI / 12 : -Math.PI / 12);
         }}
-        onMouseMove={(e) => {
-          if (!interactiveTargeting) return;
-          setHoverPos(getPointerWorld(e));
-        }}
         onMouseLeave={() => {
-          if (interactiveTargeting) setHoverPos(null);
+          if (interactiveTargeting && !bomberDragRef.current) setHoverPos(null);
         }}
       />
       <div className="minimap-legend">
         <span className="dot-ally">Allies</span>
         {bomberMode ? (
-          <span className="minimap-key-hint">Arrows/Click: Move · Q/E/Wheel: Rotate · Enter: Fire</span>
+          <span className="minimap-key-hint">Click: Move · Drag/Wheel/Q/E: Rotate · Enter: Fire</span>
         ) : artilleryMode ? (
           <span className="minimap-key-hint">Arrows / Click: Move X · Enter: Fire</span>
         ) : (

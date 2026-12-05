@@ -72,6 +72,10 @@ export function createTankWrecks(scene: THREE.Scene) {
   const templates: Partial<Record<TankId, GLTF>> = {};
   const wrecks: TankWreck[] = [];
   const particles: FireParticle[] = [];
+  const particlePool: FireParticle[] = [];
+  const particlesGroup = new THREE.Group();
+  particlesGroup.name = 'PooledWreckParticles';
+  scene.add(particlesGroup);
   const flyingParts: FlyingPart[] = [];
   const looseDebris: THREE.Object3D[] = [];
   let sparkCount = 8;
@@ -84,6 +88,9 @@ export function createTankWrecks(scene: THREE.Scene) {
   const tmpBox = new THREE.Box3();
   const tmpSize = new THREE.Vector3();
   const tmpObs: ObstacleCollider[] = [];
+  const frustum = new THREE.Frustum();
+  const viewProj = new THREE.Matrix4();
+  const plumeBounds = new THREE.Sphere();
 
   const sphereGeo = new THREE.SphereGeometry(1, 8, 6);
   const emberGeo = new THREE.CylinderGeometry(0.42, 0.52, 0.14, 10);
@@ -160,6 +167,11 @@ export function createTankWrecks(scene: THREE.Scene) {
     }
   }
 
+  function releaseParticle(p: FireParticle) {
+    p.mesh.visible = false;
+    particlePool.push(p);
+  }
+
   function spawnParticle(
     x: number,
     y: number,
@@ -172,11 +184,34 @@ export function createTankWrecks(scene: THREE.Scene) {
     matTemplate: THREE.MeshBasicMaterial,
     isSmoke: boolean,
   ) {
-    const mesh = new THREE.Mesh(sphereGeo, matTemplate.clone());
-    mesh.position.set(x, y, z);
-    mesh.scale.setScalar(baseScale);
-    scene.add(mesh);
-    particles.push({ mesh, vx, vy, vz, age: 0, maxAge, baseScale, isSmoke });
+    let p = particlePool.pop();
+    if (!p) {
+      const mat = new THREE.MeshBasicMaterial({
+        transparent: true,
+        depthWrite: false,
+      });
+      const mesh = new THREE.Mesh(sphereGeo, mat);
+      particlesGroup.add(mesh);
+      p = { mesh, vx: 0, vy: 0, vz: 0, age: 0, maxAge: 1, baseScale: 1, isSmoke: false };
+    }
+    const mat = p.mesh.material;
+    mat.color.copy(matTemplate.color);
+    if (mat.toneMapped !== matTemplate.toneMapped) {
+      mat.toneMapped = matTemplate.toneMapped;
+      mat.needsUpdate = true;
+    }
+    mat.opacity = isSmoke ? 0.52 : 0.92;
+    p.mesh.position.set(x, y, z);
+    p.mesh.scale.setScalar(baseScale);
+    p.mesh.visible = true;
+    p.vx = vx;
+    p.vy = vy;
+    p.vz = vz;
+    p.age = 0;
+    p.maxAge = maxAge;
+    p.baseScale = baseScale;
+    p.isSmoke = isSmoke;
+    particles.push(p);
   }
 
   function spawnExplosionBurst(pos: THREE.Vector3, scaleMult = 1) {
@@ -674,7 +709,7 @@ export function createTankWrecks(scene: THREE.Scene) {
       }
     },
 
-    update(dt: number) {
+    update(dt: number, camera?: THREE.Camera) {
       // Simulate flying turrets & detached metal parts until they bounce and settle on terrain
       for (let i = flyingParts.length - 1; i >= 0; i--) {
         const fp = flyingParts[i];
@@ -744,6 +779,10 @@ export function createTankWrecks(scene: THREE.Scene) {
         }
       }
 
+      if (camera) {
+        frustum.setFromProjectionMatrix(viewProj.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+      }
+
       for (const w of wrecks) {
         w.age += dt;
 
@@ -758,23 +797,38 @@ export function createTankWrecks(scene: THREE.Scene) {
           }
         }
 
+        const camDistSq = camera
+          ? (w.x - camera.position.x) ** 2 + (w.z - camera.position.z) ** 2
+          : 0;
+        let inPlumeView = true;
+        if (camera && camDistSq > 28 * 28) {
+          plumeBounds.center.set(w.fireOrigin.x, w.fireOrigin.y + 2.4, w.fireOrigin.z);
+          plumeBounds.radius = 6.5;
+          inPlumeView = frustum.intersectsSphere(plumeBounds);
+          w.root.visible = inPlumeView;
+        } else {
+          w.root.visible = true;
+        }
+
         if (w.emberMesh) {
           const emberMat = w.emberMesh.material as THREE.MeshBasicMaterial;
-          if (w.age >= WRECK_FIRE_SECONDS) {
+          if (w.age >= WRECK_FIRE_SECONDS || !inPlumeView) {
             w.emberMesh.visible = false;
           } else {
+            w.emberMesh.visible = true;
             const cool = Math.max(0, 1 - w.age / WRECK_FIRE_SECONDS);
             emberMat.opacity = cool * (0.65 + 0.25 * Math.sin(w.age * 9));
           }
         }
 
-        if (w.age >= WRECK_FIRE_SECONDS) continue;
+        if (w.age >= WRECK_FIRE_SECONDS || !inPlumeView) continue;
 
         // Ongoing fire & rising black smoke (fades slightly in final 5 seconds)
         const intensity = Math.min(1, (WRECK_FIRE_SECONDS - w.age) / 5);
+        const farScale = camDistSq > 130 * 130 ? 2.2 : 1;
         w.fireSpawnTimer -= dt;
-        if (w.fireSpawnTimer <= 0 && intensity > 0.1) {
-          w.fireSpawnTimer = 0.09 + Math.random() * 0.06;
+        if (w.fireSpawnTimer <= 0 && intensity > 0.1 && camDistSq <= 165 * 165) {
+          w.fireSpawnTimer = (0.09 + Math.random() * 0.06) * farScale;
           spawnParticle(
             w.fireOrigin.x + (Math.random() - 0.5) * 0.55,
             w.fireOrigin.y + Math.random() * 0.15,
@@ -791,7 +845,7 @@ export function createTankWrecks(scene: THREE.Scene) {
 
         w.smokeSpawnTimer -= dt;
         if (w.smokeSpawnTimer <= 0 && intensity > 0.1) {
-          w.smokeSpawnTimer = 0.22 + Math.random() * 0.12;
+          w.smokeSpawnTimer = (0.22 + Math.random() * 0.12) * farScale;
           spawnParticle(
             w.fireOrigin.x + (Math.random() - 0.5) * 0.45,
             w.fireOrigin.y + 0.25,
@@ -823,8 +877,7 @@ export function createTankWrecks(scene: THREE.Scene) {
           p.mesh.material.opacity = Math.max(0, (1 - t) * 0.52);
         }
         if (t >= 1) {
-          scene.remove(p.mesh);
-          p.mesh.material.dispose();
+          releaseParticle(p);
           particles.splice(i, 1);
         }
       }
@@ -846,15 +899,15 @@ export function createTankWrecks(scene: THREE.Scene) {
       }
       looseDebris.length = 0;
       flyingParts.length = 0;
-      for (const p of particles) {
-        scene.remove(p.mesh);
-        p.mesh.material.dispose();
-      }
+      for (const p of particles) releaseParticle(p);
       particles.length = 0;
     },
 
     dispose() {
       this.reset();
+      scene.remove(particlesGroup);
+      for (const p of particlePool) p.mesh.material.dispose();
+      particlePool.length = 0;
       sphereGeo.dispose();
       emberGeo.dispose();
       for (const g of debrisGeos) g.dispose();

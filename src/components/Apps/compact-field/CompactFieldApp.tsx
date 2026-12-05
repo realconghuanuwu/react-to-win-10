@@ -1356,7 +1356,7 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
                       return next;
                     });
                   }}
-                  title="Tu-2 carpet bomber menu"
+                  title="Bomber airstrike menu"
                 >
                   <span className="artillery-hud-key">{keyLabel(keybinds.shared.bomber)}</span>
                   {hud.bomber.charges > 0 ? (
@@ -2142,7 +2142,7 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
             <div className="large-map-card artillery-map-card">
               <div className="large-map-header">
                 <span>
-                  TU-2 CARPET BOMBER
+                  BOMBER
                   {hud.bomber.charges > 0 ? ` · ${hud.bomber.charges} READY` : ` · ${hud.bomber.killsProgress}/${hud.bomber.killsRequired} KILLS`}
                 </span>
                 <button
@@ -2164,8 +2164,12 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
                   expanded
                   bomberMode={hud.bomber.charges > 0}
                   bomberTarget={bomberTarget}
-                  onSelectBomberTarget={(x, z) =>
-                    setBomberTarget((prev) => ({ x, z, angle: prev?.angle ?? (faction === 'soviet' ? 0 : Math.PI) }))
+                  onSelectBomberTarget={(x, z, angle) =>
+                    setBomberTarget((prev) => ({
+                      x,
+                      z,
+                      angle: angle ?? prev?.angle ?? (faction === 'soviet' ? 0 : Math.PI),
+                    }))
                   }
                   onRotateBomberAngle={(delta) =>
                     setBomberTarget((prev) => ({
@@ -2183,6 +2187,18 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
                         <strong className="artillery-coords">
                           X {Math.round(bomberTarget.x)} · Z {Math.round(bomberTarget.z)} · {Math.round((((bomberTarget.angle * 180) / Math.PI) % 360 + 360) % 360)}°
                         </strong>
+                        <input
+                          type="range"
+                          className="bomber-angle-slider"
+                          min={0}
+                          max={359}
+                          value={Math.round((((bomberTarget.angle * 180) / Math.PI) % 360 + 360) % 360)}
+                          aria-label="Bomber strike angle"
+                          onChange={(e) => {
+                            const rad = (Number(e.target.value) * Math.PI) / 180;
+                            setBomberTarget((prev) => ({ x: prev?.x ?? 0, z: prev?.z ?? 0, angle: rad }));
+                          }}
+                        />
                         <div className="bomber-rotate-row">
                           <button
                             type="button"
@@ -2211,13 +2227,13 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
                         </div>
                       </>
                     ) : (
-                      <p className="artillery-side-hint">Click map or use Arrows to position the carpet line, Q/E to rotate.</p>
+                      <p className="artillery-side-hint">Click to position, drag on map (or use Q/E / slider) to rotate.</p>
                     )}
                   </div>
                   <div className="artillery-side-block">
                     <span className="artillery-side-label">AIRSTRIKE SPEC</span>
                     <ul className="artillery-spec-list">
-                      <li>Tupolev Tu-2 Twin-Engine Bomber</li>
+                      <li>Heavy Carpet Bomber</li>
                       <li>20 × Heavy Bombs (1560 DMG)</li>
                       <li>Linear carpet bombing run</li>
                       <li>Friendly fire: OFF</li>
@@ -2238,7 +2254,7 @@ function CompactFieldGame({ windowId }: { windowId: string }) {
                       }}
                     >
                       <span className="artillery-hold-text">
-                        {bomberTarget ? 'CALL TU-2 BOMBER (ENTER)' : 'POSITION CARPET LINE'}
+                        {bomberTarget ? 'CALL BOMBER (ENTER)' : 'POSITION CARPET LINE'}
                       </span>
                     </button>
                   ) : (

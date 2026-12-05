@@ -531,6 +531,23 @@ export class TankActor {
   private readonly tmpHitboxMatrix = new THREE.Matrix4();
   private readonly tmpQuatA = new THREE.Quaternion();
   private readonly tmpColliders: ObstacleCollider[] = [];
+  private tracksSyncedOnce = false;
+  private gearLodLevel: 0 | 1 | 2 = 0;
+  private gearAccumDt = 0;
+
+  /**
+   * Updates entity visual culling tier from camera frustum & distance:
+   * 0 = full-rate running gear, 1 = throttled ~18 Hz running gear, 2 = skip track/wheel animation & GPU matrix upload.
+   */
+  applyEntityCulling(offFrustum: boolean, distSq: number, zoomed: boolean) {
+    if (this.isPlayer) {
+      this.gearLodLevel = 0;
+      return;
+    }
+    const nearSq = (zoomed ? 125 : 48) ** 2;
+    const farSq = (zoomed ? 240 : 115) ** 2;
+    this.gearLodLevel = offFrustum || distSq > farSq ? 2 : distSq > nearSq ? 1 : 0;
+  }
 
   constructor(
     id: string,
@@ -801,9 +818,11 @@ export class TankActor {
       const mesh = new THREE.InstancedMesh(first.geometry, first.material, links.length);
       mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
       mesh.castShadow = mesh.receiveShadow = true;
-      // The original links still supply exact face normals for the aim readout.
       mesh.raycast = () => {};
-      for (const link of links) link.visible = false;
+      for (const link of links) {
+        link.visible = false;
+        link.raycast = () => {};
+      }
       track.add(mesh);
       this.trackBatches.push({ mesh, links });
     }
@@ -1055,20 +1074,41 @@ export class TankActor {
   }
 
   private updateRunningGear(dt: number, steeringInput = 0) {
-    this.leftTrack?.setEffectiveTimeScale(this.leftSpeed / this.referenceSpeed);
-    this.rightTrack?.setEffectiveTimeScale(this.rightSpeed / this.referenceSpeed);
-    this.mixer.update(dt);
-    this.syncTrackBatches();
+    if (this.tracksSyncedOnce && this.gearLodLevel === 2) {
+      this.gearAccumDt = 0;
+      return;
+    }
 
-    const turnRate = (this.rightSpeed - this.leftSpeed) / (2 * this.spec.drive.halfTrackWidth);
-    for (const { wheel, steer, side } of this.roadWheels) {
-      const speed = side < 0 ? this.leftSpeed : this.rightSpeed;
-      const curvature = Math.abs(speed) > 0.03
-        ? turnRate / speed
-        : wheelSteeringCurvature(0, steeringInput, this.spec.drive);
-      const angle = Math.atan(-steer.position.x * curvature);
-      steer.rotation.y = THREE.MathUtils.damp(steer.rotation.y, THREE.MathUtils.clamp(angle, -0.66, 0.66), 13, dt);
-      wheel.rotation.y = (wheel.rotation.y + side * speed * dt / this.wheelRadius) % (2 * Math.PI);
+    let stepDt = dt;
+    if (this.tracksSyncedOnce && this.gearLodLevel === 1) {
+      this.gearAccumDt += dt;
+      if (this.gearAccumDt < 0.055) return;
+      stepDt = this.gearAccumDt;
+      this.gearAccumDt = 0;
+    } else {
+      this.gearAccumDt = 0;
+    }
+
+    const moving = Math.abs(this.leftSpeed) > 1e-4 || Math.abs(this.rightSpeed) > 1e-4;
+    if (moving || !this.tracksSyncedOnce) {
+      this.leftTrack?.setEffectiveTimeScale(this.leftSpeed / this.referenceSpeed);
+      this.rightTrack?.setEffectiveTimeScale(this.rightSpeed / this.referenceSpeed);
+      this.mixer.update(stepDt);
+      this.syncTrackBatches();
+      this.tracksSyncedOnce = true;
+    }
+
+    if (this.roadWheels.length > 0 && (moving || Math.abs(steeringInput) > 1e-4 || Math.abs(this.roadWheels[0].steer.rotation.y) > 1e-4)) {
+      const turnRate = (this.rightSpeed - this.leftSpeed) / (2 * this.spec.drive.halfTrackWidth);
+      for (const { wheel, steer, side } of this.roadWheels) {
+        const speed = side < 0 ? this.leftSpeed : this.rightSpeed;
+        const curvature = Math.abs(speed) > 0.03
+          ? turnRate / speed
+          : wheelSteeringCurvature(0, steeringInput, this.spec.drive);
+        const angle = Math.atan(-steer.position.x * curvature);
+        steer.rotation.y = THREE.MathUtils.damp(steer.rotation.y, THREE.MathUtils.clamp(angle, -0.66, 0.66), 13, stepDt);
+        wheel.rotation.y = (wheel.rotation.y + side * speed * stepDt / this.wheelRadius) % (2 * Math.PI);
+      }
     }
   }
 
@@ -1163,8 +1203,10 @@ export class TankActor {
     this.barrelDamaged = false;
     this.repairTracks();
     this.aiAutoRepairTimer = 0;
+    this.tracksSyncedOnce = false;
     this.root.visible = true;
     this.syncTransform();
+    this.updateRunningGear(0);
   }
 
   triggerRecoil(strength = 1) {
@@ -1360,6 +1402,81 @@ export class TankActor {
       ? (bestLocalPt.z >= 0 ? 'left' : 'right')
       : undefined;
     return { zone: bestBox.zone, multiplier: bestBox.multiplier, worldPoint, trackSide };
+  }
+
+  /**
+   * Fast O(1) ray intersection against the 7 analytical ArmorBoxes (with a tight bounding-sphere pre-reject),
+   * avoiding expensive CPU triangle traversal on high-poly GLTF tank meshes every frame.
+   */
+  raycastHitbox(worldRay: THREE.Ray, maxDist: number): {
+    distance: number;
+    point: THREE.Vector3;
+    normal: THREE.Vector3;
+    zone: ArmorZone;
+    multiplier: number;
+  } | null {
+    if (!this.alive) return null;
+
+    const cx = this.root.position.x;
+    const cy = this.root.position.y + 0.55;
+    const cz = this.root.position.z;
+    const boundR = this.spec.hitRadius * 2.2 + 0.9;
+    const dx = cx - worldRay.origin.x;
+    const dy = cy - worldRay.origin.y;
+    const dz = cz - worldRay.origin.z;
+    const proj = dx * worldRay.direction.x + dy * worldRay.direction.y + dz * worldRay.direction.z;
+    if (proj < -boundR || proj > maxDist + boundR) return null;
+    const perpSq = dx * dx + dy * dy + dz * dz - proj * proj;
+    if (perpSq > boundR * boundR) return null;
+
+    this.root.updateMatrixWorld(true);
+    let bestDist = maxDist;
+    let bestBox: ArmorBox | null = null;
+    const bestPoint = new THREE.Vector3();
+    const bestNormal = new THREE.Vector3(0, 1, 0);
+
+    for (const hb of this.hitboxes) {
+      const frameObj = hb.frame ?? this.root;
+      this.tmpHitboxMatrix.copy(frameObj.matrixWorld).invert();
+      this.tmpHitboxRay.copy(worldRay).applyMatrix4(this.tmpHitboxMatrix);
+      if (!this.tmpHitboxRay.intersectBox(hb.box, this.tmpVecA)) continue;
+
+      this.tmpVecB.copy(this.tmpVecA).applyMatrix4(frameObj.matrixWorld);
+      const dist = this.tmpVecB.distanceTo(worldRay.origin);
+      if (dist > bestDist) continue;
+
+      bestDist = dist;
+      bestBox = hb;
+      bestPoint.copy(this.tmpVecB);
+
+      const { min, max } = hb.box;
+      const px = this.tmpVecA.x;
+      const py = this.tmpVecA.y;
+      const pz = this.tmpVecA.z;
+      let minFace = Math.abs(px - min.x);
+      this.tmpVecC.set(-1, 0, 0);
+      const dMaxX = Math.abs(max.x - px);
+      if (dMaxX < minFace) { minFace = dMaxX; this.tmpVecC.set(1, 0, 0); }
+      const dMinY = Math.abs(py - min.y);
+      if (dMinY < minFace) { minFace = dMinY; this.tmpVecC.set(0, -1, 0); }
+      const dMaxY = Math.abs(max.y - py);
+      if (dMaxY < minFace) { minFace = dMaxY; this.tmpVecC.set(0, 1, 0); }
+      const dMinZ = Math.abs(pz - min.z);
+      if (dMinZ < minFace) { minFace = dMinZ; this.tmpVecC.set(0, 0, -1); }
+      const dMaxZ = Math.abs(max.z - pz);
+      if (dMaxZ < minFace) { this.tmpVecC.set(0, 0, 1); }
+
+      bestNormal.copy(this.tmpVecC).transformDirection(frameObj.matrixWorld).normalize();
+    }
+
+    if (!bestBox) return null;
+    return {
+      distance: bestDist,
+      point: bestPoint,
+      normal: bestNormal,
+      zone: bestBox.zone,
+      multiplier: bestBox.multiplier,
+    };
   }
 
   repairTracks() {

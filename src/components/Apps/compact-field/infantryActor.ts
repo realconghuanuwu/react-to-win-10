@@ -157,6 +157,21 @@ export class InfantryActor {
   private customSpawn: { x: number; z: number; yaw: number } | null = null;
   private netTarget: { x: number; z: number; yaw: number; jumpY: number } | null = null;
   private readonly tmpColliders: ObstacleCollider[] = [];
+  private animLodLevel: 0 | 1 | 2 = 0;
+  private animAccumDt = 0;
+
+  /**
+   * Updates skeletal animation LOD from camera frustum & distance:
+   * 0 = full-rate mixer, 1 = throttled ~18 Hz mixer, 2 = skip skeletal mixer while off-frustum.
+   */
+  applyEntityCulling(offFrustum: boolean, distSq: number, zoomed: boolean) {
+    if (this.isPlayer) {
+      this.animLodLevel = 0;
+      return;
+    }
+    const nearSq = (zoomed ? 110 : 45) ** 2;
+    this.animLodLevel = offFrustum ? 2 : distSq > nearSq ? 1 : 0;
+  }
 
   constructor(
     id: string,
@@ -313,6 +328,7 @@ export class InfantryActor {
     } else if (this.moveSpeed > 0.05) {
       desired = this.sprinting ? 'Run' : 'Walk';
     }
+    const animChanged = this.currentAnim !== desired;
     this.playAnimation(desired, desired === 'Jump' ? 0.08 : 0.14);
     const active = this.currentAnim ? this.actions.get(this.currentAnim) : undefined;
     if (active) {
@@ -322,7 +338,21 @@ export class InfantryActor {
         active.setEffectiveTimeScale(1);
       }
     }
-    if (dt > 0) this.mixer.update(dt);
+    if (dt <= 0) return;
+    if (!animChanged && this.animLodLevel === 2) {
+      this.animAccumDt = 0;
+      return;
+    }
+    if (!animChanged && this.animLodLevel === 1) {
+      this.animAccumDt += dt;
+      if (this.animAccumDt < 0.055) return;
+      const stepDt = this.animAccumDt;
+      this.animAccumDt = 0;
+      this.mixer.update(stepDt);
+      return;
+    }
+    this.animAccumDt = 0;
+    this.mixer.update(dt);
   }
 
   get currentHitHeight(): number {

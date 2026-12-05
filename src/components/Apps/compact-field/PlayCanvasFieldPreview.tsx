@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Application, Entity, Gltf } from '@playcanvas/react';
 import { Camera, Light } from '@playcanvas/react/components';
 import { useApp, useAppEvent, useModel } from '@playcanvas/react/hooks';
-import { FOG_EXP2, TONEMAP_ACES, type Entity as PlayCanvasEntity } from 'playcanvas';
+import { FOG_EXP2, TONEMAP_ACES, basisInitialize, dracoInitialize, type Entity as PlayCanvasEntity } from 'playcanvas';
 import { createNatureLayout } from './natureLayout';
 import { createPlayCanvasGroundCover } from './playCanvasGroundCover';
 import { createPlayCanvasTerrain } from './playCanvasTerrain';
@@ -11,6 +11,18 @@ import { PlayCanvasRangeTank } from './PlayCanvasRangeTank';
 import { hasCoarsePointer } from './renderBudget';
 import { usePlayCanvasRenderBudget } from './usePlayCanvasRenderBudget';
 import { getTerrainHeight } from './worldMap';
+
+const BASE = import.meta.env.BASE_URL;
+dracoInitialize({
+  jsUrl: `${BASE}assets/compact-field/draco/draco_wasm_wrapper.js`,
+  wasmUrl: `${BASE}assets/compact-field/draco/draco_decoder.wasm`,
+  lazyInit: true,
+});
+basisInitialize({
+  glueUrl: `${BASE}assets/compact-field/basis/basis_transcoder.js`,
+  wasmUrl: `${BASE}assets/compact-field/basis/basis_transcoder.wasm`,
+  lazyInit: true,
+});
 
 const FOV = { 1: 42, 2: 22, 4: 12, 8: 7 } as const;
 const VIEWS = [1, 2, 4, 8] as const;

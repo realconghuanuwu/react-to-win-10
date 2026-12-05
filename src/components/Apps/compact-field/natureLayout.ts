@@ -177,9 +177,10 @@ export function createNatureLayout() {
   return { trees, bushes, rocks, groundCoverSeed: generator.state };
 }
 
-export const GROUND_COVER_CHUNKS = 20;
+export const GROUND_COVER_CHUNKS = 10;
 export const GROUND_COVER_CHUNK_SIZE = MAP_HALF * 2 / GROUND_COVER_CHUNKS;
-export const GROUND_COVER_TINTS = ['#809644', '#667b36', '#f5e5a8', '#ebd288', '#e0be70'];
+// Keep grass biome multipliers bright so vertexColor controls exact root-to-tip shading without crushing roots to black
+export const GROUND_COVER_TINTS = ['#f2f7e4', '#cde0aa', '#f5e5a8', '#ebd288', '#e0be70'];
 
 export interface GroundCoverItem {
   x: number;
@@ -216,12 +217,12 @@ export function createGroundCover({ groundCoverSeed, rocks }: ReturnType<typeof 
   };
 
   // Jittered grid for grass coverage across all non-road / non-building / non-wheat land
-  const GRASS_STEP = 0.78;
+  const GRASS_STEP = 0.80;
   const grassSpan = MAP_HALF - 2;
   for (let gx = -grassSpan; gx <= grassSpan; gx += GRASS_STEP) {
     for (let gz = -grassSpan; gz <= grassSpan; gz += GRASS_STEP) {
-      const x = gx + (rand() - 0.5) * GRASS_STEP * 0.92;
-      const z = gz + (rand() - 0.5) * GRASS_STEP * 0.92;
+      const x = gx + (rand() - 0.5) * GRASS_STEP * 0.94;
+      const z = gz + (rand() - 0.5) * GRASS_STEP * 0.94;
       const roadDist = Math.abs(x - getRoadCenterX(z));
       if (roadDist < ROAD_HALF_WIDTH + 0.45) continue;
       const dirtDist = getDirtTrailDistance(x, z, DIRT_HALF_WIDTH + 2.4);
@@ -238,8 +239,8 @@ export function createGroundCover({ groundCoverSeed, rocks }: ReturnType<typeof 
       grassBuckets[czIdx * GROUND_COVER_CHUNKS + cxIdx].push({
         x,
         z,
-        sx: 1.45 + rand() * 0.55,
-        sy: 0.8 + rand() * 0.44,
+        sx: 1.48 + rand() * 0.44,
+        sy: 0.92 + rand() * 0.42,
         rotY: rand() * Math.PI * 2,
         tint: biome === 'forest' ? 1 : 0,
       });
@@ -258,7 +259,7 @@ export function createGroundCover({ groundCoverSeed, rocks }: ReturnType<typeof 
   }
 
   // Dense deterministic furrow-rowed wheat plots in farmland & stubble regions
-  const WHEAT_ALONG_STEP = 0.46;
+  const WHEAT_ALONG_STEP = 0.62;
   const farmRegions = [
     { rect: FARMLAND_RECTS.northFarm, isStubble: false },
     { rect: FARMLAND_RECTS.southField, isStubble: false },
@@ -301,39 +302,62 @@ export function createGroundCover({ groundCoverSeed, rocks }: ReturnType<typeof 
 
 export interface FoliageShape {
   positions: Float32Array;
+  normals?: Float32Array;
   colors: Float32Array;
   indices: number[];
 }
 
 export function grassShape(bladesPerTuft: number, bladeWidth: number): FoliageShape {
   const positions: number[] = [];
+  const normals: number[] = [];
   const colors: number[] = [];
   const indices: number[] = [];
 
-  const rootCol = linearTerrainColor('#4a5a26');
-  const tipCol = linearTerrainColor('#a4be4d');
+  // Root matches terrain #4b5930 with subtle AO; tips brighten to lush SkinnedGrass / BotW sunlit greens
+  const rootCol = linearTerrainColor('#3e4e24');
+  const tipFresh = linearTerrainColor('#82ab3c');
+  const tipWarm = linearTerrainColor('#9cc24c');
+  const tipLush = linearTerrainColor('#719934');
   let vertOffset = 0;
 
   for (let t = 0; t < bladesPerTuft; t++) {
-    // Golden-angle spiral distribution inside a compact 0.52u-diameter clump
-    const radius = 0.02 + Math.sqrt((t + 0.5) / bladesPerTuft) * 0.25;
+    // Interlocking 0.78u-diameter tuft so neighboring clumps weave into a continuous lawn without bare gaps
+    const radius = 0.02 + Math.sqrt((t + 0.5) / bladesPerTuft) * 0.38;
     const posAng = t * 2.399963;
     const ox = Math.cos(posAng) * radius;
     const oz = Math.sin(posAng) * radius;
-    const hScale = 0.80 + ((t * 37) % 10) * 0.032;
+    const hScale = 0.78 + ((t * 37) % 11) * 0.042;
 
-    const ang = t * 1.31;
+    // Varied blade orientation + slight natural outward splay
+    const ang = posAng + ((t * 7) % 9 - 4) * 0.34;
     const cos = Math.cos(ang);
     const sin = Math.sin(ang);
     const w0 = 0.022 * bladeWidth;
-    const h2 = 0.245 * hScale;
-    const lean = 0.045 + (t % 4) * 0.012;
+    const h2 = 0.285 * hScale;
+    const lean = 0.052 + (t % 5) * 0.015;
+    const leanX = cos * lean;
+    const leanZ = sin * lean;
+
+    const tipCol = t % 4 === 0 ? tipWarm : (t % 3 === 0 ? tipLush : tipFresh);
 
     const base = vertOffset;
     vertOffset += 3;
     positions.push(ox - sin * w0, 0, oz + cos * w0);
     positions.push(ox + sin * w0, 0, oz - cos * w0);
-    positions.push(ox + cos * lean, h2, oz + sin * lean);
+    positions.push(ox + leanX, h2, oz + leanZ);
+
+    // Soft dome upward normals: zero harsh black backfaces, subtle 3D shading between differently tilted blades
+    const bnx = ox * 0.55;
+    const bnz = oz * 0.55;
+    const bLen = Math.hypot(bnx, 1, bnz);
+    const tnx = ox * 0.75 + leanX * 1.6;
+    const tnz = oz * 0.75 + leanZ * 1.6;
+    const tLen = Math.hypot(tnx, 1, tnz);
+    normals.push(
+      bnx / bLen, 1 / bLen, bnz / bLen,
+      bnx / bLen, 1 / bLen, bnz / bLen,
+      tnx / tLen, 1 / tLen, tnz / tLen,
+    );
 
     colors.push(
       rootCol.r, rootCol.g, rootCol.b,
@@ -344,7 +368,12 @@ export function grassShape(bladesPerTuft: number, bladeWidth: number): FoliageSh
     indices.push(base, base + 1, base + 2);
   }
 
-  return { positions: Float32Array.from(positions), colors: Float32Array.from(colors), indices };
+  return {
+    positions: Float32Array.from(positions),
+    normals: Float32Array.from(normals),
+    colors: Float32Array.from(colors),
+    indices,
+  };
 }
 
 export function wheatShape(stalksPerClump: number, stalkWidth: number): FoliageShape {

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { memo, useEffect, useState } from 'react';
 import type { MatchHudSnapshot } from './compactFieldEngine';
 import { keyLabel, type Keybinds } from './keybinds';
 import type { ArmorZone } from './tankActor';
@@ -30,7 +30,7 @@ function partClass(
   return classes.join(' ');
 }
 
-export function TankDamageDiagram({ hud, keybinds, touchMode }: Props) {
+export const TankDamageDiagram = memo(function TankDamageDiagram({ hud, keybinds, touchMode }: Props) {
   const { player } = hud;
   const [flashZone, setFlashZone] = useState<{ zone: ArmorZone; trackSide: 'left' | 'right' | null } | null>(null);
   const [barrelShake, setBarrelShake] = useState(false);
@@ -193,4 +193,23 @@ export function TankDamageDiagram({ hud, keybinds, touchMode }: Props) {
       )}
     </div>
   );
-}
+}, (prev, next) => {
+  if (prev.touchMode !== next.touchMode || prev.keybinds !== next.keybinds) return false;
+  const a = prev.hud.player;
+  const b = next.hud.player;
+  return a.tankId === b.tankId
+    && Math.ceil(a.hp) === Math.ceil(b.hp)
+    && a.maxHp === b.maxHp
+    && a.repairing === b.repairing
+    && a.engineDamaged === b.engineDamaged
+    && a.leftTrackDamaged === b.leftTrackDamaged
+    && a.rightTrackDamaged === b.rightTrackDamaged
+    && a.turretDamaged === b.turretDamaged
+    && a.barrelDamaged === b.barrelDamaged
+    && (a.leftTrackWear > 0) === (b.leftTrackWear > 0)
+    && (a.rightTrackWear > 0) === (b.rightTrackWear > 0)
+    && a.lastHitSeq === b.lastHitSeq
+    && a.barrelJamSeq === b.barrelJamSeq
+    && Math.round(((a.camYaw - a.yaw) * 180) / Math.PI) === Math.round(((b.camYaw - b.yaw) * 180) / Math.PI)
+    && Math.round(((a.camYaw - a.turretYaw) * 180) / Math.PI) === Math.round(((b.camYaw - b.turretYaw) * 180) / Math.PI);
+});

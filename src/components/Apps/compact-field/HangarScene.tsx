@@ -3,7 +3,7 @@ import { Application, Entity, Gltf } from '@playcanvas/react';
 import { Camera, Light, Render } from '@playcanvas/react/components';
 import { useApp, useAppEvent, useModel } from '@playcanvas/react/hooks';
 import {
-  BLEND_NORMAL, BoundingBox, Color, FOG_EXP2, SHADERLANGUAGE_GLSL, StandardMaterial, TONEMAP_ACES, dracoInitialize, math, version,
+  BLEND_NORMAL, BoundingBox, Color, FOG_EXP2, SHADERLANGUAGE_GLSL, StandardMaterial, TONEMAP_ACES, basisInitialize, dracoInitialize, math, version,
   type Entity as PlayCanvasEntity,
 } from 'playcanvas';
 import { prefetchGltfModels } from './gltfCache';
@@ -19,6 +19,11 @@ const BASE = import.meta.env.BASE_URL;
 dracoInitialize({
   jsUrl: `${BASE}assets/compact-field/draco/draco_wasm_wrapper.js`,
   wasmUrl: `${BASE}assets/compact-field/draco/draco_decoder.wasm`,
+  lazyInit: true,
+});
+basisInitialize({
+  glueUrl: `${BASE}assets/compact-field/basis/basis_transcoder.js`,
+  wasmUrl: `${BASE}assets/compact-field/basis/basis_transcoder.wasm`,
   lazyInit: true,
 });
 // All tank GLBs share the same real-world scale (WORLD_SCALE = 3). Use a single

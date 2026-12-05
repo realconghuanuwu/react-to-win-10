@@ -4,6 +4,7 @@ import type { GLTF } from 'three/addons/loaders/GLTFLoader.js';
 import { clearAiBrain, computeAiCommand, resetAiState } from './aiController';
 import { createDominationSystem, type DominationSnapshot } from './domination';
 import { loadCachedGltf } from './gltfCache';
+import { disposeKtx2Loader, optimizeObjectTextures } from './textureOptimization';
 import { createViewportOcclusion } from './viewportOcclusion';
 import {
   INFANTRY_SPECS,
@@ -429,6 +430,10 @@ export function createCompactField({
   const scene = new THREE.Scene();
   const occlusion = createViewportOcclusion(renderer, scene, graphics.occlusion);
   let lastShadowUpdate = -Infinity;
+  const entityFrustum = new THREE.Frustum();
+  const entityViewProj = new THREE.Matrix4();
+  const entitySphere = new THREE.Sphere();
+  const culledEntityRoots: THREE.Object3D[] = [];
   scene.background = new THREE.Color('#cbd1cf');
   scene.fog = new THREE.FogExp2('#cbd1cf', 0.0028);
   scene.add(new THREE.HemisphereLight('#e9eeed', '#4c533c', 1.9));
@@ -536,7 +541,7 @@ export function createCompactField({
   const BOMBER_KILLS_REQUIRED = 10;
   const BOMBER_BOMB_COUNT = 20;
   const BOMBER_LINE_LENGTH = 112;
-  const BOMBER_LINE_WIDTH = 16;
+  const BOMBER_LINE_WIDTH = 32;
   const BOMBER_SPLASH_RADIUS = 10.5;
   const BOMBER_BOMB_DAMAGE = ARTILLERY_SHELL_DAMAGE * 6;
   const BOMBER_ALTITUDE = 38;
@@ -559,6 +564,12 @@ export function createCompactField({
     nextLaunchTimer: number;
     ringMesh: THREE.Mesh;
   }> = [];
+  const artilleryShellPool: THREE.Group[] = [];
+  const fallingBombPool: THREE.Group[] = [];
+  const artilleryBlastPool: THREE.Mesh<THREE.SphereGeometry, THREE.MeshBasicMaterial>[] = [];
+  const supportPosA = new THREE.Vector3();
+  const supportPosB = new THREE.Vector3();
+  const supportFlybyPos = new THREE.Vector3();
   const artilleryShells: Array<{
     faction: Faction;
     callerTankId: string;
@@ -571,7 +582,7 @@ export function createCompactField({
     whistlePlayed: boolean;
     mesh: THREE.Group;
   }> = [];
-  const artilleryBlasts: Array<{ mesh: THREE.Mesh; age: number; maxAge: number; maxScale?: number }> = [];
+  const artilleryBlasts: Array<{ mesh: THREE.Mesh<THREE.SphereGeometry, THREE.MeshBasicMaterial>; age: number; maxAge: number; maxScale?: number }> = [];
   const bomberRuns: Array<{
     faction: Faction;
     callerTankId: string;
@@ -587,6 +598,8 @@ export function createCompactField({
     planeS: number;
     flybyPlayed: boolean;
     planeMesh: THREE.Group;
+    propLeft: THREE.Object3D | null;
+    propRight: THREE.Object3D | null;
     stripMesh: THREE.Mesh;
     scheduledBombs: Array<{ releaseS: number; impactX: number; impactZ: number; lat: number }>;
   }> = [];
@@ -1504,7 +1517,10 @@ export function createCompactField({
       (strike.ringMesh.material as THREE.Material).dispose();
     }
     artilleryStrikes.length = 0;
-    for (const shell of artilleryShells) scene.remove(shell.mesh);
+    for (const shell of artilleryShells) {
+      shell.mesh.visible = false;
+      artilleryShellPool.push(shell.mesh);
+    }
     artilleryShells.length = 0;
     for (const run of bomberRuns) {
       scene.remove(run.planeMesh);
@@ -1513,11 +1529,14 @@ export function createCompactField({
       (run.stripMesh.material as THREE.Material).dispose();
     }
     bomberRuns.length = 0;
-    for (const bomb of fallingBombs) scene.remove(bomb.mesh);
+    for (const bomb of fallingBombs) {
+      bomb.mesh.visible = false;
+      fallingBombPool.push(bomb.mesh);
+    }
     fallingBombs.length = 0;
     for (const blast of artilleryBlasts) {
-      scene.remove(blast.mesh);
-      (blast.mesh.material as THREE.Material).dispose();
+      blast.mesh.visible = false;
+      artilleryBlastPool.push(blast.mesh);
     }
     artilleryBlasts.length = 0;
   }
@@ -1650,13 +1669,17 @@ export function createCompactField({
     const startZ = Math.sin(horizonAngle) * horizonDist;
     const startY = 8 + Math.random() * 14;
 
-    const shellGroup = new THREE.Group();
-    const body = new THREE.Mesh(artilleryShellGeo, artilleryShellMat);
-    const glow = new THREE.Mesh(artilleryTracerGeo, artilleryTracerMat);
-    glow.position.z = -0.28;
-    shellGroup.add(body, glow);
+    let shellGroup = artilleryShellPool.pop();
+    if (!shellGroup) {
+      shellGroup = new THREE.Group();
+      const body = new THREE.Mesh(artilleryShellGeo, artilleryShellMat);
+      const glow = new THREE.Mesh(artilleryTracerGeo, artilleryTracerMat);
+      glow.position.z = -0.28;
+      shellGroup.add(body, glow);
+      scene.add(shellGroup);
+    }
     shellGroup.position.set(startX, startY, startZ);
-    scene.add(shellGroup);
+    shellGroup.visible = true;
 
     artilleryShells.push({
       faction: strike.faction,
@@ -1690,8 +1713,28 @@ export function createCompactField({
       }
     }
 
-    const posA = new THREE.Vector3();
-    const posB = new THREE.Vector3();
+    const posA = supportPosA;
+    const posB = supportPosB;
+    const acquireArtilleryBlast = (pos: THREE.Vector3, colorHex: string, opacity: number, initScale: number) => {
+      let mesh = artilleryBlastPool.pop();
+      if (!mesh) {
+        const mat = new THREE.MeshBasicMaterial({
+          color: colorHex,
+          transparent: true,
+          opacity,
+          depthWrite: false,
+        });
+        mesh = new THREE.Mesh(artilleryBlastGeo, mat);
+        scene.add(mesh);
+      } else {
+        mesh.material.color.set(colorHex);
+        mesh.material.opacity = opacity;
+      }
+      mesh.position.copy(pos);
+      mesh.scale.setScalar(initScale);
+      mesh.visible = true;
+      return mesh;
+    };
     for (let i = artilleryShells.length - 1; i >= 0; i--) {
       const shell = artilleryShells[i];
       shell.elapsed += dt;
@@ -1714,23 +1757,15 @@ export function createCompactField({
       }
 
       if (u >= 1) {
-        scene.remove(shell.mesh);
+        shell.mesh.visible = false;
+        artilleryShellPool.push(shell.mesh);
         artilleryShells.splice(i, 1);
 
         craters?.spawn(shell.end, 1.55);
         const sp = getSpatialAudio(shell.end);
         sound.playArtilleryImpact(sp.distance, sp.pan);
 
-        const blastMat = new THREE.MeshBasicMaterial({
-          color: '#ff8a2b',
-          transparent: true,
-          opacity: 0.85,
-          depthWrite: false,
-        });
-        const blastMesh = new THREE.Mesh(artilleryBlastGeo, blastMat);
-        blastMesh.position.copy(shell.end);
-        blastMesh.scale.setScalar(1.2);
-        scene.add(blastMesh);
+        const blastMesh = acquireArtilleryBlast(shell.end, '#ff8a2b', 0.85, 1.2);
         artilleryBlasts.push({ mesh: blastMesh, age: 0, maxAge: 0.45, maxScale: 6.4 });
 
         applySupportSplashDamage(
@@ -1754,10 +1789,12 @@ export function createCompactField({
       const py = run.baseY + BOMBER_ALTITUDE;
       run.planeMesh.position.set(px, py, pz);
       run.planeMesh.rotation.set(0, Math.atan2(run.dirX, run.dirZ), 0);
+      if (run.propLeft) run.propLeft.rotation.z += dt * 44;
+      if (run.propRight) run.propRight.rotation.z -= dt * 44;
 
       if (!run.flybyPlayed && run.planeS >= -190) {
         run.flybyPlayed = true;
-        const sp = getSpatialAudio(new THREE.Vector3(run.targetX, py * 0.35, run.targetZ));
+        const sp = getSpatialAudio(supportFlybyPos.set(run.targetX, py * 0.35, run.targetZ));
         sound.playBomberFlyby(sp.distance, sp.pan);
       }
 
@@ -1768,16 +1805,20 @@ export function createCompactField({
         const startY = py - 0.65;
         const endY = getTerrainHeight(bDef.impactX, bDef.impactZ);
 
-        const bombGroup = new THREE.Group();
-        const body = new THREE.Mesh(aerialBombBodyGeo, aerialBombMat);
-        const fin1 = new THREE.Mesh(aerialBombFinGeo, aerialBombMat);
-        fin1.position.z = -0.3;
-        const fin2 = new THREE.Mesh(aerialBombFinGeo, aerialBombMat);
-        fin2.position.z = -0.3;
-        fin2.rotation.z = Math.PI / 2;
-        bombGroup.add(body, fin1, fin2);
+        let bombGroup = fallingBombPool.pop();
+        if (!bombGroup) {
+          bombGroup = new THREE.Group();
+          const body = new THREE.Mesh(aerialBombBodyGeo, aerialBombMat);
+          const fin1 = new THREE.Mesh(aerialBombFinGeo, aerialBombMat);
+          fin1.position.z = -0.3;
+          const fin2 = new THREE.Mesh(aerialBombFinGeo, aerialBombMat);
+          fin2.position.z = -0.3;
+          fin2.rotation.z = Math.PI / 2;
+          bombGroup.add(body, fin1, fin2);
+          scene.add(bombGroup);
+        }
         bombGroup.position.set(startX, startY, startZ);
-        scene.add(bombGroup);
+        bombGroup.visible = true;
 
         fallingBombs.push({
           faction: run.faction,
@@ -1828,23 +1869,15 @@ export function createCompactField({
       }
 
       if (u >= 1) {
-        scene.remove(bomb.mesh);
+        bomb.mesh.visible = false;
+        fallingBombPool.push(bomb.mesh);
         fallingBombs.splice(i, 1);
 
         craters?.spawn(bomb.end, 2.15);
         const sp = getSpatialAudio(bomb.end);
         sound.playBombImpact(sp.distance, sp.pan);
 
-        const blastMat = new THREE.MeshBasicMaterial({
-          color: '#ff5e1a',
-          transparent: true,
-          opacity: 0.9,
-          depthWrite: false,
-        });
-        const blastMesh = new THREE.Mesh(artilleryBlastGeo, blastMat);
-        blastMesh.position.copy(bomb.end);
-        blastMesh.scale.setScalar(2.0);
-        scene.add(blastMesh);
+        const blastMesh = acquireArtilleryBlast(bomb.end, '#ff5e1a', 0.9, 2.0);
         artilleryBlasts.push({ mesh: blastMesh, age: 0, maxAge: 0.62, maxScale: 10.5 });
 
         applySupportSplashDamage(
@@ -1867,8 +1900,8 @@ export function createCompactField({
       b.mesh.scale.setScalar(1.2 + p * (peak - 1.2));
       (b.mesh.material as THREE.MeshBasicMaterial).opacity = 0.88 * (1 - p);
       if (p >= 1) {
-        scene.remove(b.mesh);
-        (b.mesh.material as THREE.Material).dispose();
+        b.mesh.visible = false;
+        artilleryBlastPool.push(b.mesh);
         artilleryBlasts.splice(i, 1);
       }
     }
@@ -1978,21 +2011,33 @@ export function createCompactField({
     return null;
   }
 
-  function resolveRaycastTargets(raycaster: THREE.Raycaster, targetRoots: THREE.Object3D[]) {
-    raycaster.camera = camera;
-    const tankHit = raycaster.intersectObjects(targetRoots, true)
-      .find((hit) => hit.object instanceof THREE.Mesh);
-    const maxTerrainDist = tankHit ? Math.min(440, tankHit.distance) : 440;
-    const terrainDist = raymarchTerrain(raycaster.ray, maxTerrainDist);
+  const enemyTanksBuf: TankActor[] = [];
+  const otherTanksBuf: TankActor[] = [];
 
-    if (tankHit && (terrainDist === null || tankHit.distance <= terrainDist) &&
-      !smoke.blocksSight(raycaster.ray.origin, tankHit.point)) {
+  function resolveRaycastTargets(raycaster: THREE.Raycaster, candidateTanks: ReadonlyArray<TankActor>) {
+    let bestTank: TankActor | null = null;
+    let bestHit: ReturnType<TankActor['raycastHitbox']> = null;
+    let bestTankDist = 440;
+    for (let i = 0; i < candidateTanks.length; i++) {
+      const tank = candidateTanks[i];
+      const hit = tank.raycastHitbox(raycaster.ray, bestTankDist);
+      if (hit && hit.distance < bestTankDist) {
+        bestTankDist = hit.distance;
+        bestHit = hit;
+        bestTank = tank;
+      }
+    }
+    const terrainDist = raymarchTerrain(raycaster.ray, bestTankDist);
+
+    if (bestHit && bestTank && (terrainDist === null || bestHit.distance <= terrainDist) &&
+      !smoke.blocksSight(raycaster.ray.origin, bestHit.point)) {
       return {
-        distance: tankHit.distance,
-        point: tankHit.point,
-        object: tankHit.object,
-        face: tankHit.face ?? null,
-        isTank: true,
+        distance: bestHit.distance,
+        point: bestHit.point,
+        tank: bestTank,
+        normal: bestHit.normal,
+        multiplier: bestHit.multiplier,
+        isTank: true as const,
       };
     }
     if (terrainDist !== null && battlefield) {
@@ -2000,27 +2045,18 @@ export function createCompactField({
       return {
         distance: terrainDist,
         point: rayHitPoint,
-        object: battlefield.terrainMesh,
-        face: null,
-        isTank: false,
+        tank: null,
+        normal: null,
+        multiplier: 1,
+        isTank: false as const,
       };
     }
     return null;
   }
 
-  function findTankByObject(obj: THREE.Object3D): TankActor | null {
-    let cur: THREE.Object3D | null = obj;
-    while (cur) {
-      const found = tanks.find((t) => t.root === cur);
-      if (found) return found;
-      cur = cur.parent;
-    }
-    return null;
-  }
-
-  function evaluateAimPoint(enemyRoots: THREE.Object3D[]) {
+  function evaluateAimPoint(enemyTanks: ReadonlyArray<TankActor>) {
     aimRay.setFromCamera(centerNdc, camera);
-    const hit = resolveRaycastTargets(aimRay, enemyRoots);
+    const hit = resolveRaycastTargets(aimRay, enemyTanks);
     const minDist = viewMode === '1p' && !zoomed ? 18 : 5;
     if (hit && (hit.isTank ? hit.distance >= 4 : hit.distance >= minDist)) {
       aimPoint.copy(hit.point);
@@ -2075,14 +2111,18 @@ export function createCompactField({
       return;
     }
     barrelRay.set(muzzle.origin, muzzle.direction);
-    const targetRoots = tanks.filter((tank) => tank.alive && tank !== player).map((tank) => tank.root);
-    const barrelHit = resolveRaycastTargets(barrelRay, targetRoots);
+    otherTanksBuf.length = 0;
+    for (let i = 0; i < tanks.length; i++) {
+      const tank = tanks[i];
+      if (tank.alive && tank !== player) otherTanksBuf.push(tank);
+    }
+    const barrelHit = resolveRaycastTargets(barrelRay, otherTanksBuf);
     aimTargetDriver = null;
 
     if (barrelHit) {
       barrelHitPoint.copy(barrelHit.point);
       aimDistanceMeters = Math.max(5, Math.round(barrelHit.distance * 3));
-      const target = barrelHit.isTank ? findTankByObject(barrelHit.object) : null;
+      const target = barrelHit.tank;
       const hostile = Boolean(target && target.faction !== player.faction);
       if (target?.occupiedBy === 'ai') {
         aimTargetDriver = { name: `Bot #${target.spawnIndex + 1}`, hostile };
@@ -2093,12 +2133,10 @@ export function createCompactField({
       }
 
       if (hostile) {
-        const n = barrelHit.face
-          ? barrelHit.face.normal.clone().transformDirection(barrelHit.object.matrixWorld).normalize()
-          : null;
-        const cosAngle = n ? Math.abs(n.dot(barrelRay.ray.direction)) : 0.7;
-        if (cosAngle > 0.58) aimPenState = 'green';
-        else if (cosAngle > 0.34) aimPenState = 'amber';
+        const cosAngle = barrelHit.normal ? Math.abs(barrelHit.normal.dot(barrelRay.ray.direction)) : 0.7;
+        const effectivePen = cosAngle * Math.min(1.2, barrelHit.multiplier / 0.72);
+        if (effectivePen > 0.58) aimPenState = 'green';
+        else if (effectivePen > 0.34) aimPenState = 'amber';
         else aimPenState = 'red';
       } else {
         aimPenState = 'none';
@@ -2783,7 +2821,50 @@ export function createCompactField({
       renderer.shadowMap.needsUpdate = true;
       lastShadowUpdate = now;
     }
-    occlusion.render(camera);
+
+    camera.updateMatrixWorld();
+    entityViewProj.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    entityFrustum.setFromProjectionMatrix(entityViewProj);
+    const camX = camera.position.x;
+    const camZ = camera.position.z;
+    const shadowKeepSq = 30 * 30;
+
+    for (let i = 0; i < tanks.length; i++) {
+      const t = tanks[i];
+      if (!t.alive) continue;
+      const distSq = (t.pose.x - camX) ** 2 + (t.pose.z - camZ) ** 2;
+      entitySphere.center.set(t.root.position.x, t.root.position.y + 1.1, t.root.position.z);
+      entitySphere.radius = t.spec.hitRadius * 2.2 + 1.1;
+      const offFrustum = !entityFrustum.intersectsSphere(entitySphere);
+      t.applyEntityCulling(offFrustum, distSq, zoomed);
+      if (offFrustum && distSq > shadowKeepSq && t !== player && t.id !== targetCamTankId && t.root.visible) {
+        t.root.visible = false;
+        culledEntityRoots.push(t.root);
+      }
+    }
+
+    for (let i = 0; i < infantryList.length; i++) {
+      const inf = infantryList[i];
+      if (!inf.alive || inf.inVehicleId !== null) continue;
+      const distSq = (inf.pose.x - camX) ** 2 + (inf.pose.z - camZ) ** 2;
+      entitySphere.center.set(inf.root.position.x, inf.root.position.y + 0.9, inf.root.position.z);
+      entitySphere.radius = 1.65;
+      const offFrustum = !entityFrustum.intersectsSphere(entitySphere);
+      inf.applyEntityCulling(offFrustum, distSq, zoomed);
+      if (offFrustum && distSq > shadowKeepSq && inf !== localInfantry && inf.root.visible) {
+        inf.root.visible = false;
+        culledEntityRoots.push(inf.root);
+      }
+    }
+
+    try {
+      occlusion.render(camera);
+    } finally {
+      for (let i = 0; i < culledEntityRoots.length; i++) {
+        culledEntityRoots[i].visible = true;
+      }
+      culledEntityRoots.length = 0;
+    }
   }
 
   function isAiming() {
@@ -2842,7 +2923,11 @@ export function createCompactField({
 
     const winner = domination.winner;
     const myFaction = player.faction;
-    const enemyRoots = tanks.filter((t) => t.alive && t.faction !== myFaction).map((t) => t.root);
+    enemyTanksBuf.length = 0;
+    for (let i = 0; i < tanks.length; i++) {
+      const t = tanks[i];
+      if (t.alive && t.faction !== myFaction) enemyTanksBuf.push(t);
+    }
 
     if (networkRole === 'client') {
       if (dt > 0) {
@@ -2904,7 +2989,7 @@ export function createCompactField({
             currentSpeedKmh = speed * 3.6 * 3;
             frameCamera(1 - Math.exp(-16 * dt), dt);
             camera.updateMatrixWorld();
-            evaluateAimPoint(enemyRoots);
+            evaluateAimPoint(enemyTanksBuf);
             if (inputActive && fireHeld && localInfantry.activeWeapon === 'rifle') {
               fireInfantry();
             }
@@ -2951,7 +3036,7 @@ export function createCompactField({
 
             frameCamera(1 - Math.exp(-16 * dt), dt);
             camera.updateMatrixWorld();
-            evaluateAimPoint(enemyRoots);
+            evaluateAimPoint(enemyTanksBuf);
             const prevTurretYaw = player.turret.rotation.y;
             if (activeWeapon === 'cannon' || activeWeapon === 'turret_mg') player.aimTurretAtWorldPoint(dt, aimPoint);
             player.aimMachineGunAtWorldPoint(
@@ -3033,7 +3118,7 @@ export function createCompactField({
         camera.updateMatrixWorld();
       }
 
-      wrecks.update(dt);
+      wrecks.update(dt, camera);
       smoke.update(dt, tanks, false, camera);
       for (let i = activePopups.length - 1; i >= 0; i--) {
         const p = activePopups[i];
@@ -3130,7 +3215,7 @@ export function createCompactField({
           currentSpeedKmh = speed * 3.6 * 3;
           frameCamera(1 - Math.exp(-16 * dt), dt);
           camera.updateMatrixWorld();
-          evaluateAimPoint(enemyRoots);
+          evaluateAimPoint(enemyTanksBuf);
           if (inputActive && fireHeld && localInfantry.activeWeapon === 'rifle') {
             fireInfantry();
           }
@@ -3160,7 +3245,7 @@ export function createCompactField({
           // Frame camera with fresh hull position, then raycast center aim -> stabilize turret immediately
           frameCamera(1 - Math.exp(-16 * dt), dt);
           camera.updateMatrixWorld();
-          evaluateAimPoint(enemyRoots);
+          evaluateAimPoint(enemyTanksBuf);
           const prevTurretYaw = player.turret.rotation.y;
           if (activeWeapon === 'cannon' || activeWeapon === 'turret_mg') player.aimTurretAtWorldPoint(dt, aimPoint);
           player.aimMachineGunAtWorldPoint(
@@ -3476,7 +3561,7 @@ export function createCompactField({
       camera.updateMatrixWorld();
     }
 
-    wrecks.update(dt);
+    wrecks.update(dt, camera);
     smoke.update(dt, tanks, true, camera);
     updateArtillery(dt);
     for (let i = activePopups.length - 1; i >= 0; i--) {
@@ -3522,7 +3607,7 @@ export function createCompactField({
   });
 
   async function loadModel(url: string): Promise<GLTF> {
-    return loadCachedGltf(url, controller.signal);
+    return loadCachedGltf(url, controller.signal, renderer, graphics.roadAnisotropy);
   }
 
   const nextFrame = () => new Promise<void>((resolve) => {
@@ -3538,11 +3623,18 @@ export function createCompactField({
     await nextFrame();
     if (controller.signal.aborted) return;
 
-    battlefield = buildBattlefield(scene, controller.signal, occlusion, (key, dx, dz) => {
-      if (networkRole === 'host') {
-        onHostTreeKnock?.({ type: 'tree_knock', key, dx, dz });
-      }
-    });
+    battlefield = buildBattlefield(
+      scene,
+      controller.signal,
+      occlusion,
+      (key, dx, dz) => {
+        if (networkRole === 'host') {
+          onHostTreeKnock?.({ type: 'tree_knock', key, dx, dz });
+        }
+      },
+      renderer,
+      graphics.roadAnisotropy,
+    );
     craters = createShellCraters(scene, battlefield.terrainMesh, (cx, cz, radius) => {
       battlefield?.onCraterBlast(cx, cz, radius);
     });
@@ -3592,6 +3684,21 @@ export function createCompactField({
           obj.castShadow = true;
         }
       });
+      // Rig left & right engine propeller hubs (blades + nose spinners) so they spin around local Z
+      rawTu2.updateMatrixWorld(true);
+      const rigPropeller = (name: string, x: number, y: number, z: number, partNames: readonly string[]) => {
+        const hub = new THREE.Group();
+        hub.name = name;
+        hub.position.set(x, y, z);
+        rawTu2.add(hub);
+        hub.updateMatrixWorld(true);
+        for (const partName of partNames) {
+          const part = rawTu2.getObjectByName(partName);
+          if (part) hub.attach(part);
+        }
+      };
+      rigPropeller('Propeller_L', -2.70278, -0.0159785, 3.67337, ['Line87', 'Line86', 'Line85', 'Cone05', 'Cone03']);
+      rigPropeller('Propeller_R', 2.70278, -0.0159785, 3.67337, ['Line30', 'Line29', 'Line05_0', 'Cone01', 'Cone02']);
       bomberTemplate = rawTu2;
     }
     if (INFANTRY_ENABLED) {
@@ -3896,7 +4003,9 @@ export function createCompactField({
   });
 
   function updateRoadAnisotropy() {
-    battlefield?.setRoadAnisotropy(Math.min(graphics.roadAnisotropy, renderer.capabilities.getMaxAnisotropy() || 1));
+    const aniso = Math.min(graphics.roadAnisotropy, renderer.capabilities.getMaxAnisotropy() || 1);
+    battlefield?.setRoadAnisotropy(aniso);
+    optimizeObjectTextures(scene, renderer, aniso);
   }
 
   return {
@@ -4787,9 +4896,13 @@ export function createCompactField({
       const baseY = getTerrainHeight(clampedX, clampedZ);
 
       const planeGroup = new THREE.Group();
+      let propLeft: THREE.Object3D | null = null;
+      let propRight: THREE.Object3D | null = null;
       if (bomberTemplate) {
         const planeClone = bomberTemplate.clone(true);
         planeClone.scale.setScalar(0.5);
+        propLeft = planeClone.getObjectByName('Propeller_L') ?? null;
+        propRight = planeClone.getObjectByName('Propeller_R') ?? null;
         planeGroup.add(planeClone);
       }
       const startS = -(MAP_HALF + 160);
@@ -4815,7 +4928,7 @@ export function createCompactField({
       for (let k = 0; k < BOMBER_BOMB_COUNT; k++) {
         const frac = BOMBER_BOMB_COUNT > 1 ? k / (BOMBER_BOMB_COUNT - 1) : 0.5;
         const impactS = -BOMBER_LINE_LENGTH * 0.5 + frac * BOMBER_LINE_LENGTH + (Math.random() - 0.5) * 2.5;
-        const lat = (k % 2 === 0 ? -1 : 1) * (1.6 + Math.random() * 2.8);
+        const lat = (k % 2 === 0 ? -1 : 1) * (3.2 + Math.random() * 6.8);
         const ix = Math.max(-MAP_HALF + 6, Math.min(MAP_HALF - 6, clampedX + dirX * impactS + perpX * lat));
         const iz = Math.max(-MAP_HALF + 6, Math.min(MAP_HALF - 6, clampedZ + dirZ * impactS + perpZ * lat));
         scheduledBombs.push({
@@ -4842,10 +4955,12 @@ export function createCompactField({
         planeS: startS,
         flybyPlayed: false,
         planeMesh: planeGroup,
+        propLeft,
+        propRight,
         stripMesh,
         scheduledBombs,
       });
-      pushKillfeedNotice('TU-2 CARPET BOMBER INBOUND!', player.faction);
+      pushKillfeedNotice('BOMBER INBOUND!', player.faction);
       emitHud();
       return true;
     },
@@ -4854,6 +4969,15 @@ export function createCompactField({
       observer.disconnect();
       renderer.setAnimationLoop(null);
       clearArtilleryObjects();
+      for (const sh of artilleryShellPool) scene.remove(sh);
+      artilleryShellPool.length = 0;
+      for (const bm of fallingBombPool) scene.remove(bm);
+      fallingBombPool.length = 0;
+      for (const bl of artilleryBlastPool) {
+        scene.remove(bl);
+        bl.material.dispose();
+      }
+      artilleryBlastPool.length = 0;
       artilleryShellGeo.dispose();
       artilleryShellMat.dispose();
       artilleryTracerGeo.dispose();
@@ -4873,6 +4997,7 @@ export function createCompactField({
       sound.dispose();
       sun.shadow.dispose();
       occlusion.dispose();
+      disposeKtx2Loader(renderer);
       disposeSceneResources(scene);
       renderer.dispose();
       renderer.domElement.remove();

@@ -1,8 +1,10 @@
+import * as THREE from 'three';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { GLTFLoader, type GLTF } from 'three/addons/loaders/GLTFLoader.js';
+import { applyMipmapAndAnisotropy, getKtx2Loader, optimizeObjectTextures } from './textureOptimization';
 
 let dracoLoader: DRACOLoader | null = null;
-function getDracoLoader(): DRACOLoader {
+export function getDracoLoader(): DRACOLoader {
   if (!dracoLoader) {
     dracoLoader = new DRACOLoader();
     dracoLoader.setDecoderPath(`${import.meta.env.BASE_URL}assets/compact-field/draco/`);
@@ -124,7 +126,12 @@ export function fetchCachedModelBuffer(url: string): Promise<ArrayBuffer> {
  * WebGLRenderers (Hangar vs Battle), because disposing one renderer's scene
  * calls .dispose() on shared textures/materials and turns models black.
  */
-export function loadCachedGltf(url: string, signal?: AbortSignal): Promise<GLTF> {
+export function loadCachedGltf(
+  url: string,
+  signal?: AbortSignal,
+  renderer?: THREE.WebGLRenderer,
+  anisotropy = 4,
+): Promise<GLTF> {
   if (signal?.aborted) {
     return Promise.reject(createAbortError());
   }
@@ -133,7 +140,12 @@ export function loadCachedGltf(url: string, signal?: AbortSignal): Promise<GLTF>
     const data = await fetchCachedModelBuffer(url);
     const loader = new GLTFLoader();
     loader.setDRACOLoader(getDracoLoader());
-    return loader.parseAsync(data, '');
+    if (renderer) {
+      loader.setKTX2Loader(getKtx2Loader(renderer));
+    }
+    const gltf = await loader.parseAsync(data, '');
+    optimizeObjectTextures(gltf.scene, renderer, anisotropy);
+    return gltf;
   })();
 
   if (!signal) return pending;
@@ -145,6 +157,48 @@ export function loadCachedGltf(url: string, signal?: AbortSignal): Promise<GLTF>
       (gltf) => {
         signal.removeEventListener('abort', onAbort);
         resolve(gltf);
+      },
+      (err) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(err);
+      },
+    );
+  });
+}
+
+/**
+ * Fetch and hardware-transcode a standalone .ktx2 (Basis Universal) texture with Cache Storage persistence.
+ */
+export function loadCachedKtx2Texture(
+  url: string,
+  renderer: THREE.WebGLRenderer,
+  signal?: AbortSignal,
+  anisotropy = 4,
+): Promise<THREE.CompressedTexture> {
+  if (signal?.aborted) {
+    return Promise.reject(createAbortError());
+  }
+
+  const pending = (async () => {
+    const data = await fetchCachedModelBuffer(url);
+    const ktx2 = getKtx2Loader(renderer);
+    const tex = await new Promise<THREE.CompressedTexture>((resolve, reject) => {
+      ktx2.parse(data, resolve, reject);
+    });
+    const hwMax = renderer.capabilities.getMaxAnisotropy();
+    applyMipmapAndAnisotropy(tex, Math.max(1, Math.min(anisotropy, hwMax)));
+    return tex;
+  })();
+
+  if (!signal) return pending;
+
+  return new Promise<THREE.CompressedTexture>((resolve, reject) => {
+    const onAbort = () => reject(createAbortError());
+    signal.addEventListener('abort', onAbort, { once: true });
+    pending.then(
+      (tex) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(tex);
       },
       (err) => {
         signal.removeEventListener('abort', onAbort);

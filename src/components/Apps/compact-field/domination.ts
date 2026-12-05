@@ -64,6 +64,9 @@ function makeLabelTexture(letter: string): THREE.CanvasTexture {
   ctx.fillText(letter, 64, 68);
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.generateMipmaps = true;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
   return tex;
 }
 

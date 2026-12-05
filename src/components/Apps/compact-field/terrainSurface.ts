@@ -116,7 +116,7 @@ export function colorTerrainSurface(positions: Float32Array): Float32Array {
 
 export function paintTerrainRoads(): HTMLCanvasElement {
   const canvas = document.createElement('canvas');
-  canvas.width = canvas.height = 2048;
+  canvas.width = canvas.height = 1024;
   const context = canvas.getContext('2d')!;
   const scale = canvas.width / (MAP_HALF * 2);
   context.setTransform(scale, 0, 0, scale, canvas.width * 0.5, canvas.height * 0.5);

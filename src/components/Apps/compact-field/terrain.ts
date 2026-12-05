@@ -2,7 +2,8 @@ import * as THREE from 'three';
 import type { createViewportOcclusion } from './viewportOcclusion';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { fetchCachedModelBuffer } from './gltfCache';
+import { fetchCachedModelBuffer, getDracoLoader } from './gltfCache';
+import { createCompressedMipmapCanvasTexture, getKtx2Loader, optimizeObjectTextures } from './textureOptimization';
 import { SpatialGrid } from './spatialGrid';
 import { intersectTreeTrunk } from './treeTrunk';
 import { colorTerrainSurface, paintTerrainRoads } from './terrainSurface';
@@ -32,7 +33,7 @@ import {
   type ObstacleCollider,
 } from './worldMap';
 
-function buildTerrainMesh() {
+function buildTerrainMesh(renderer?: THREE.WebGLRenderer, anisotropy = 8) {
   const size = MAP_HALF * 2;
   const segs = TERRAIN_SEGMENTS;
   const geo = new THREE.PlaneGeometry(size, size, segs, segs);
@@ -42,9 +43,7 @@ function buildTerrainMesh() {
   geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   geo.computeVertexNormals();
 
-  const roadTexture = new THREE.CanvasTexture(paintTerrainRoads());
-  roadTexture.colorSpace = THREE.SRGBColorSpace;
-  roadTexture.anisotropy = 8;
+  const roadTexture = createCompressedMipmapCanvasTexture(paintTerrainRoads(), renderer, true, anisotropy);
   const mat = new THREE.MeshStandardMaterial({
     vertexColors: true,
     map: roadTexture,
@@ -587,10 +586,17 @@ function normalizeAsset(
   return parts.length ? parts : null;
 }
 
-async function loadNormalizedAsset(loader: GLTFLoader, url: string): Promise<NormalizedAsset | null> {
+async function loadNormalizedAsset(
+  loader: GLTFLoader,
+  url: string,
+  renderer?: THREE.WebGLRenderer,
+  anisotropy = 4,
+): Promise<NormalizedAsset | null> {
   try {
     const buffer = await fetchCachedModelBuffer(url);
-    return normalizeAsset((await loader.parseAsync(buffer, '')).scene);
+    const scene = (await loader.parseAsync(buffer, '')).scene;
+    optimizeObjectTextures(scene, renderer, anisotropy);
+    return normalizeAsset(scene);
   } catch {
     return null;
   }
@@ -635,12 +641,16 @@ export interface BattlefieldTerrain {
   dispose: () => void;
 }
 
-function buildFoliageGeometry({ positions, colors, indices }: FoliageShape): THREE.BufferGeometry {
+function buildFoliageGeometry({ positions, normals, colors, indices }: FoliageShape): THREE.BufferGeometry {
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
   geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   geometry.setIndex(indices);
-  geometry.computeVertexNormals();
+  if (normals) {
+    geometry.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+  } else {
+    geometry.computeVertexNormals();
+  }
   return geometry;
 }
 
@@ -686,6 +696,9 @@ function makeAmmoBadgeTexture(): THREE.CanvasTexture {
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.generateMipmaps = true;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
   return tex;
 }
 
@@ -756,6 +769,8 @@ export function buildBattlefield(
   signal: AbortSignal,
   occlusion: Pick<ReturnType<typeof createViewportOcclusion>, 'add' | 'markOccluders'>,
   onPlantKnocked?: (key: number, dirX: number, dirZ: number) => void,
+  renderer?: THREE.WebGLRenderer,
+  initialAnisotropy = 4,
 ): BattlefieldTerrain {
   const colliders = [...getCompoundBuildingColliders(), ...getAmmoCrateColliders()];
   const ruralBuildings = new THREE.Group();
@@ -765,7 +780,7 @@ export function buildBattlefield(
   const ammoCratesGroup = new THREE.Group();
   ammoCratesGroup.name = 'Ammo crates';
   const root = new THREE.Group();
-  const { mesh: terrainMesh, roadTexture } = buildTerrainMesh();
+  const { mesh: terrainMesh, roadTexture } = buildTerrainMesh(renderer, initialAnisotropy);
   let wasZoomed = false;
   const utilityPoles = buildUtilityPoles();
   root.add(
@@ -936,36 +951,86 @@ export function buildBattlefield(
     });
   }
 
-  // 5. Keep rooted cover at every distance and simplify individual tufts farther away.
+  // 5. Keep rooted cover within sight range, fade smoothly at horizon edge, and cull distant chunks completely.
+  const MAX_TRAMPLE_TANKS = 12;
   const grassTimeUniform = { value: 0 };
+  const grassCamPosUniform = { value: new THREE.Vector3() };
+  const grassFadeRangeUniform = { value: new THREE.Vector2(150, 175) };
+  const grassTramplersUniform = {
+    value: Array.from({ length: MAX_TRAMPLE_TANKS }, () => new THREE.Vector4(0, -1000, 0, 0)),
+  };
 
-  const attachWind = (mat: THREE.MeshLambertMaterial, swayAmp: number, tipMin: number, tipMax: number) => {
-    mat.customProgramCacheKey = () => `compact-field-wind-${swayAmp}-${tipMin}-${tipMax}`;
+  const attachWind = (mat: THREE.MeshLambertMaterial, swayAmp: number, tipMin: number, tipMax: number, domeNormals = false) => {
+    mat.customProgramCacheKey = () => `compact-field-skinned-grass-v1-${domeNormals ? 'dome' : 'std'}-${swayAmp}-${tipMin}-${tipMax}`;
     mat.onBeforeCompile = (shader) => {
       shader.uniforms.uTime = grassTimeUniform;
-      shader.vertexShader = `uniform float uTime;\n${shader.vertexShader}`.replace(
+      shader.uniforms.uCamPos = grassCamPosUniform;
+      shader.uniforms.uFadeRange = grassFadeRangeUniform;
+      shader.uniforms.uTramplers = grassTramplersUniform;
+      shader.vertexShader = `uniform float uTime;\nuniform vec3 uCamPos;\nuniform vec2 uFadeRange;\nuniform vec4 uTramplers[${MAX_TRAMPLE_TANKS}];\n${shader.vertexShader}`.replace(
         '#include <begin_vertex>',
         `#include <begin_vertex>
         vec4 instPos = instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0);
-        float tipWeight = smoothstep(${tipMin.toFixed(2)}, ${tipMax.toFixed(2)}, position.y);
-        float sway = sin(uTime * 1.8 + instPos.x * 0.4 + instPos.z * 0.32) * ${swayAmp.toFixed(3)} * tipWeight;
-        transformed.x += sway;
-        transformed.z += sway * 0.6;`,
+        float camDist = length(instPos.xz - uCamPos.xz);
+        float distFade = 1.0 - smoothstep(uFadeRange.x, uFadeRange.y, camDist);
+        transformed *= distFade;
+        float hFrac = smoothstep(${tipMin.toFixed(2)}, ${tipMax.toFixed(2)}, position.y);
+        if (camDist < 90.0 && hFrac > 0.001) {
+          float wavePhase = uTime * 2.1 + instPos.x * 0.24 + instPos.z * 0.19;
+          float gust = sin(wavePhase) * 0.65 + sin(wavePhase * 2.3 + 1.7) * 0.35;
+          float windPush = (gust * 0.85 + 0.22) * ${swayAmp.toFixed(3)} * hFrac * hFrac;
+          transformed.x += windPush;
+          transformed.z += windPush * 0.55;
+          transformed.y -= abs(windPush) * 0.18;
+
+          if (camDist < 58.0) {
+            vec2 pushDir = vec2(0.0);
+            float pushAmt = 0.0;
+            for (int i = 0; i < ${MAX_TRAMPLE_TANKS}; i++) {
+              vec4 tr = uTramplers[i];
+              if (tr.w <= 0.0) break;
+              vec2 diff = instPos.xz - tr.xz;
+              float d = length(diff);
+              if (d < tr.w) {
+                float s = 1.0 - smoothstep(tr.w * 0.22, tr.w, d);
+                pushDir += (d > 0.04 ? diff / d : vec2(1.0, 0.0)) * s;
+                pushAmt = max(pushAmt, s);
+              }
+            }
+            if (pushAmt > 0.001) {
+              vec2 localRight = normalize(vec2(instanceMatrix[0].x, instanceMatrix[0].z));
+              vec2 localFwd = normalize(vec2(instanceMatrix[2].x, instanceMatrix[2].z));
+              vec2 localPush = vec2(dot(pushDir, localRight), dot(pushDir, localFwd));
+              float bend = pushAmt * hFrac;
+              transformed.x += localPush.x * 0.26 * bend;
+              transformed.z += localPush.y * 0.26 * bend;
+              transformed.y *= (1.0 - 0.72 * bend);
+            }
+          }
+        }`,
       );
+      if (domeNormals) {
+        // Keep soft upward dome normals unflipped on backfaces so blades never turn black
+        shader.fragmentShader = shader.fragmentShader.replace(
+          '#include <normal_fragment_begin>',
+          'vec3 normal = normalize( vNormal );\nvec3 nonPerturbedNormal = normal;',
+        );
+      }
     };
   };
 
-  const tallGrassGeo = buildFoliageGeometry(grassShape(32, 1));
-  const farGrassGeo = buildFoliageGeometry(grassShape(8, 3));
-  const ultraFarGrassGeo = buildFoliageGeometry(grassShape(2, 5.5));
+  // Stylized 3D opaque blades (SkinnedGrass style): crisp MSAA edges, Early-Z opaque speed, soft dome lighting & GPU vehicle bending
+  const tallGrassGeo = buildFoliageGeometry(grassShape(22, 1.0));
+  const farGrassGeo = buildFoliageGeometry(grassShape(6, 2.3));
+  const ultraFarGrassGeo = buildFoliageGeometry(grassShape(2, 4.8));
   const tallGrassMat = new THREE.MeshLambertMaterial({
     vertexColors: true,
     side: THREE.DoubleSide,
   });
-  attachWind(tallGrassMat, 0.032, 0.02, 0.18);
+  attachWind(tallGrassMat, 0.042, 0.02, 0.26, true);
 
-  const wheatGeo = buildFoliageGeometry(wheatShape(16, 1));
-  const farWheatGeo = buildFoliageGeometry(wheatShape(5, 2.5));
+  const wheatGeo = buildFoliageGeometry(wheatShape(10, 1.25));
+  const farWheatGeo = buildFoliageGeometry(wheatShape(4, 2.8));
   const ultraFarWheatGeo = buildFoliageGeometry(wheatShape(2, 4.5));
   const wheatMat = new THREE.MeshLambertMaterial({
     vertexColors: true,
@@ -1059,6 +1124,9 @@ export function buildBattlefield(
 
   const base = `${import.meta.env.BASE_URL}assets/compact-field/nature`;
   const loader = new GLTFLoader();
+  loader.setDRACOLoader(getDracoLoader());
+  if (renderer) loader.setKTX2Loader(getKtx2Loader(renderer));
+  let currentAnisotropy = initialAnisotropy;
   const rockUrls = ['Rock1.glb', 'Rock2.glb', 'Rock3.glb'];
 
   const activePlants = new Set<KnockablePlant>();
@@ -1099,17 +1167,23 @@ export function buildBattlefield(
   const yawQuat = new THREE.Quaternion();
   const upVec = new THREE.Vector3(0, 1, 0);
 
+  const NATURE_CHUNKS = 5;
+  const natureChunkSize = (MAP_HALF * 2) / NATURE_CHUNKS;
+
   void (async () => {
     const loadPlantPack = (file: string) => fetchCachedModelBuffer(`${base}/${file}`)
       .then((buffer) => {
         if (signal.aborted) return null;
-        return loader.parseAsync(buffer, '').then((gltf) => gltf.scene);
+        return loader.parseAsync(buffer, '').then((gltf) => {
+          optimizeObjectTextures(gltf.scene, renderer, currentAnisotropy);
+          return gltf.scene;
+        });
       })
       .catch(() => null);
     const [packedScene, lodScene, rocks] = await Promise.all([
       loadPlantPack('gravel-rally-spring.glb'),
       loadPlantPack('gravel-rally-spring-lod.glb'),
-      Promise.all(rockUrls.map((f) => loadNormalizedAsset(loader, `${base}/${f}`))),
+      Promise.all(rockUrls.map((f) => loadNormalizedAsset(loader, `${base}/${f}`, renderer, currentAnisotropy))),
     ]);
     const loadPlants = (variants: ReadonlyArray<readonly [string, string]>) => Promise.all(variants.map(async ([species, file]) => {
       const plant = packedScene?.getObjectByName(species);
@@ -1117,7 +1191,7 @@ export function buildBattlefield(
       const detailed = plant ? normalizeAsset(plant, false) : null;
       const lod = lodScene?.getObjectByName(species);
       return {
-        near: detailed ?? (signal.aborted ? null : await loadNormalizedAsset(loader, `${base}/${file}`)),
+        near: detailed ?? (signal.aborted ? null : await loadNormalizedAsset(loader, `${base}/${file}`, renderer, currentAnisotropy)),
         far: detailed && plant && lod ? normalizeAsset(lod, false, plant) : null,
       };
     }));
@@ -1134,8 +1208,6 @@ export function buildBattlefield(
 
     const dummy = new THREE.Object3D();
     const boundPoint = new THREE.Vector3();
-    const NATURE_CHUNKS = 8;
-    const natureChunkSize = (MAP_HALF * 2) / NATURE_CHUNKS;
 
     const spawnChunkedKnockables = (
       assets: Array<{ near: NormalizedAsset | null; far: NormalizedAsset | null }>,
@@ -1242,6 +1314,13 @@ export function buildBattlefield(
 
       for (const subset of buckets) {
         if (!subset.length) continue;
+        const rockChunkGroup = new THREE.Group();
+        const rockBounds = new THREE.Box3();
+        for (const item of subset) {
+          const r = item.scale * item.erodeFactor * 1.45;
+          rockBounds.expandByPoint(boundPoint.set(item.curX - r, item.curY - r, item.curZ - r));
+          rockBounds.expandByPoint(boundPoint.set(item.curX + r, item.curY + r, item.curZ + r));
+        }
         for (const part of asset) {
           const inst = new THREE.InstancedMesh(part.geometry, part.material, subset.length);
           inst.castShadow = false;
@@ -1259,8 +1338,10 @@ export function buildBattlefield(
           }
           inst.instanceMatrix.needsUpdate = true;
           inst.computeBoundingSphere();
-          natureGroup.add(inst);
+          rockChunkGroup.add(inst);
         }
+        natureGroup.add(rockChunkGroup);
+        occlusion.add(rockChunkGroup, rockBounds);
       }
     }
   })();
@@ -1321,22 +1402,47 @@ export function buildBattlefield(
     },
     terrainMesh,
     setRoadAnisotropy(anisotropy) {
-      if (roadTexture.anisotropy === anisotropy) return;
-      roadTexture.anisotropy = anisotropy;
-      roadTexture.needsUpdate = true;
+      const hwMax = renderer ? renderer.capabilities.getMaxAnisotropy() : 8;
+      const clamped = Math.max(1, Math.min(anisotropy, hwMax));
+      currentAnisotropy = clamped;
+      if (roadTexture.anisotropy !== clamped) {
+        roadTexture.anisotropy = clamped;
+        roadTexture.needsUpdate = true;
+      }
+      optimizeObjectTextures(root, renderer, clamped);
+      optimizeObjectTextures(natureGroup, renderer, clamped);
     },
     update(timeSec, dt = 0, tanks, camPos, zoomed = false, lodScale = 1) {
       grassTimeUniform.value = timeSec;
 
+      // Sync active tank positions & hull radii to GPU shader for zero-CPU interactive foliage bending
+      let trampleIdx = 0;
+      if (tanks) {
+        for (let i = 0; i < tanks.length && trampleIdx < MAX_TRAMPLE_TANKS; i++) {
+          const tank = tanks[i];
+          if (!tank.alive) continue;
+          grassTramplersUniform.value[trampleIdx++].set(
+            tank.pose.x,
+            0,
+            tank.pose.z,
+            tank.spec.hitRadius * 1.65,
+          );
+        }
+      }
+      for (let i = trampleIdx; i < MAX_TRAMPLE_TANKS; i++) {
+        grassTramplersUniform.value[i].w = 0;
+      }
+
       if (camPos) {
+        grassCamPosUniform.value.copy(camPos);
         const useHysteresis = zoomed === wasZoomed;
         wasZoomed = zoomed;
-        const treeShadowRangeSq = 34 * 34;
+        const treeShadowRangeSq = 32 * 32;
         for (const { x, z, near, far, shadowMeshes } of plantDetailChunks.values()) {
-          const dx = x - camPos.x;
-          const dz = z - camPos.z;
+          const dx = Math.max(0, Math.abs(x - camPos.x) - natureChunkSize * 0.5);
+          const dz = Math.max(0, Math.abs(z - camPos.z) - natureChunkSize * 0.5);
           const distSq = dx * dx + dz * dz;
-          const range = (zoomed ? 110 : 70 * lodScale) + (useHysteresis && near.visible ? 10 : 0);
+          const range = (zoomed ? 95 : 54 * lodScale) + (useHysteresis && near.visible ? 8 : 0);
           near.visible = distSq <= range * range;
           far.visible = !near.visible;
           const cast = near.visible && distSq <= treeShadowRangeSq;
@@ -1344,8 +1450,11 @@ export function buildBattlefield(
             shadowMeshes[i].castShadow = cast;
           }
         }
-        const nearRange = zoomed ? 65 : 36 * lodScale;
-        const midRange = zoomed ? 130 : 75 * lodScale;
+        const nearRange = zoomed ? 58 : 32 * lodScale;
+        const midRange = zoomed ? 120 : 75 * lodScale;
+        // Fixed gameplay concealment range across all quality presets so low graphics gives no spotting advantage
+        const maxRange = zoomed ? 260 : 175;
+        grassFadeRangeUniform.value.set(maxRange * 0.86, maxRange);
         grassNearCount = 0;
         grassMidCount = 0;
         grassUltraCount = 0;
@@ -1353,16 +1462,22 @@ export function buildBattlefield(
           const dx = Math.max(0, Math.abs(cx - camPos.x) - chunkSize / 2);
           const dz = Math.max(0, Math.abs(cz - camPos.z) - chunkSize / 2);
           const distSq = dx * dx + dz * dz;
+          const cullThresh = maxRange + (useHysteresis && inst.visible ? 6 : 0);
+          if (distSq > cullThresh * cullThresh) {
+            inst.visible = false;
+            continue;
+          }
+          inst.visible = true;
           const nearThresh = nearRange + (useHysteresis && inst.geometry === near ? 4 : 0);
           const midThresh = midRange + (useHysteresis && inst.geometry === far ? 6 : 0);
           if (distSq <= nearThresh * nearThresh) {
-            inst.geometry = near;
+            if (inst.geometry !== near) inst.geometry = near;
             grassNearCount++;
           } else if (distSq <= midThresh * midThresh) {
-            inst.geometry = far;
+            if (inst.geometry !== far) inst.geometry = far;
             grassMidCount++;
           } else {
-            inst.geometry = ultraFar;
+            if (inst.geometry !== ultraFar) inst.geometry = ultraFar;
             grassUltraCount++;
           }
         }
