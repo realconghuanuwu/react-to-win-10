@@ -1073,8 +1073,8 @@ export function createCompactField({
         tankTemplates[tankId],
         true,
         old.spawnIndex,
-        old.peerId,
       );
+      replacement.peerId = old.peerId;
       replacement.kills = old.kills;
       replacement.deaths = old.deaths;
       replacement.assists = old.assists;
@@ -3991,7 +3991,7 @@ export function createCompactField({
       }
 
       // 1b. AI Planes step + 15s auto-takeover if player switched from plane to tank
-      if (networkRole !== 'client') {
+      {
         const airQuota = getAirQuota();
         for (const fac of ['soviet', 'germany'] as const) {
           if (aiPlaneTakeoverTimers[fac] <= 0) continue;
@@ -4012,7 +4012,7 @@ export function createCompactField({
           }
         }
       }
-      if (planes.length > 0 && networkRole !== 'client') {
+      if (planes.length > 0) {
         const airCandidates: AirTargetCandidate[] = [
           ...planes.map((p) => ({ position: p.position, velocity: p.velocity, alive: p.alive, faction: p.faction })),
           ...bomberRuns.filter((r) => r.alive).map((r) => ({
